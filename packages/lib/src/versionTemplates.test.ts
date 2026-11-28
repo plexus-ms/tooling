@@ -142,3 +142,32 @@ test('from the registry: an install that fails, or a version that bundles no tem
     /@plexus-ms\/cli@0\.1\.0 bundles no templates/,
   );
 });
+
+test("another version's template that declares a key of the marker is refused as a render error", async () => {
+  const fetched = templatesAt(scratch.fresh('fetched'), {
+    lid: { manifest: ['name: lid', 'questions:', '  version:', '    default: 9.9.9', ''].join('\n'), files: {} },
+  });
+  const templates = await templatesOf(quietContext(), '0.1.0', {
+    plxVersion: '0.2.0',
+    scratch: scratch.fresh('work'),
+    fetch: async () => ({ plxTemplate: PLX_TEMPLATE, templates: fetched }),
+  });
+  const result = await templates.render?.(['lid'], {});
+  assert.equal(result?.rendered, undefined);
+  assert.deepEqual(result?.errors, ['a template of 0.1.0 declares `version`, a key of the marker']);
+});
+
+test('a plx-template of another version that prints no JSON is an error', async () => {
+  const fetched = templatesAt(scratch.fresh('fetched'), { basket: BASKET });
+  const bin = join(fetched, 'chatty.js');
+  writeFileSync(bin, "process.stdout.write('rendered, I think\\n');\n");
+  const templates = await templatesOf(quietContext(), '0.1.0', {
+    plxVersion: '0.2.0',
+    scratch: scratch.fresh('work'),
+    fetch: async () => ({ plxTemplate: bin, templates: fetched }),
+  });
+  await assert.rejects(
+    templates.render?.(['basket'], { fruit: 'pear' }) ?? Promise.resolve(),
+    /the plx-template of 0\.1\.0 printed no JSON/,
+  );
+});
