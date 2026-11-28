@@ -133,3 +133,43 @@ test('planSync refuses a root default when a nested site lists a template it can
   assert.equal(text(repo, 'list.txt'), 'apples\nfresh\n');
   assert.equal(text(repo, 'PLEXUS.md'), ROOT);
 });
+
+test('planSync writes no default into a root it renders for the answers only', async () => {
+  const old = templatesAt(scratch.fresh('v1'), { basket: BASKET, crate: CRATE });
+  const next = templatesAt(scratch.fresh('v2'), { basket: BASKET_NEXT, crate: CRATE });
+  const repo = repoWith(scratch.fresh('repo'), {
+    'PLEXUS.md': ROOT,
+    'list.txt': 'apples\nfresh\n',
+    'apps/x/PLEXUS.md': marker('templates: [crate]\n'),
+    'apps/x/crate.txt': 'a crate of 1\n',
+  });
+  const crate: Source = { templates: ['crate'], answers: {} };
+  const plan = await planSync(quietContext(), repo, { old: { root: old }, new: { root: next } }, [
+    { dir: '.', old: basket, new: basket, contextOnly: true },
+    { dir: 'apps/x', old: crate, new: crate },
+  ]);
+  await plan.perform();
+  assert.equal(text(repo, 'apps/x/crate.txt'), 'a crate of 3\n', "the root's new default reached the nested render");
+  assert.equal(text(repo, 'PLEXUS.md'), ROOT, 'and is written nowhere');
+  assert.equal(text(repo, 'list.txt'), 'apples\nfresh\n', 'the root is not merged');
+});
+
+test("planSync looks for a doubled key in the new side's templates, not the old side's", async () => {
+  const lid = (declares: boolean) => ({
+    manifest: ['name: lid', ...(declares ? ['questions:', '  count:', '    default: 5'] : []), ''].join('\n'),
+    files: {},
+  });
+  const old = templatesAt(scratch.fresh('v1'), { basket: BASKET, lid: lid(false) });
+  const next = templatesAt(scratch.fresh('v2'), { basket: BASKET_NEXT, lid: lid(true) });
+  const repo = repoWith(scratch.fresh('repo'), { 'PLEXUS.md': ROOT, 'list.txt': 'apples\nfresh\n' });
+  await assert.rejects(
+    planSync(
+      quietContext(),
+      repo,
+      { old: { root: old }, new: { root: next } },
+      [{ dir: '.', old: basket, new: basket }],
+      { siblings: [{ dir: 'apps/x', templates: ['lid'], answers: {} }] },
+    ),
+    /template lid of apps\/x\/PLEXUS\.md declares it too/,
+  );
+});
