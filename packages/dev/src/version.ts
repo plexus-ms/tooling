@@ -11,9 +11,9 @@ export const TOOLING = 'tooling';
 
 /**
  * The version is cut in two phases: `tooling` alone, whose release publishes
- * the Plexus-versioned packages, then every other repo once those packages are
- * on npm, because the templates and the compendium pin them at the Plexus version
- * and their commit hooks install the pin.
+ * the Plexus-versioned packages, then the compendium once those packages are on
+ * npm, because it pins them at the Plexus version and its commit hook installs
+ * the pin.
  */
 export const PHASES: readonly (readonly string[])[] = [[TOOLING], VERSIONED_REPOS.filter((r) => r !== TOOLING)];
 

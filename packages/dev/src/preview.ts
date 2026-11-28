@@ -4,155 +4,64 @@
 // due to leave `ship` for a canary of its own. Cutting a version needs no
 // knowledge of any consumer, and the real run of `ship` has none.
 //
-// Each consumer found under the workspace by its copier answers is cloned from
-// its origin at the branch a version lands on into a scratch directory, and
-// taken through lib's `takeVersion` with a sites step of its own: at each site
-// in turn, the answers pointed at the LOCAL template checkout, committed
-// (copier refuses a dirty subproject), and copier updated from it at main, so
-// the diff and any conflicts show before a tag exists; nothing is committed to
-// an origin, pushed or opened. A conflict is told by unmerged index entries
-// and by the markers in the files copier changed, scoped to the site, and the
-// site is staged before the next one, since copier's own git plumbing refuses
-// an index with unmerged entries. The scratch work goes through
-// `Context.stage`: performed although the run is a dry run, since nothing the
-// operator owns changes. What each consumer came to is folded into one
-// summary here.
-//
-// copier is the template repos' engine until the cutover, when the preview
-// goes with them; `plx update` no longer runs it (update.ts of @plexus-ms/lib).
-import { join, relative } from 'node:path';
+// Each consumer found under the workspace by its markers (`findRepos` of
+// @plexus-ms/lib) is cloned from its origin at the branch a version lands on
+// into a scratch directory and taken through lib's `takeVersion` with the
+// sites step `plx update` takes, `renderSites`: at every site, the templates
+// of the version the repo is on (its root marker's, fetched from the registry
+// with the engine of that version) against the templates of the checkout being
+// cut, read from its working tree (`templates/` of tooling in the workspace),
+// rendered by this build's engine and merged, so the conflicts show before a
+// tag exists. The run is a dry run: nothing is written to the clone but the
+// workflow refs, and nothing is committed to an origin, pushed or opened. A
+// repo that cannot be taken (one that has not crossed over, a version whose
+// templates cannot be fetched) is reported with why. The scratch work goes
+// through `Context.stage`: performed although the run is a dry run, since
+// nothing the operator owns changes. What each consumer came to is folded into
+// one summary here.
+import { join } from 'node:path';
 import {
-  ANSWERS_FILE,
   type Consumer,
   type Context,
-  copierVia,
   detailOf,
-  findConsumers,
-  hasConflictMarkers,
-  hasUnmergedEntries,
+  type FetchVersion,
+  findRepos,
   type Outcome,
   overview,
+  renderSites,
   run,
-  type SiteResult,
   type Summary,
-  setAnswer,
   summarize,
   takeVersion,
-  templateSource,
-  VERSIONED_REPOS,
-  write,
+  templatesOf,
+  versionOn,
 } from '@plexus-ms/lib';
-import { UPSTREAM } from './version.ts';
+import { TOOLING, UPSTREAM } from './version.ts';
 
-/**
- * copier at the version plx pins, through mise, with the consumer's own mise
- * config ignored: copier needs no project tool, and a root `mise.toml` left
- * with conflict markers by the root site's update would otherwise fail every
- * later mise call in the directory, the apps' updates first of all.
- */
-const copierIn = (dir: string, args: string[]): [string, string[]] => [
-  'env',
-  [`MISE_IGNORED_CONFIG_PATHS=${dir}`, 'mise', ...copierVia(args)],
-];
+export interface PreviewOptions {
+  /** How another version's templates are fetched; default: from the npm registry. */
+  fetch?: FetchVersion;
+}
 
-/** A commit of plain plumbing on a scratch checkout: unsigned, no hooks, a stand-in identity. */
-const scratchCommit = (ctx: Context, dir: string, message: string) =>
-  ctx
-    .stage(run('git', ['add', '-A'], { cwd: dir }))
-    .then(() =>
-      ctx.stage(
-        run(
-          'git',
-          [
-            '-c',
-            'commit.gpgsign=false',
-            '-c',
-            'user.name=plx',
-            '-c',
-            'user.email=plx@localhost',
-            'commit',
-            '--quiet',
-            '--no-verify',
-            '--allow-empty',
-            '-m',
-            message,
-          ],
-          { cwd: dir },
-        ),
-      ),
-    );
-
-/** Every site of the consumer brought to the local template checkouts under `upstream` at main, as the header says. */
-const fromLocal =
-  (upstream: string) =>
-  async (ctx: Context, consumer: Consumer, dir: string): Promise<SiteResult[]> => {
-    const results: SiteResult[] = [];
-    for (const site of consumer.sites) {
-      const target = join(dir, relative(consumer.path, site.path));
-      const result = { rel: site.rel, dir: relative(consumer.path, site.path) || '.' };
-      const localTemplate = join(upstream, site.template);
-      ctx.say(`→ ${site.rel}: copier update (preview from ${localTemplate}@main)`);
-      try {
-        const answers = await ctx.readFile(join(target, ANSWERS_FILE));
-        await ctx.stage(write(join(target, ANSWERS_FILE), setAnswer(answers, '_src_path', localTemplate)));
-        await scratchCommit(ctx, dir, `plx preview: ${site.rel} reads ${localTemplate} from the local checkout`);
-        await ctx.stage(
-          run(
-            ...copierIn(dir, [
-              'update',
-              '--skip-answered',
-              '--trust',
-              '--defaults',
-              '--skip-tasks',
-              '--vcs-ref',
-              'main',
-            ]),
-            { cwd: target },
-          ),
-        );
-      } catch (error) {
-        const why = detailOf(error);
-        ctx.say(`  ✗ FAILED — copier update exited nonzero${why ? `: ${why}` : ''}`);
-        results.push({ ...result, outcome: 'failed', ...(why ? { detail: why } : {}) });
-        continue;
-      }
-      const status = await ctx.read('git', ['status', '--porcelain', '--', '.'], { cwd: target });
-      let conflict = hasUnmergedEntries(status);
-      const changed = (await ctx.read('git', ['diff', '--name-only', '--relative', '--', '.'], { cwd: target }))
-        .split('\n')
-        .filter(Boolean);
-      for (const f of changed)
-        if (hasConflictMarkers(await ctx.readFile(join(target, f)).catch(() => ''))) conflict = true;
-      ctx.say(conflict ? '  ✗ CONFLICTS — left with their <<<<<<< markers:' : '  ✓ merged clean:');
-      for (const line of status.split('\n').filter(Boolean)) ctx.say(`    ${line}`);
-      await ctx.stage(run('git', ['add', '-A'], { cwd: dir }));
-      results.push({ ...result, outcome: conflict ? 'conflicted' : 'clean' });
-    }
-    return results;
-  };
-
-export async function previewConsumers(ctx: Context, workspace: string, version: string): Promise<Summary> {
-  const upstream = join(workspace, UPSTREAM);
-  const tree = await overview(ctx, workspace);
-  const upstreamDir = tree.children.find((c) => c.path === upstream);
-  const templates = VERSIONED_REPOS.filter((r) => upstreamDir?.children.some((c) => c.name === r && c.template));
-
+export async function previewConsumers(
+  ctx: Context,
+  workspace: string,
+  version: string,
+  options: PreviewOptions = {},
+): Promise<Summary> {
+  const unreleased = { root: join(workspace, UPSTREAM, TOOLING, 'templates') };
   const outcomes: Outcome[] = [];
-  const consumers = await findConsumers(ctx, tree, templates);
-  for (const c of consumers) {
-    if (!c.skipped) continue;
-    ctx.say(`⚠ ${c.rel}: ${c.skipped} — not previewed`);
-    outcomes.push({ repo: c.rel, version, kind: 'skipped', reason: c.skipped });
-  }
-  for (const template of templates)
-    if (!consumers.some((c) => c.sites.some((s) => s.template === template)))
-      ctx.say(`• no consumers of ${templateSource(template)} found under ${workspace}`);
-
-  const take = { version, opener: '`plx-dev ship`', sites: fromLocal(upstream) };
+  const consumers = await findRepos(ctx, await overview(ctx, workspace));
+  if (consumers.length === 0) ctx.say(`• no repo generated from the templates found under ${workspace}`);
   const scratch = (await ctx.stage(run('mktemp', ['-d'])))?.trim() ?? '';
   try {
     for (const consumer of consumers) {
-      if (consumer.skipped || !consumer.origin) continue;
+      if (consumer.skipped) {
+        ctx.say(`⚠ ${consumer.rel}: ${consumer.skipped} — not previewed`);
+        outcomes.push({ repo: consumer.rel, version, kind: 'skipped', reason: consumer.skipped });
+        continue;
+      }
+      if (!consumer.origin) continue;
       const clone = join(scratch, consumer.rel);
       ctx.say(`→ ${consumer.rel}: clone ${consumer.origin} at ${consumer.branch}`);
       try {
@@ -163,12 +72,35 @@ export async function previewConsumers(ctx: Context, workspace: string, version:
         outcomes.push({ repo: consumer.rel, version, kind: 'failed', detail: `clone: ${why}` });
         continue;
       }
-      outcomes.push({
-        repo: consumer.rel,
-        version,
-        kind: 'taken',
-        taken: await takeVersion(ctx, consumer, clone, take),
-      });
+      try {
+        // Where the repo is: the version its root marker names, in the clone.
+        const on = await versionOn(ctx, { ...consumer, path: clone }, 'HEAD');
+        const versions = join(scratch, 'versions', consumer.rel);
+        const take = {
+          version,
+          opener: '`plx-dev ship`',
+          sites: (ctx: Context, consumer: Consumer, dir: string) =>
+            renderSites(ctx, consumer, dir, { from: on.version, to: version }, async () => ({
+              // The running version is never the one a repo is on: the version being cut is unreleased.
+              old: await templatesOf(ctx, on.version, {
+                plxVersion: version,
+                scratch: versions,
+                ...(options.fetch ? { fetch: options.fetch } : {}),
+              }),
+              new: unreleased,
+            })),
+        };
+        outcomes.push({
+          repo: consumer.rel,
+          version,
+          kind: 'taken',
+          taken: await takeVersion(ctx, consumer, clone, take),
+        });
+      } catch (error) {
+        const why = detailOf(error) || (error as Error).message;
+        ctx.say(`  ✗ FAILED — ${consumer.rel}: ${why}`);
+        outcomes.push({ repo: consumer.rel, version, kind: 'failed', detail: why });
+      }
     }
   } finally {
     if (scratch) await ctx.stage(run('rm', ['-rf', scratch]));

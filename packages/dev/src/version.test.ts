@@ -41,8 +41,8 @@ test('readVersioned reads tags and pending commits and detects skew', async () =
   assert.deepEqual(version.repos.find((r) => r.name === 'compendium')?.pending, ['abc fix: thing']);
   assert.deepEqual(
     phasesOf(version).map((phase) => phase.map((r) => r.name)),
-    [['tooling'], ['template-repo-turbo', 'template-app-nextjs', 'template-repo-operations', 'compendium']],
-    'tooling alone first, then the rest',
+    [['tooling'], ['compendium']],
+    'tooling alone first, then the compendium',
   );
   assert.deepEqual(PHASES.flat(), [...VERSIONED_REPOS]);
   assert.equal(resolveVersion(version, undefined), '0.2.0');
@@ -53,7 +53,7 @@ test('readVersioned reads tags and pending commits and detects skew', async () =
   assert.equal(skewed.last, '0.2.0');
   assert.throws(
     () => resolveVersion(skewed, undefined),
-    /latest tags disagree:\n {2}tooling: 0.2.0\n {2}template-repo-turbo: 0.1.0[\s\S]*--to 0.2.0/,
+    /latest tags disagree:\n {2}tooling: 0.2.0\n {2}compendium: 0.1.0[\s\S]*--to 0.2.0/,
   );
   assert.equal(resolveVersion(skewed, '0.2.0'), '0.2.0');
   // Below the latest is refused, the step from it being what tells a repo how urgent a version is.

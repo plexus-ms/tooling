@@ -373,7 +373,7 @@ function fixture(name: string, kind: 'engine' | 'copier' = 'engine'): void {
   put(join(templates, 'repo-turbo/files/mise.toml'), miseToml('0.1.0'));
   put(join(templates, 'repo-operations/files/mise.toml'), miseToml('0.1.0'));
   put(
-    join(templates, 'repo-turbo/files/.github/workflows/ci.yml.jinja'),
+    join(templates, 'repo-turbo/files/.github/workflows/template-ci.yml.jinja'),
     `jobs:\n  changes:\n    uses: ${TOOLING_REF}changes.yml@0.1.0\n`,
   );
   put(
@@ -381,7 +381,7 @@ function fixture(name: string, kind: 'engine' | 'copier' = 'engine'): void {
     '{\n  "devDependencies": {\n    "@plexus-ms/config": "^0.0.1"\n  }\n}\n',
   );
   put(
-    join(templates, 'repo-turbo/files/pnpm-workspace.yaml'),
+    join(templates, 'repo-turbo/files/workspace-catalog.yaml'),
     'catalog:\n  typescript: ^6\ncatalogs:\n  plexus:\n    "@plexus-ms/config": 0.0.1\n',
   );
   put(
@@ -717,11 +717,14 @@ test('happy path: tooling first, the npm wait, the rest, and no pull request in 
     'the config is not a pin of the version: the manifest keeps its range',
   );
   assert.match(
-    read(join(templates, 'repo-turbo/files/pnpm-workspace.yaml')),
+    read(join(templates, 'repo-turbo/files/workspace-catalog.yaml')),
     /"@plexus-ms\/config": 0\.0\.1$/m,
     'and so does the catalog entry',
   );
-  assert.match(read(join(templates, 'repo-turbo/files/.github/workflows/ci.yml.jinja')), /changes\.yml@0\.2\.0/);
+  assert.match(
+    read(join(templates, 'repo-turbo/files/.github/workflows/template-ci.yml.jinja')),
+    /changes\.yml@0\.2\.0/,
+  );
 
   // Phase two: the compendium.
   const map = read(join(up('compendium'), 'essentials/standard.md'));
@@ -1058,7 +1061,7 @@ test('a versioned repo that fails plx requirements stops the version before anyt
     VERSIONED_REPOS.every((r) => !tagged(r, '0.2.0')),
     'nothing tagged',
   );
-  assert.equal(git(up('tooling'), 'log', '-1', '--format=%s'), 'initial', 'no bookkeeping');
+  assert.equal(git(up('tooling'), 'log', '-1', '--format=%s'), 'a stale citation', 'no bookkeeping');
 
   // The dry run refuses the same way.
   const dry = await run({ dryRun: true });
@@ -1189,19 +1192,16 @@ test('a commit with an old ref on main after the tag refuses the re-run; matchin
 test('a push failure mid-release names the recovery, and the re-run finishes the version', async () => {
   fixture('midway');
   // origin keeps answering fetches but rejects every push, like a lost permission would.
-  const hook = join(remote('compendium'), 'hooks/pre-receive');
+  const hook = join(remote('tooling'), 'hooks/pre-receive');
   writeFileSync(hook, '#!/bin/sh\necho "rejected by the test" >&2\nexit 1\n');
   chmodSync(hook, 0o755);
   const first = await run({ yes: true });
   assert.match(first.error ?? '', /ship stopped during the release; re-run with --to 0\.2\.0/);
   assert.ok(
-    tagged('tooling', '0.2.0') && remoteTagged('tooling', '0.2.0') && released('tooling', '0.2.0'),
-    'phase one done',
-  );
-  assert.ok(
-    tagged('compendium', '0.2.0') && !remoteTagged('compendium', '0.2.0') && !released('compendium', '0.2.0'),
+    tagged('tooling', '0.2.0') && !remoteTagged('tooling', '0.2.0') && !released('tooling', '0.2.0'),
     'failing repo tagged locally only, no release',
   );
+  assert.ok(!tagged('compendium', '0.2.0'), 'the repo after the failure untouched');
   consumersUntouched();
   rmSync(hook);
   const second = await run({ yes: true });
@@ -1209,7 +1209,7 @@ test('a push failure mid-release names the recovery, and the re-run finishes the
   const third = await run({ yes: true }, { to: '0.2.0' });
   assert.equal(third.error, undefined, third.out);
   assert.ok(allTagged('0.2.0') && allReleased('0.2.0'));
-  assert.ok(has(third.out, '• compendium: already tagged 0.2.0'));
+  assert.ok(has(third.out, '• tooling: already tagged 0.2.0'));
   consumersUntouched();
   assert.ok(!fakeLog().some((l) => has(l, 'pr create')), 'no pull request, before or after');
 });

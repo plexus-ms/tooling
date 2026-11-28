@@ -10,14 +10,8 @@ import type { Context } from './context.ts';
  */
 export const COMPENDIUM = 'compendium';
 
-/** The repos stamped with the version tag, in release order; the templates among them are what a repo is generated from. */
-export const VERSIONED_REPOS = [
-  'tooling',
-  'template-repo-turbo',
-  'template-app-nextjs',
-  'template-repo-operations',
-  COMPENDIUM,
-] as const;
+/** The repos stamped with the version tag, in release order; the templates a repo is generated from are in the first. */
+export const VERSIONED_REPOS = ['tooling', COMPENDIUM] as const;
 
 /** A Plexus version is plain semver, no `v` prefix (§ 1.5 PLX). */
 export const isPlexusVersion = (v: string): boolean => /^\d+\.\d+\.\d+$/.test(v);

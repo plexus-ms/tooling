@@ -234,7 +234,7 @@ export {
   type UmbrellaPackage,
   type UmbrellaRepo,
 } from './umbrella.ts';
-export { type Known, type Outcome, type UpdateOptions, update } from './update.ts';
+export { type Known, type Outcome, renderSites, type UpdateOptions, update, versionOn } from './update.ts';
 export {
   COMPENDIUM,
   compareVersions,

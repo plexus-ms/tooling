@@ -1,38 +1,42 @@
-// ship: the Plexus version (§ 1.5 PLX). Every versioned repo ships under ONE
-// version, tagged identically whether or not it changed, in two phases:
+// ship: the Plexus version (§ 1.5 PLX). Both versioned repos, tooling (which
+// holds the templates) and the compendium, ship under ONE version, tagged
+// identically whether or not it changed, in two phases:
 //
-//   preflight (every versioned repo on main, clean, not behind origin, the latest
-//   tags in agreement; gh logged in; no mutable release on any versioned repo;
-//   `plx requirements` passing in every versioned repo, as this source checks
-//   it; on a re-run, the compendium still yielding the citable index tooling
-//   was tagged with, and no bookkeeping left to write in a repo already tagged)
+//   preflight (both repos on main, clean, not behind origin, the latest tags in
+//   agreement; gh logged in; no mutable release on either; `plx requirements`
+//   passing in both, as this source checks it; on a re-run, the compendium
+//   still yielding the citable index tooling was tagged with, and no
+//   bookkeeping left to write in a repo already tagged)
 //   → phase one: tooling's bookkeeping (galaxy versions, the Plexus-versioned
-//     packages' manifests, its own workflow refs and plx pins, the collection
-//     pins of the operations template it bundles, the citable index read from
-//     the compendium), commit, tag, push, GitHub
-//     release — which locks the tag and runs tooling's release workflow
-//   → wait until the three packages are on npm at the Plexus version
-//   → phase two: the templates' and the compendium's bookkeeping (collection
-//     pin, workflow refs, plx pins, the map's version and timestamp), commit,
-//     tag, push, release, repo by repo; the compendium last
+//     packages' manifests, its own workflow refs and plx pins, among them
+//     those of the templates it holds, the collection pins of the operations
+//     template, the citable index read from the compendium), commit, tag,
+//     push, GitHub release — which locks the tag and runs tooling's release
+//     workflow
+//   → wait until the packages are on npm at the Plexus version
+//   → phase two: the compendium's bookkeeping (plx pin, workflow refs, the
+//     map's version and timestamp), commit, tag, push, release
 //
 // and there it ends. Cutting a version and a repo taking it are separate events
 // (§ 3 PLX-Updates): ship looks for no consumer and opens no pull request; a
 // repo takes the version itself, by its step and a schedule (update.ts). The
 // dry run is the one place consumers still appear: it previews the unreleased
-// templates against the workspace's consumers (preview.ts), a maintainer's test.
+// templates against the workspace's consumers (preview.ts), a maintainer's
+// test. That the templates are sound is no preflight of ship's: `mise ship`
+// depends on the `newborn` task, which creates each template with `plx new`,
+// runs its own verify and the doctor of this build over it (newborns/).
 //
 // Every release lists the subjects of the commits since the previous version,
-// each a code span, so a tenant can read what a version concerns. The step of the number is the
-// maintainers' to choose and says how urgently a repo takes the version (§ 3
-// PLX-Updates): a hotfix is cut as a patch (`--to`), routine work as the next
-// minor (the default), a changed contract as a major. ship checks nothing
-// about the step, but refuses a version below the latest (version.ts).
+// each a code span, so a tenant can read what a version concerns. The step of
+// the number is the maintainers' to choose and says how urgently a repo takes
+// the version (§ 3 PLX-Updates): a hotfix is cut as a patch (`--to`), routine
+// work as the next minor (the default), a changed contract as a major. ship
+// checks nothing about the step, but refuses a version below the latest
+// (version.ts).
 //
 // The wait is what lets phase two pin the Plexus version: the compendium's
-// commit hook installs plx at that pin, and the templates hand it to every
-// consumer. Substance commits stay human; ship writes only the mechanical
-// bookkeeping. A failure between the first tag and the last release leaves a
+// commit hook installs plx at that pin. Substance commits stay human; ship
+// writes only the mechanical bookkeeping. A failure between the first tag and the last release leaves a
 // half-tagged version; the recovery is a re-run naming the same version, which
 // skips the repos already tagged and the releases that exist. A release is
 // never deleted: a deleted immutable release burns its number for good.
@@ -53,6 +57,7 @@ import {
   type Context,
   checkRepo,
   compareVersions,
+  type FetchVersion,
   frontmatterField,
   MAP_PAGE,
   PLX_PIN,
@@ -115,6 +120,8 @@ export interface ShipOptions {
   today?: string;
   /** The publish wait's pacing; the defaults suit a real registry, tests shorten them. */
   wait?: Partial<PublishWait>;
+  /** How the preview of the dry run fetches the templates of the version a consumer is on; default: from the registry. */
+  fetch?: FetchVersion;
 }
 
 /** The version cut, and under a dry run what the preview found in the consumers; a real run's lists are empty. */
@@ -134,7 +141,11 @@ export async function ship(ctx: Context, options: ShipOptions): Promise<ShipResu
   const today = options.today ?? todayOf();
   await preflightAfterTag(ctx, versioned, next, today);
   await release(ctx, versioned, next, today, { ...DEFAULT_WAIT, ...options.wait });
-  if (ctx.dryRun) return { ...(await previewConsumers(ctx, options.workspace, next)), released: true };
+  if (ctx.dryRun)
+    return {
+      ...(await previewConsumers(ctx, options.workspace, next, options.fetch ? { fetch: options.fetch } : {})),
+      released: true,
+    };
   ctx.say(`• Plexus ${next} is cut; every repo takes it itself, by its step and a schedule (plx update)`);
   return { ...summarize([], false, next), released: true };
 }
