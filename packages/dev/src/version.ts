@@ -4,7 +4,7 @@
 // next version; `ship` acts on it. The versioned repos, the version shape and the
 // forge's preflight are @plexus-ms/lib's, shared with the repos that take it.
 import { join } from 'node:path';
-import { type Context, compareVersions, isPlexusVersion, UsageError, VERSIONED_REPOS } from '@plexus-ms/lib';
+import { type Context, compareVersions, ExecError, isPlexusVersion, UsageError, VERSIONED_REPOS } from '@plexus-ms/lib';
 
 /** The repo whose tag publishes the Plexus-versioned packages; it is released first. */
 export const TOOLING = 'tooling';
@@ -133,4 +133,45 @@ export function resolveVersion(versioned: Versioned, explicit: string | undefine
     );
   }
   return versioned.last ? nextMinor(versioned.last) : '0.1.0';
+}
+
+/**
+ * A version half cut is finished before another is cut. A repo whose latest
+ * version tag is missing on origin, or has no GitHub release (a tag that can
+ * still move), was left so by a run that stopped, and the version being cut
+ * must be that version, named (`--to`): a version derived or named above it
+ * would leave the half-cut one with a tag no release locks, and below the
+ * latest, so that it could never be finished. Skew between the repos' tags
+ * is `resolveVersion`'s, which asks first.
+ */
+export async function preflightFinished(ctx: Context, versioned: Versioned, next: string): Promise<void> {
+  const half: { line: string; version: string }[] = [];
+  for (const repo of versioned.repos) {
+    if (!repo.tag || repo.latest === next) continue;
+    const onOrigin = await ctx
+      .read('git', ['ls-remote', '--exit-code', '--tags', 'origin', `refs/tags/${repo.tag}`], { cwd: repo.path })
+      .then(
+        () => true,
+        (error) => {
+          // 2: origin does not have the tag; any other failure is a failure to ask.
+          if (error instanceof ExecError && error.code === 2) return false;
+          throw error;
+        },
+      );
+    const released =
+      onOrigin &&
+      (await ctx.read('gh', ['release', 'view', repo.tag], { cwd: repo.path }).then(
+        () => true,
+        () => false,
+      ));
+    const version = repo.latest ?? next;
+    if (!onOrigin) half.push({ line: `${repo.name}: ${version} is half cut: its tag is not on origin`, version });
+    else if (!released)
+      half.push({ line: `${repo.name}: ${version} is half cut: its tag has no GitHub release`, version });
+  }
+  if (half.length === 0) return;
+  const unfinished = half[0]?.version;
+  throw new UsageError(
+    `${half.map((h) => `  ${h.line}`).join('\n')}\n${unfinished} was not finished, and cutting ${next} over it would leave it so: re-run with --to ${unfinished} to finish it`,
+  );
 }

@@ -1144,7 +1144,10 @@ test('disagreeing latest tags refuse a derived version; a hand-made tag refuses 
     );
     assert.match(second.error ?? '', /^ {2}tooling: packages\/lib\/package\.json: @plexus-ms\/lib → 0\.2\.0$/m);
     assert.match(second.error ?? '', /^ {2}tooling: \.github\/workflows\/pipeline\.yml: workflow refs → @0\.2\.0$/m);
-    assert.match(second.error ?? '', /re-run with --to 0\.2\.0, or cut a new version \(--to 0\.3\.0\)/);
+    assert.match(
+      second.error ?? '',
+      /re-run with --to 0\.2\.0; where 0\.2\.0 has no release yet, delete its tag, here and on origin, and cut a new version instead/,
+    );
     assert.equal(git(up('tooling'), 'rev-parse', 'main'), head, 'nothing written to tooling');
     assert.ok(
       VERSIONED_REPOS.every((r) => r === 'tooling' || !tagged(r, '0.2.0')),
@@ -1152,7 +1155,11 @@ test('disagreeing latest tags refuse a derived version; a hand-made tag refuses 
     );
   }
 
-  // A new version is the way out the message names.
+  // A new version over a tag no release locks is refused, and the way out the message names is the tag's deletion.
+  const over = await run({ yes: true }, { to: '0.3.0' });
+  assert.match(over.error ?? '', /^ {2}tooling: 0\.2\.0 is half cut: its tag has no GitHub release$/m);
+  git(up('tooling'), 'tag', '-d', '0.2.0');
+  git(remote('tooling'), 'tag', '-d', '0.2.0');
   const third = await run({ yes: true }, { to: '0.3.0' });
   assert.equal(third.error, undefined, third.out);
   assert.ok(allTagged('0.3.0'));

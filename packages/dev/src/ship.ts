@@ -36,20 +36,30 @@
 //
 // The wait is what lets phase two pin the Plexus version: the compendium's
 // commit hook installs plx at that pin. Substance commits stay human; ship
-// writes only the mechanical bookkeeping. A failure between the first tag and the last release leaves a
-// half-tagged version; the recovery is a re-run naming the same version, which
-// skips the repos already tagged and the releases that exist. A release is
-// never deleted: a deleted immutable release burns its number for good.
+// writes only the mechanical bookkeeping. A failure between the first tag and
+// the last release leaves a half-tagged version; the recovery is a re-run
+// naming the same version, which skips the repos already tagged and the
+// releases that exist. A release is never deleted: a deleted immutable release
+// burns its number for good.
 //
-// ship runs from the source of the tooling checkout it cuts (`mise ship`
-// there), never as a published package: the tool that releases the version is
-// never itself a release that could lag behind it.
+// A version half cut is finished before another is cut. Whatever stopped a run
+// (a refused push, a release that failed, a registry that never answered), the
+// re-run that finishes it names the version (`--to`); a run that names no
+// version, or another, is refused while a repo's latest tag is missing on
+// origin or has no GitHub release (preflightFinished, version.ts), and while
+// the repos' latest tags disagree (resolveVersion).
 //
-//   plx-dev ship ~/dev                    # next version = minor+1 over the latest
-//   plx-dev ship ~/dev --to 1.0.0      # explicit Plexus version
-//   plx-dev -n ship ~/dev                 # preview: list the bookkeeping and tags, and
-//                                         # try the templates on the consumers in scratch clones
-//   plx-dev -y ship ~/dev                 # unattended: no prompt
+// ship runs from the source of the tooling checkout it cuts, never as a
+// published package: the tool that releases the version is never itself a
+// release that could lag behind it. Run it with `mise ship` there, which first
+// runs the `newborn` task, every template created and passing its own verify
+// (newborns/); `plx-dev ship` run directly has no such guard.
+//
+//   mise ship                    # next version = minor+1 over the latest
+//   mise ship -- --to 1.0.0      # explicit Plexus version; also what finishes a half-cut one
+//   mise ship -- -n              # preview: list the bookkeeping and tags, and
+//                                # try the templates on the consumers in scratch clones
+//   mise ship -- -y              # unattended: no prompt
 import { join } from 'node:path';
 import {
   bumpWorkflowRefs,
@@ -89,8 +99,8 @@ import {
 import { previewConsumers } from './preview.ts';
 import {
   latestTag,
-  nextMinor,
   phasesOf,
+  preflightFinished,
   preflightRelease,
   readVersioned,
   resolveVersion,
@@ -136,6 +146,7 @@ export async function ship(ctx: Context, options: ShipOptions): Promise<ShipResu
   await preflightRelease(ctx, versioned);
   await preflightImmutable(ctx, versioned);
   const next = resolveVersion(versioned, options.to);
+  await preflightFinished(ctx, versioned, next);
   await preflightRequirements(ctx, versioned);
   await preflightIndex(ctx, versioned, next);
   const today = options.today ?? todayOf();
@@ -214,7 +225,7 @@ async function preflightAfterTag(ctx: Context, versioned: Versioned, next: strin
     [
       `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} tagged ${next} already, and the bookkeeping would still write:`,
       ...afterTag.map((w) => `  ${w.repo}: ${w.rel}: ${w.what}`),
-      `a commit after the tag is never part of ${next}: make ${names.join(' and ')} match (commit those changes on main yourself) and re-run with --to ${next}, or cut a new version (--to ${nextMinor(next)})`,
+      `a commit after the tag is never part of ${next}: make ${names.join(' and ')} match (commit those changes on main yourself) and re-run with --to ${next}; where ${next} has no release yet, delete its tag, here and on origin, and cut a new version instead`,
     ].join('\n'),
   );
 }
