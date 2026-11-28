@@ -57,6 +57,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -1666,6 +1667,67 @@ test('update: a nested marker that lists no templates is no site, and takes noth
   assert.deepEqual(result?.clean, ['web', 'web/apps/site']);
   assert.equal(onVersion('acme-web', '0.2.0', 'apps/x/PLEXUS.md'), marker('templates: []\n').trimEnd());
   assert.match(pull('acme-web', '0.2.0', '.body'), /the templates at the root, `apps\/site`, the version/);
+});
+
+test("update: a marker on origin's branch that cannot serve is refused, naming it", async () => {
+  fixture('update-marker-problem');
+  versionCut('0.2.0');
+  const web = join(WS, 'acme/web');
+  put(join(web, 'apps/site/PLEXUS.md'), marker('version: 0.1.0\ntemplates: [app-nextjs]\n'));
+  commit(web, 'a version below the root');
+  git(web, 'push', '--quiet', 'origin', 'develop');
+  const nested = await runUpdate({ yes: true }, { repo: web });
+  assert.match(
+    nested.error ?? '',
+    /apps\/site\/PLEXUS\.md on origin's `develop`: `version` belongs in the repo's root marker only/,
+  );
+  // Pushed from elsewhere: the checkout's own markers read well.
+  const other = join(WS, 'other');
+  git(WS, 'clone', '--quiet', '--branch', 'develop', remote('acme-web'), other);
+  put(join(other, 'apps/site/PLEXUS.md'), marker('templates: [app-nextjs]\n'));
+  put(join(other, 'PLEXUS.md'), '---\nversion: [\n---\n');
+  commit(other, 'a root marker that does not read');
+  git(other, 'push', '--quiet', 'origin', 'develop');
+  git(web, 'reset', '--quiet', '--hard', 'HEAD~1');
+  const root = await runUpdate({ yes: true }, { repo: web, to: '0.2.0' });
+  assert.match(root.error ?? '', /^PLEXUS\.md on origin's `develop`: /m);
+  assert.throws(() => onVersion('acme-web', '0.2.0', 'template-owned.txt'), 'nothing pushed');
+});
+
+test("update: the version a repo is on is its root marker's on origin's branch, not the checkout's", async () => {
+  fixture('update-origin-version');
+  versionCut('0.2.0');
+  const web = join(WS, 'acme/web');
+  put(join(web, 'PLEXUS.md'), marker('version: 0.2.0\ntemplates: [repo-turbo]\n'));
+  commit(web, 'a version written by hand, not pushed');
+  const { result, error, out } = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(error, undefined, out);
+  assert.doesNotMatch(out, /already at/);
+  assert.ok(has(out, '• web: takes 0.2.0'), out);
+  assert.deepEqual(result?.pulls, ['https://forge/acme-web/pull/1']);
+});
+
+test('update: the scratch directory is removed, after a version taken and after a failure', async () => {
+  fixture('update-scratch');
+  versionCut('0.2.0');
+  const tmp = join(WS, 'tmp');
+  mkdirSync(tmp);
+  const scratches = () => readdirSync(tmp).filter((name) => name.startsWith('tmp.'));
+  const before = process.env.TMPDIR;
+  process.env.TMPDIR = tmp;
+  try {
+    const taken = await runUpdate({ yes: true }, { repo: join(WS, 'acme/web') });
+    assert.equal(taken.error, undefined, taken.out);
+    assert.deepEqual(taken.result?.pulls, ['https://forge/acme-web/pull/1']);
+    assert.deepEqual(scratches(), [], 'removed after the version was taken');
+    FETCH_FAILS = true;
+    const failed = await runUpdate({ yes: true }, { repo: join(WS, 'acme/platform') });
+    assert.deepEqual(failed.result?.failed, ['platform'], failed.out);
+    assert.deepEqual(scratches(), [], 'and after a failure');
+  } finally {
+    if (before === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = before;
+  }
 });
 
 test('update: a born-once file the old render holds and a site lacks stays missing, as the user left it', async () => {
