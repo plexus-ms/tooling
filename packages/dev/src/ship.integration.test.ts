@@ -1885,7 +1885,7 @@ test('the preview reports a consumer without an origin, one that cannot be clone
     else process.env.TMPDIR = outer;
   });
   assert.equal(error, undefined, out);
-  assert.deepEqual(result?.skipped, ['acme/noorigin']);
+  assert.deepEqual(result?.skipped, [{ path: 'acme/noorigin', reason: 'no origin remote' }]);
   assert.ok(has(out, '⚠ acme/noorigin: no origin remote — not previewed'), out);
   assert.deepEqual([...(result?.failed ?? [])].sort(), ['acme/gone', 'acme/legacy']);
   assert.ok(has(out, '✗ FAILED — clone'), 'the clone that failed is named');
