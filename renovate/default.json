@@ -13,6 +13,10 @@
   "prHourlyLimit": 2,
   "minimumReleaseAge": "3 days",
   "gitIgnoredAuthors": ["plx-bot@users.noreply.github.com"],
+  "copier": {
+    "description": "Seven tenant repos still track .copier-answers.yml and every consumer extends this preset without a ref, so the hosted bot must keep off them; this goes when the refusal of plx update goes.",
+    "enabled": false
+  },
   "packageRules": [
     {
       "description": "The version's pins (§ 1 PLX-Updates): the plexus-ms/tooling workflow refs and collection pin, and the plx pin in mise.toml are written by `plx-dev ship` with each Plexus version; the bot never proposes them.",
