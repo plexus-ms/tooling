@@ -1,10 +1,11 @@
 // The offline harness for the version, both sides of it: `ship` cutting it here,
 // and @plexus-ms/lib's `update` taking it, in one repo and recursively, end to end. It
 // lives in the package that depends on both. A scratch workspace laid out like ~/dev — the
-// five versioned repos with bare "origin" remotes (the compendium among them), a
-// tenant with a web repo (root + one app, on develop) and a platform repo (on
-// main), each with a bare origin of its own — plus fakes for `copier`, `mise`,
-// `gh` and `npm` on PATH, and a scratch "forge" the gh and npm fakes share.
+// two versioned repos, tooling (which holds the templates) and the compendium, with
+// bare "origin" remotes, a tenant with a web repo (root + one app, on develop)
+// and a platform repo (on main), each with a bare origin of its own — plus
+// fakes for `mise`, `gh` and `npm` on PATH, and a scratch "forge" the gh and
+// npm fakes share.
 // Each scenario builds a fresh fixture, runs `ship`, `update` or `update --recursive`
 // against it with the real Io, and asserts on tags, releases, the consumers'
 // origins, the summary and the narration.
@@ -21,13 +22,13 @@
 // the two repo templates their mise.toml with the plx pin at the version;
 // the app's template old.txt at 0.1.0 only, which later versions drop;
 // the app's template a born-once layout.txt, which the fixture's app lacks.
-// On copier, for the preview of `ship`'s dry run, their answers files name
-// the template repos.
+// On copier, for the refusal of `update`, their answers files sit beside the
+// markers.
 //
-// Fake copier, for the preview of `ship`'s dry run: `copier update` writes
-// "updated from <ref>" into template-owned.txt, bumps _commit in the answers
-// file, and touches package.json at a web root (so the lockfile refresh
-// triggers).
+// The dry run of `ship` previews the unreleased templates in the consumers: the
+// templates of tooling at its working tree (templatesFor of 0.2.0, with the pins
+// of 0.1.0 that ship has yet to move) are the new side, the fake fetch gives
+// the old one.
 // Fake gh: releases and pull requests are files under the forge, keyed by the
 // repo (the basename of origin); `release create` checks the tag is on origin,
 // keeps the release's notes (notes-<tag>) and, on tooling, "publishes" the
@@ -69,7 +70,6 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, test } from 'node:test';
 import {
-  COPIER_VERSION,
   Context,
   type FetchVersion,
   isClean,
@@ -137,25 +137,13 @@ const script = (name: string, body: string) => {
   writeFileSync(join(FAKE_BIN, name), `#!/usr/bin/env bash\nset -euo pipefail\n${body}`);
   chmodSync(join(FAKE_BIN, name), 0o755);
 };
-script(
-  'copier',
-  `src="$(sed -n 's/^_src_path: //p' .copier-answers.yml)"
-echo "$PWD $src $*" >> "$FAKE_LOG"
-ref="latest-tag"
-while [ $# -gt 0 ]; do [ "$1" = --vcs-ref ] && ref="$2"; shift; done
-echo "updated from $ref" > template-owned.txt
-sed -i.bak "s/^_commit: .*/_commit: $ref/" .copier-answers.yml && rm -f .copier-answers.yml.bak
-[ ! -f package.json ] || echo '{"name": "touched"}' > package.json
-`,
-);
-// Fake mise: logs, and runs the pinned copier (`mise exec copier@X -- copier …`)
-// as the fake copier above. Knobs:
+// Fake mise: logs. `mise tasks ls --json` in a newborn lists the contract verbs
+// from its own mise.toml. Knobs:
 //   FAKE_PNPM_FAIL=1                     \`mise exec -- pnpm install\` fails
 // Anything else it only logs.
 script(
   'mise',
   `echo "mise $* ignored=\${MISE_IGNORED_CONFIG_PATHS:-}" >> "$FAKE_LOG"
-if [ "$1" = exec ] && [[ "$2" == copier@* ]] && [ "$3" = -- ]; then shift 3; exec "$@"; fi
 case "$*" in "exec -- pnpm install"*) [ -z "\${FAKE_PNPM_FAIL:-}" ] || { echo "ERR_PNPM_FETCH_404 on purpose" >&2; exit 1; } ;; esac
 if [ "$1 $2" = "tasks ls" ]; then
   src="$(pwd -P)/mise.toml"; sep=; printf '['
@@ -344,7 +332,6 @@ let WS = '';
 const FAKE_LOG = () => join(WS, 'fake.log');
 const FORGE = () => join(WS, 'forge');
 const fakeLog = () => read(FAKE_LOG()).split('\n').filter(Boolean);
-const copierRuns = () => fakeLog().filter((l) => l.startsWith('/'));
 const up = (r: string) => join(WS, 'plexus-ms', r);
 const remote = (r: string) => join(WS, 'remotes', `${r}.git`);
 
@@ -378,44 +365,28 @@ function fixture(name: string, kind: 'engine' | 'copier' = 'engine'): void {
     '{\n  "name": "tooling",\n  "devDependencies": { "@plexus-ms/config": "^0.0.1" }\n}\n',
   );
   put(join(prim, '.github/workflows/pipeline.yml'), `jobs:\n  ci:\n    uses: ${TOOLING_REF}ci.yml@0.1.0\n`);
-  put(
-    join(prim, 'templates/repo-operations/files/requirements.yml'),
-    'collections:\n  - name: https://github.com/plexus-ms/tooling.git#/ansible/host/\n    type: git\n    version: 0.1.0\n  - name: community.docker\n    version: 9.9.9\n',
-  );
   put(join(prim, 'packages/lib/src/standard-index.json'), '{\n  "version": "0.1.0",\n  "citable": []\n}\n');
-  const web = up('template-repo-turbo');
-  put(join(web, 'copier.yml'), '_answers_file: .copier-answers.yml\n');
+  // The templates, as the checkout being cut holds them: the unreleased content, with the pins of
+  // the last version, which ship moves.
+  const templates = join(prim, 'templates');
+  templatesFor('0.2.0', templates);
+  put(join(templates, 'repo-turbo/files/mise.toml'), miseToml('0.1.0'));
+  put(join(templates, 'repo-operations/files/mise.toml'), miseToml('0.1.0'));
   put(
-    join(web, 'template/.github/workflows/ci.yml.jinja'),
+    join(templates, 'repo-turbo/files/.github/workflows/ci.yml.jinja'),
     `jobs:\n  changes:\n    uses: ${TOOLING_REF}changes.yml@0.1.0\n`,
   );
   put(
-    join(web, 'template/mise.toml'),
-    '[tools]\n"npm:@plexus-ms/cli" = { version = "0.0.1", allow_low_downloads = true }\n',
-  );
-  put(
-    join(web, 'template/package.json.jinja'),
+    join(templates, 'repo-turbo/files/dev-deps.json.jinja'),
     '{\n  "devDependencies": {\n    "@plexus-ms/config": "^0.0.1"\n  }\n}\n',
   );
   put(
-    join(web, 'template/pnpm-workspace.yaml'),
+    join(templates, 'repo-turbo/files/pnpm-workspace.yaml'),
     'catalog:\n  typescript: ^6\ncatalogs:\n  plexus:\n    "@plexus-ms/config": 0.0.1\n',
   );
-  const app = up('template-app-nextjs');
-  put(join(app, 'copier.yml'), '_answers_file: .copier-answers.yml\n');
   put(
-    join(app, 'template/package.json.jinja'),
-    '{\n  "devDependencies": {\n    "@plexus-ms/config": "^0.0.1"\n  }\n}\n',
-  );
-  const plat = up('template-repo-operations');
-  put(join(plat, 'copier.yml'), '_answers_file: .copier-answers.yml\n');
-  put(
-    join(plat, 'template/requirements.yml'),
+    join(templates, 'repo-operations/files/requirements.yml'),
     'collections:\n  - name: https://github.com/plexus-ms/tooling.git#/ansible/host/\n    type: git\n    version: 0.1.0\n  - name: https://github.com/plexus-ms/tooling.git#/ansible/platform/\n    type: git\n    version: 0.1.0\n  - name: community.docker\n    version: 9.9.9\n',
-  );
-  put(
-    join(plat, 'template/mise.toml.jinja'),
-    '[tools]\n"npm:@plexus-ms/cli" = { version = "0.0.1", allow_low_downloads = true }\n',
   );
   // The compendium: the map with a draft version, two standard modules (a
   // contract and an approach) and one candidate module.
@@ -522,6 +493,7 @@ async function run(options: Options, args: Partial<ShipOptions> = {}): Promise<R
       workspace: WS,
       today: '2026-01-02',
       wait: { interval: 1, timeout: 1500 },
+      fetch: fakeFetch,
       ...args,
     });
     return { result, out };
@@ -621,7 +593,7 @@ const consumersUntouched = () => {
 
 // ── scenarios ────────────────────────────────────────────────────────────────
 test('dry run previews both phases and the consumers in scratch clones, and changes nothing', async () => {
-  fixture('dry', 'copier');
+  fixture('dry');
   const { result, error, out } = await run({ dryRun: true, yes: true });
   assert.equal(error, undefined, out);
   assert.ok(noneTagged('0.2.0'), 'no 0.2.0 tag anywhere');
@@ -629,10 +601,7 @@ test('dry run previews both phases and the consumers in scratch clones, and chan
   assert.match(read(join(up('tooling'), 'ansible/host/galaxy.yml')), /^version: 0\.1\.0/, 'galaxy.yml untouched');
   assert.match(read(join(up('compendium'), 'essentials/standard.md')), /^version: v0$/m, 'standard.md untouched');
   assert.ok(has(out, '→ phase: tooling'), 'phase one announced');
-  assert.ok(
-    has(out, '→ phase: template-repo-turbo, template-app-nextjs, template-repo-operations, compendium'),
-    'phase two',
-  );
+  assert.ok(has(out, '→ phase: compendium'), 'phase two');
   assert.ok(
     has(
       out,
@@ -642,7 +611,7 @@ test('dry run previews both phases and the consumers in scratch clones, and chan
   );
   assert.ok(!fakeLog().some((l) => l.startsWith('npm ')), 'registry not polled');
   assert.ok(has(out, 'tooling: packages/cli/package.json: @plexus-ms/cli → 0.2.0'), 'preview lists package bumps');
-  assert.ok(has(out, 'template-repo-turbo: template/mise.toml: plx pin → 0.2.0'));
+  assert.ok(has(out, 'tooling: templates/repo-turbo/files/mise.toml: plx pin → 0.2.0'));
   assert.ok(!has(out, '@plexus-ms/config'), 'the config is a library on its own version line: no pin of it is written');
   assert.ok(has(out, 'compendium: mise.toml: plx pin → 0.2.0'));
   assert.ok(!has(out, 'contracts/alpha.md'), 'no module page is written');
@@ -655,36 +624,19 @@ test('dry run previews both phases and the consumers in scratch clones, and chan
   consumersUntouched();
   assert.match(read(join(WS, 'acme/web/.github/workflows/ci.yml')), /@0\.1\.0/, 'consumer workflow refs untouched');
   assert.throws(() => onVersion('acme-web', '0.2.0', 'template-owned.txt'), 'no version branch pushed');
-  const runs = copierRuns();
-  assert.equal(runs.length, 3, 'copier ran for 3 sites');
-  assert.equal(
-    fakeLog().filter((l) => l.startsWith(`mise exec copier@${COPIER_VERSION} -- copier update`)).length,
-    3,
-    'copier ran at the version plx pins',
+  // The preview is the engine's: the templates of the version each repo is on, fetched, and those of the checkout
+  // being cut, read from it; nothing of the checkout's own is rendered by a version of the engine it does not know.
+  assert.deepEqual(
+    FETCHED,
+    ['0.1.0', '0.1.0'],
+    'the old side of each repo, fetched once; the new side is the checkout',
   );
-  assert.equal(
-    fakeLog().filter((l) => l.startsWith('mise exec copier@') && / ignored=\/\S+\/acme\/(web|platform)$/.test(l))
-      .length,
-    3,
-    "copier ran with the clone's mise config ignored",
-  );
-  assert.ok(
-    runs.every((l) => !l.startsWith(`${WS}/`)),
-    'copier ran outside the workspace (scratch clones)',
-  );
-  assert.ok(
-    runs.some((l) => has(l, ` ${up('template-repo-turbo')} `) && has(l, '--vcs-ref main')),
-    'copier read the local template at main',
-  );
-  assert.ok(runs.some((l) => has(l, ` ${up('template-app-nextjs')} `) && has(l, '--vcs-ref main')));
-  assert.equal(runs.filter((l) => has(l, '--defaults')).length, 3, 'copier took defaults (never prompts in a preview)');
-  assert.equal(runs.filter((l) => has(l, '--skip-tasks')).length, 3, 'template tasks skipped in the clones');
-  assert.ok(has(out, 'M template-owned.txt'), 'preview shows the template-owned change');
-  assert.ok(
-    has(out, /\[dry-run\] \$ \(cd \S+\/acme\/web && mise exec -- pnpm install/),
-    'preview announces the lockfile refresh in the clone',
-  );
-  assert.ok(!has(out, 'marker:'), 'the marker carries no version, so nothing syncs it');
+  assert.ok(has(out, '→ acme/web: the templates of 0.1.0 and 0.2.0, merged'), 'both sides, named');
+  assert.ok(has(out, '→ acme/platform: the templates of 0.1.0 and 0.2.0, merged'));
+  for (const site of ['acme/web', 'acme/web/apps/site', 'acme/platform'])
+    assert.ok(has(out, `✓ merged clean: ${site}`), `${site} merged clean`);
+  assert.ok(has(out, '[dry-run] clean template-owned.txt'), 'preview shows the template-owned change');
+  assert.ok(has(out, '[dry-run] clean apps/site/template-owned.txt'), "and the app's");
   assert.ok(has(out, 'acme/platform: apps.yml workflow refs → @0.2.0'), 'preview lists the ref bumps');
   assert.ok(has(out, '(preview) acme/web: would commit, push plexus/0.2.0 and open a pull request against develop'));
   assert.ok(has(out, '(preview) acme/platform: would commit, push plexus/0.2.0 and open a pull request against main'));
@@ -710,7 +662,7 @@ test('happy path: tooling first, the npm wait, the rest, and no pull request in 
   const { result, error, out } = await run({ yes: true });
   delete process.env.FAKE_NPM_POLLS;
   assert.equal(error, undefined, out);
-  assert.ok(allTagged('0.2.0'), 'all five repos tagged 0.2.0 locally and on origin');
+  assert.ok(allTagged('0.2.0'), 'both repos tagged 0.2.0 locally and on origin');
   assert.ok(allReleased('0.2.0'), 'a release on every versioned repo');
 
   // Phase one: tooling's bookkeeping, tag, release.
@@ -739,8 +691,8 @@ test('happy path: tooling first, the npm wait, the rest, and no pull request in 
   const at = (needle: string) => log.findIndex((l) => has(l, needle));
   const primRelease = at('gh[tooling] release create 0.2.0');
   const firstPoll = at('npm view @plexus-ms/cli@0.2.0 version');
-  const templateRelease = at('gh[template-repo-turbo] release create 0.2.0');
-  assert.ok(primRelease >= 0 && primRelease < firstPoll && firstPoll < templateRelease, `order in:\n${log.join('\n')}`);
+  const compRelease = at('gh[compendium] release create 0.2.0');
+  assert.ok(primRelease >= 0 && primRelease < firstPoll && firstPoll < compRelease, `order in:\n${log.join('\n')}`);
   assert.ok(
     log.filter((l) => has(l, 'npm view @plexus-ms/cli@0.2.0')).length >= 2,
     'polled more than once, until the publish',
@@ -752,39 +704,33 @@ test('happy path: tooling first, the npm wait, the rest, and no pull request in 
     ),
   );
   assert.ok(has(out, '→ phase: tooling\n'), 'phase one narrated');
-  const bundled = read(join(prim, 'templates/repo-operations/files/requirements.yml'));
-  assert.match(bundled, /^ {4}version: 0\.2\.0$/m, 'the bundled template collection pin bumped');
-  assert.match(bundled, /^ {4}version: 9\.9\.9$/m, 'the other collection keeps its version');
+  // The templates tooling holds carry the version too: their pins, and the workflow refs they render.
+  const templates = join(prim, 'templates');
+  const reqs = read(join(templates, 'repo-operations/files/requirements.yml'));
+  assert.equal(reqs.match(/^ {4}version: 0\.2\.0$/gm)?.length, 2, 'both collection pins bumped');
+  assert.match(reqs, /^ {4}version: 9\.9\.9$/m, 'the other collection keeps its version');
+  assert.match(read(join(templates, 'repo-operations/files/mise.toml')), /version = "0\.2\.0"/);
+  assert.match(read(join(templates, 'repo-turbo/files/mise.toml')), /version = "0\.2\.0"/);
+  assert.match(
+    read(join(templates, 'repo-turbo/files/dev-deps.json.jinja')),
+    /"@plexus-ms\/config": "\^0\.0\.1"/,
+    'the config is not a pin of the version: the manifest keeps its range',
+  );
+  assert.match(
+    read(join(templates, 'repo-turbo/files/pnpm-workspace.yaml')),
+    /"@plexus-ms\/config": 0\.0\.1$/m,
+    'and so does the catalog entry',
+  );
+  assert.match(read(join(templates, 'repo-turbo/files/.github/workflows/ci.yml.jinja')), /changes\.yml@0\.2\.0/);
 
-  // Phase two: the templates and the compendium.
+  // Phase two: the compendium.
   const map = read(join(up('compendium'), 'essentials/standard.md'));
   assert.match(map, /^version: 0\.2\.0$/m);
   assert.match(map, /^timestamp: 2026-01-02$/m);
   for (const page of ['contracts/alpha.md', 'approaches/beta.md', 'approaches/delta.md', 'approaches/gamma.md'])
     assert.doesNotMatch(read(join(up('compendium'), page)), /^changed:/m, `${page}: no stamp`);
   assert.match(read(join(up('compendium'), 'mise.toml')), /version = "0\.2\.0"/, "the compendium's plx pin");
-  const reqs = read(join(up('template-repo-operations'), 'template/requirements.yml'));
-  assert.match(reqs, /^ {4}version: 0\.2\.0$/m, 'collection pin bumped');
-  assert.match(reqs, /^ {4}version: 9\.9\.9$/m, 'the other collection keeps its version');
-  assert.match(read(join(up('template-repo-operations'), 'template/mise.toml.jinja')), /version = "0\.2\.0"/);
-  assert.match(read(join(up('template-repo-turbo'), 'template/mise.toml')), /version = "0\.2\.0"/);
-  assert.match(
-    read(join(up('template-repo-turbo'), 'template/package.json.jinja')),
-    /"@plexus-ms\/config": "\^0\.0\.1"/,
-    'the config is not a pin of the version: the manifest keeps its range',
-  );
-  assert.match(
-    read(join(up('template-repo-turbo'), 'template/pnpm-workspace.yaml')),
-    /"@plexus-ms\/config": 0\.0\.1$/m,
-    'and so does the catalog entry',
-  );
-  assert.match(
-    read(join(up('template-repo-turbo'), 'template/.github/workflows/ci.yml.jinja')),
-    /changes\.yml@0\.2\.0/,
-  );
-
   // The compendium is released last, like the others: one step, no draft, nothing uploaded.
-  assert.ok(templateRelease < at('gh[compendium] release create 0.2.0'), `order in:\n${log.join('\n')}`);
   assert.ok(!log.some((l) => has(l, '--draft') || has(l, 'release upload')), 'no draft, no asset');
   // Every release lists the subjects of the commits since the previous version, the bookkeeping last, each
   // a code span, so that nothing in a subject is live on the forge.
@@ -793,14 +739,13 @@ test('happy path: tooling first, the npm wait, the rest, and no pull request in 
     'Plexus 0.2.0: the commits since 0.1.0.\n\n- `alpha moves, delta arrives`\n- `chore: Plexus 0.2.0 bookkeeping`\n',
   );
   assert.equal(
-    notesOf('template-app-nextjs', '0.2.0'),
-    'Plexus 0.2.0: the commits since 0.1.0.\n\n',
-    'a repo with no commit of its own has no subject but its tag',
+    notesOf('tooling', '0.2.0'),
+    'Plexus 0.2.0: the commits since 0.1.0.\n\n- `chore: Plexus 0.2.0 bookkeeping`\n',
+    'a repo with no commit of its own has no subject but its bookkeeping',
   );
 
   // And there it ends: ship looks for no consumer and opens no pull request.
   consumersUntouched();
-  assert.equal(copierRuns().length, 0, 'copier never ran');
   assert.ok(!fakeLog().some((l) => has(l, 'gh[acme-')), 'the forge was never asked about a consumer');
   assert.throws(() => onVersion('acme-web', '0.2.0', 'template-owned.txt'), 'no version branch on a consumer');
   assert.throws(() => onVersion('acme-platform', '0.2.0', 'template-owned.txt'));
@@ -828,8 +773,6 @@ test('update --recursive: every repo under the directory takes the version in a 
   const { result, error, out } = await runRecursive({ yes: true });
   assert.equal(error, undefined, out);
   consumersUntouched();
-  assert.equal(copierRuns().length, 0, 'copier never ran');
-  assert.ok(!fakeLog().some((l) => has(l, 'copier')), 'nor through mise');
   assert.deepEqual(
     FETCHED,
     ['0.2.0', '0.2.0'],
@@ -1022,7 +965,7 @@ test('a release created mutable stops the run after tooling, with the recovery n
   assert.match(error ?? '', /never delete one/);
   assert.match(error ?? '', /re-run with --to 0\.2\.0/);
   assert.ok(tagged('tooling', '0.2.0') && released('tooling', '0.2.0'));
-  assert.ok(!tagged('template-repo-turbo', '0.2.0'), 'phase two not started');
+  assert.ok(!tagged('compendium', '0.2.0'), 'phase two not started');
 });
 
 test('a registry that never answers stops the run resumably; the re-run skips what exists', async () => {
@@ -1091,19 +1034,19 @@ test('a versioned repo that fails plx requirements stops the version before anyt
   put(join(comp, 'approaches/gamma.md'), `${read(join(comp, 'approaches/gamma.md'))}Measured on ${'2026-01-01'}.\n`);
   commit(comp, 'a dated sentence');
   git(comp, 'push', '--quiet', 'origin', 'main');
-  const web = up('template-repo-turbo');
-  put(join(web, 'notes.md'), `See ${['§', '9', 'PLX-Alpha'].join(' ')}.\n`);
-  commit(web, 'a stale citation');
-  git(web, 'push', '--quiet', 'origin', 'main');
+  const prim = up('tooling');
+  put(join(prim, 'notes.md'), `See ${['§', '9', 'PLX-Alpha'].join(' ')}.\n`);
+  commit(prim, 'a stale citation');
+  git(prim, 'push', '--quiet', 'origin', 'main');
 
   const refused = await run({ yes: true });
   assert.match(refused.error ?? '', /plx requirements fails in 2 versioned repos/);
-  assert.match(refused.error ?? '', /^ {2}template-repo-turbo: 1 defect$/m);
+  assert.match(refused.error ?? '', /^ {2}tooling: 1 defect$/m);
   assert.match(refused.error ?? '', /^ {2}compendium: 1 defect$/m);
   assert.ok(
     has(
       refused.error ?? '',
-      `    to record them as known: plx requirements ${up('template-repo-turbo')} --write-baseline --compendium ${up('compendium')}`,
+      `    to record them as known: plx requirements ${up('tooling')} --write-baseline --compendium ${up('compendium')}`,
     ),
     refused.error,
   );
@@ -1178,7 +1121,7 @@ test('disagreeing latest tags refuse a derived version; a hand-made tag refuses 
   git(up('tooling'), 'push', '--quiet', 'origin', '0.2.0');
   const first = await run({ yes: true });
   assert.match(first.error ?? '', /latest tags disagree/);
-  assert.match(first.error ?? '', /^ {2}template-repo-turbo: 0\.1\.0$/m, "shows each repo's latest tag");
+  assert.match(first.error ?? '', /^ {2}compendium: 0\.1\.0$/m, "shows each repo's latest tag");
   assert.match(first.error ?? '', /--to 0\.2\.0/, 'names the recovery');
   assert.ok(!tagged('compendium', '0.2.0') && !tagged('compendium', '0.3.0'));
 
@@ -1246,7 +1189,7 @@ test('a commit with an old ref on main after the tag refuses the re-run; matchin
 test('a push failure mid-release names the recovery, and the re-run finishes the version', async () => {
   fixture('midway');
   // origin keeps answering fetches but rejects every push, like a lost permission would.
-  const hook = join(remote('template-repo-turbo'), 'hooks/pre-receive');
+  const hook = join(remote('compendium'), 'hooks/pre-receive');
   writeFileSync(hook, '#!/bin/sh\necho "rejected by the test" >&2\nexit 1\n');
   chmodSync(hook, 0o755);
   const first = await run({ yes: true });
@@ -1256,14 +1199,8 @@ test('a push failure mid-release names the recovery, and the re-run finishes the
     'phase one done',
   );
   assert.ok(
-    tagged('template-repo-turbo', '0.2.0') &&
-      !remoteTagged('template-repo-turbo', '0.2.0') &&
-      !released('template-repo-turbo', '0.2.0'),
+    tagged('compendium', '0.2.0') && !remoteTagged('compendium', '0.2.0') && !released('compendium', '0.2.0'),
     'failing repo tagged locally only, no release',
-  );
-  assert.ok(
-    !tagged('template-app-nextjs', '0.2.0') && !tagged('template-repo-operations', '0.2.0'),
-    'repos after the failure untouched',
   );
   consumersUntouched();
   rmSync(hook);
@@ -1272,7 +1209,7 @@ test('a push failure mid-release names the recovery, and the re-run finishes the
   const third = await run({ yes: true }, { to: '0.2.0' });
   assert.equal(third.error, undefined, third.out);
   assert.ok(allTagged('0.2.0') && allReleased('0.2.0'));
-  assert.ok(has(third.out, '• template-repo-turbo: already tagged 0.2.0'));
+  assert.ok(has(third.out, '• compendium: already tagged 0.2.0'));
   consumersUntouched();
   assert.ok(!fakeLog().some((l) => has(l, 'pr create')), 'no pull request, before or after');
 });
@@ -1394,7 +1331,6 @@ test('update: takes a version with the engine, without copier: two sites, a loca
   git(web, 'push', '--quiet', 'origin', 'develop');
   const { result, error, out } = await runUpdate({ yes: true }, { repo: web });
   assert.equal(error, undefined, out);
-  assert.ok(!fakeLog().some((l) => has(l, 'copier')), 'copier never ran');
   assert.equal(
     onVersion('acme-web', '0.2.0', 'notes.txt'),
     'updated from 0.2.0\n1\n2\n3\nend, and mine',
@@ -1708,7 +1644,6 @@ test('update: a repo that still tracks a copier answers file is refused, pointin
   const many = await runRecursive({ yes: true }, { dir: join(WS, 'acme') });
   assert.equal(many.error, undefined, many.out);
   assert.deepEqual(many.result?.failed, ['platform', 'web'], 'each repo refused, the run goes on');
-  assert.equal(copierRuns().length, 0);
   assert.deepEqual(FETCHED, []);
   assert.throws(() => onVersion('acme-web', '0.2.0', 'template-owned.txt'), 'nothing pushed');
 });
@@ -1738,7 +1673,6 @@ test('update: a repo takes the newest version itself, in a worktree, and leaves 
   const { result, error, out } = await runUpdate({ yes: true }, { repo: web });
   assert.equal(error, undefined, out);
   assert.ok(has(out, '→ web: worktree of origin/develop'));
-  assert.equal(copierRuns().length, 0, 'copier never ran');
   assert.deepEqual(FETCHED, ['0.2.0'], "the version taken, fetched; the one the repo is on is the running plx's");
   assert.ok(
     !fakeLog().some((l) => has(l, 'mise install')),
