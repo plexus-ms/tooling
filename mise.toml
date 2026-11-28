@@ -54,7 +54,7 @@ description = "Build the packages (the collection and the workflows ship as sour
 run = "turbo run build"
 
 [tasks.verify]
-depends = ["lint", "check", "test"]
+depends = ["lint", "check", "test", "newborn"]
 description = "Perform all steps that verify code quality"
 
 # The upstream's verb (§ 1.5 PLX)
@@ -88,6 +88,16 @@ run = "biome check ${usage_write:+--write} --no-errors-on-unmatched $usage_paths
 [tasks.check]
 depends = ["check-js", "check-ops", "check-requirements"]
 description = "Run static checks on the codebase: the packages, the workflows, the collection, the citations"
+
+[tasks.newborn]
+depends = ["build"]
+description = "Each template as a newborn: created by plx new from this checkout's build, birth commands included, and its own verify run (newborns/)"
+hide = true
+# Never a turbo task, so never cached: what it exercises is the network (the
+# tools a newborn installs) as much as this checkout. On the bookkeeping commit
+# of a version the newborns pin a plx that is not on npm until the release
+# workflow has published it; this task is red there, and green on a re-run.
+run = "node --test newborns/*.test.ts"
 
 [tasks.check-js]
 depends = ["install"]
