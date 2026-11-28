@@ -30,14 +30,19 @@
 // checkout: a developer's branch and edits stay as they are, and in CI the
 // worktree shares the checkout's credentials, so the push and the pull request
 // need no second token. The template step, then `takeVersion` (take.ts):
-//   1. Every site the worktree's markers list templates for (sites.ts), the
-//      root first, has two sides, its markers' answers and templates as they
-//      are: the old side rendered with the templates of the version the repo
-//      is on, the new side with those of the version it takes. The templates
-//      of the running plx's own version are the ones it bundles, rendered by
-//      its own engine; any other version's are fetched from the registry and
-//      rendered by that version's plx-template (versionTemplates.ts). A version
-//      that cannot be fetched or rendered fails the run, which pushes nothing.
+//   1. A site is a marker in the worktree that lists at least one template
+//      (sites.ts); one that lists none, or names no `templates` at all, is
+//      valid and renders nothing, and is no site of the update. The root is
+//      rendered in any case, for the answers it gives the nested sites and for
+//      the `version` it is written, and merged only where it is a site. Each
+//      site, the root first, has two sides, its markers' answers and
+//      templates as they are: the old side rendered with the templates of the
+//      version the repo is on, the new side with those of the version it
+//      takes. The templates of the running plx's own version are the ones it
+//      bundles, rendered by its own engine; any other version's are fetched
+//      from the registry and rendered by that version's plx-template
+//      (versionTemplates.ts). A version that cannot be fetched or rendered
+//      fails the run, which pushes nothing.
 //   2. The two renders are merged into each site by the engine's rules
 //      (sync.ts): a local edit merges, a conflict stays in the file between
 //      `<<<<<<< current` and `>>>>>>> new render`, a file the version drops and
@@ -338,9 +343,10 @@ async function versionOn(
 
 /**
  * The template step of a version taken (the header's steps 1 and 2), in the
- * worktree `dir`: every site its markers list templates for, rendered at
- * `from` and at `to` and merged, the defaults and the version written into the
- * markers. What became of each site is what the merge reported.
+ * worktree `dir`: every marker that lists at least one template, rendered at
+ * `from` and at `to` and merged, the root rendered for its answers whatever it
+ * lists, the defaults and the version written into the markers. What became of
+ * each site is what the merge reported.
  */
 async function renderSites(
   ctx: Context,
@@ -354,12 +360,13 @@ async function renderSites(
     templates: site.config?.templates ?? [],
     answers: siteAnswers(sites, site.dir),
   });
-  const taken = sites.filter((s) => s.dir === '.' || s.config?.templates !== undefined);
+  const lists = (site: MarkerSite) => (site.config?.templates?.length ?? 0) > 0;
+  const taken = sites.filter((s) => s.dir === '.' || lists(s));
   const sides = taken.map((s) => ({
     dir: s.dir,
     old: sourceOf(s),
     new: sourceOf(s),
-    ...(s.config?.templates === undefined ? { contextOnly: true } : {}),
+    ...(lists(s) ? {} : { contextOnly: true }),
   }));
   const siblings = sites
     .filter((s) => s.dir !== '.')
