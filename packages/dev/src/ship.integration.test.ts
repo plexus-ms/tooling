@@ -1144,9 +1144,10 @@ test('disagreeing latest tags refuse a derived version; a hand-made tag refuses 
     );
     assert.match(second.error ?? '', /^ {2}tooling: packages\/lib\/package\.json: @plexus-ms\/lib → 0\.2\.0$/m);
     assert.match(second.error ?? '', /^ {2}tooling: \.github\/workflows\/pipeline\.yml: workflow refs → @0\.2\.0$/m);
+    assert.match(second.error ?? '', /^tooling: 0\.2\.0 has no GitHub release$/m, 'which tag a release locks, said');
     assert.match(
       second.error ?? '',
-      /re-run with --to 0\.2\.0; where 0\.2\.0 has no release yet, delete its tag, here and on origin, and cut a new version instead/,
+      /re-run with --to 0\.2\.0, or delete the tag of tooling, here and on origin, and cut a new version instead/,
     );
     assert.equal(git(up('tooling'), 'rev-parse', 'main'), head, 'nothing written to tooling');
     assert.ok(
@@ -1181,6 +1182,9 @@ test('a commit with an old ref on main after the tag refuses the re-run; matchin
     const refused = await run(options, { to: '0.2.0' });
     assert.match(refused.error ?? '', /^tooling is tagged 0\.2\.0 already, and the bookkeeping would still write:$/m);
     assert.match(refused.error ?? '', /^ {2}tooling: \.github\/workflows\/extra\.yml: workflow refs → @0\.2\.0$/m);
+    assert.match(refused.error ?? '', /^tooling: 0\.2\.0 has a GitHub release$/m);
+    assert.match(refused.error ?? '', /re-run with --to 0\.2\.0, or cut a new version \(--to 0\.3\.0\)/);
+    assert.doesNotMatch(refused.error ?? '', /delete the tag/, 'a released tag stays');
     assert.equal(refused.error?.split('\n').filter((l) => l.startsWith('  tooling: ')).length, 1, 'only that file');
     assert.equal(git(prim, 'rev-parse', 'main'), head, 'nothing written');
     assert.ok(!tagged('compendium', '0.2.0'), 'phase two not started');
@@ -1891,6 +1895,7 @@ test('the preview reports a consumer without an origin, one that cannot be clone
   assert.ok(has(out, '✗ FAILED — clone'), 'the clone that failed is named');
   assert.ok(has(out, 'acme/legacy: ') && has(out, 'still tracks a .copier-answers.yml'), out);
   assert.deepEqual(result?.clean, ['acme/platform', 'acme/web', 'acme/web/apps/site'], 'the others are previewed');
+  assert.ok(has(out, join(tmp, 'plx-preview')), 'the scratch is made where TMPDIR says, on every system');
   assert.deepEqual(readdirSync(tmp), [], 'the scratch is removed');
 });
 
