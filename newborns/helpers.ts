@@ -178,8 +178,8 @@ export function builtVersion(workspace = WORKSPACE): string {
  * one of them already it never asks the registry, and the newborn would run
  * the user's plx and not the build.
  */
-function seeFromUsers(dir: string): string {
-  const users = join(process.env.MISE_DATA_DIR ?? join(homedir(), '.local', 'share', 'mise'), 'installs');
+function seeFromUsers(dir: string, data?: string): string {
+  const users = join(data ?? process.env.MISE_DATA_DIR ?? join(homedir(), '.local', 'share', 'mise'), 'installs');
   const system = join(dir, 'mise-system');
   mkdirSync(join(system, 'installs'), { recursive: true });
   for (const entry of readdirSync(users).filter((name) => !name.startsWith('npm-plexus-ms-')))
@@ -193,7 +193,7 @@ function seeFromUsers(dir: string): string {
  * off, a newborn installs from npm, which is how the check is shown to be able
  * to fail on a version npm does not have). Returns the scratch directory.
  */
-export async function open(name: string): Promise<string> {
+export async function open(name: string, options: { users?: string; registry?: boolean } = {}): Promise<string> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), `plx-newborn-${name}-`)));
   const env: NodeJS.ProcessEnv = {
     NPM_CONFIG_CACHE: join(dir, 'npm-cache'),
@@ -202,12 +202,12 @@ export async function open(name: string): Promise<string> {
     MISE_CACHE_DIR: join(dir, 'mise-cache'),
     MISE_STATE_DIR: join(dir, 'mise-state'),
     MISE_DATA_DIR: join(dir, 'mise-data'),
-    MISE_SYSTEM_DATA_DIR: seeFromUsers(dir),
+    MISE_SYSTEM_DATA_DIR: seeFromUsers(dir, options.users),
   };
   world = { dir, env };
   try {
     const rc: string[] = [];
-    if (process.env.NEWBORN_LOCAL_REGISTRY !== '0') {
+    if (options.registry !== false && process.env.NEWBORN_LOCAL_REGISTRY !== '0') {
       builtVersion();
       // The mise task packs once for every file of a run; a file run alone packs for itself.
       const tarballs = process.env.NEWBORN_TARBALLS ?? join(dir, 'tarballs');
