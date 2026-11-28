@@ -171,3 +171,16 @@ test('a plx-template of another version that prints no JSON is an error', async 
     /the plx-template of 0\.1\.0 printed no JSON/,
   );
 });
+
+test('another version with no template to render renders nothing, without running its plx-template', async () => {
+  const fetched = templatesAt(scratch.fresh('fetched'), { basket: BASKET });
+  const templates = await templatesOf(quietContext(), '0.1.0', {
+    plxVersion: '0.2.0',
+    scratch: scratch.fresh('work'),
+    fetch: async () => ({ plxTemplate: join(fetched, 'no-such-bin.js'), templates: fetched }),
+  });
+  const result = await templates.render?.([], { fruit: 'pear' });
+  assert.deepEqual(result?.errors, []);
+  assert.equal(result?.rendered?.tree.size, 0);
+  assert.equal(result?.rendered?.policies.size, 0);
+});
