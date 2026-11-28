@@ -75,6 +75,7 @@ questions:
     type: int
     help: "The major of the display version the next production release cuts (PLX-Releases), MAJOR.MINOR; the minor counts up by itself, and a human raises the major in the pull request that warrants it"
     default: 1
+    validator: "{% if major < 1 %}A major, 1 or higher{% endif %}"
     when: "{{ display_versions and not publishes_packages }}"
 
   pr_reviewers:

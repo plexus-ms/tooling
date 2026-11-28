@@ -104,6 +104,15 @@ test('the days before a minor version is taken are zero or more', async () => {
   assert.equal(errors[0]?.question, 'update_max_age');
 });
 
+test('the major of a display version is 1 or higher', async () => {
+  for (const major of [1, 3]) assert.deepEqual((await render({ display_versions: true, major })).errors, []);
+  for (const major of [0, -1]) {
+    const { errors } = await render({ display_versions: true, major });
+    assert.equal(errors[0]?.question, 'major', `${major}`);
+    assert.match(errors[0]?.message ?? '', /A major, 1 or higher/);
+  }
+});
+
 test('only a choice of the question is an answer', async () => {
   for (const answers of [{ ci_strategy: 'cloud' }, { ci_overlay: 'wireguard' }, { ci_registry: 'docker' }]) {
     assert.equal((await render(answers)).errors.length, 1);
