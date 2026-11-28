@@ -28,8 +28,16 @@ export interface Ran {
   output: string;
 }
 
-/** Runs a command and returns what it printed; a failure is returned, never thrown. */
-export function tryRun(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {}): Ran {
+/**
+ * How long one command of a newborn may run, in milliseconds. Generous, well
+ * beyond what a working one takes: one still running then has hung (a prompt
+ * nobody answers, a server that never exits), and `mise ship`, which depends on
+ * these tests, would hang with it.
+ */
+export const LIMIT = 10 * 60_000;
+
+/** Runs a command and returns what it printed; a failure, a command killed at its limit included, is returned, never thrown. */
+export function tryRun(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {}, limit = LIMIT): Ran {
   try {
     const out = execFileSync(command, args, {
       cwd,
@@ -37,11 +45,16 @@ export function tryRun(command: string, args: string[], cwd: string, env: NodeJS
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: 64 * 1024 * 1024,
+      timeout: limit,
+      killSignal: 'SIGKILL',
     });
     return { ok: true, output: out };
   } catch (error) {
-    const e = error as { stdout?: string; stderr?: string; message: string };
-    return { ok: false, output: `${e.stdout ?? ''}${e.stderr ?? ''}` || e.message };
+    const e = error as { stdout?: string; stderr?: string; message: string; code?: string };
+    const printed = `${e.stdout ?? ''}${e.stderr ?? ''}`;
+    if (e.code === 'ETIMEDOUT')
+      return { ok: false, output: `${command} timed out after ${limit} ms and was killed\n${printed}` };
+    return { ok: false, output: printed || e.message };
   }
 }
 
