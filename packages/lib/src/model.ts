@@ -2,9 +2,7 @@
 // directory and the facets it carries. A facet is present exactly when its
 // marker file is. What a directory *is* (an app, the operations repo, a repo)
 // is derived from where it sits and what it carries, never stored.
-import type { Answers } from './copier.ts';
 import { type Declaration, MARKER_FILE, type MarkerConfig } from './marker.ts';
-import { templateOf } from './templates.ts';
 
 export interface Directory {
   name: string;
@@ -12,8 +10,8 @@ export interface Directory {
   /** `.git` is here: a directory for a checkout, a file for a linked worktree or a submodule. Read even when the git facet is not. */
   gitRoot?: true;
   git?: GitFacet;
-  template?: TemplateFacet;
-  copier?: Answers;
+  /** A tracked answers file sits at its root: the repo has not crossed over to the markers, and `plx update` refuses it. */
+  uncrossed?: true;
   declaration?: Declaration;
   /** The marker as configuration (`version`, `templates`, answers); absent when it cannot be read as such, which `findSites` (sites.ts) reports. */
   config?: MarkerConfig;
@@ -45,11 +43,6 @@ export interface GitFacet {
   behind?: number;
 }
 
-export interface TemplateFacet {
-  /** The template repo's most recent tag, if any. */
-  tag?: string;
-}
-
 /** What a unit is: an app, the operations repo, or any other repo (§ 1.2 PLX). */
 export type Kind = 'app' | 'operations' | 'repo';
 
@@ -62,10 +55,10 @@ export interface Unit {
 }
 
 /** The operations template as a marker's `templates` names it. */
-const OPERATIONS_TEMPLATE_NAME = 'repo-operations';
+const OPERATIONS_TEMPLATE = 'repo-operations';
 
-/** The template repo it is rendered from (§ 1.6 PLX), as an answers file's source names it. */
-const OPERATIONS_TEMPLATE = `template-${OPERATIONS_TEMPLATE_NAME}`;
+/** The file of the answers a repo kept before its markers did; one still tracked at a repo's root means it has not crossed over. */
+export const ANSWERS_FILE = '.copier-answers.yml';
 
 /** Whether the directory carries a marker, readable or not. */
 export const hasMarker = (dir: Directory): boolean =>
@@ -83,23 +76,17 @@ export const APPS_DIR = 'apps';
 export const holdsApp = (entries: readonly { name: string }[]): boolean =>
   entries.some((e) => !e.name.startsWith('.')) && !entries.some((e) => e.name === '.git');
 
-/**
- * The operations repo is the one rendered from the operations template: its
- * root answers file names it, under its current or an earlier name, or, once
- * the repo has crossed over from copier, its root marker's `templates` does.
- */
-export const isOperations = (dir: Directory): boolean =>
-  (dir.copier?.src !== undefined && templateOf(dir.copier.src, [OPERATIONS_TEMPLATE]) !== undefined) ||
-  dir.config?.templates?.includes(OPERATIONS_TEMPLATE_NAME) === true;
+/** The operations repo is the one whose root marker lists the operations template. */
+export const isOperations = (dir: Directory): boolean => dir.config?.templates?.includes(OPERATIONS_TEMPLATE) === true;
 
 /**
  * Every unit of a scanned tree, in tree order, as overview labels them. What
  * a unit is follows from where it is (§ 1.3 PLX), never from what its marker
- * says: a repo is a git root, the operations repo when its answers file says
- * so; an app is one of the apps the walk found for its nearest enclosing git
- * root (`apps`, read by `appsOf`, which doctor reads them by too), with a
- * marker or without. A git root is a Plexus repo when it carries a marker or
- * has an app.
+ * says: a repo is a git root, the operations repo when its root marker lists
+ * the operations template; an app is one of the apps the walk found for its
+ * nearest enclosing git root (`apps`, read by `appsOf`, which doctor reads
+ * them by too), with a marker or without. A git root is a Plexus repo when it
+ * carries a marker or has an app.
  */
 export function unitsOf(root: Directory): Unit[] {
   const units: Unit[] = [];
@@ -130,13 +117,6 @@ export function shortRemote(url: string): string {
 /** Whether a directory, or anything below it, carries a facet worth showing. */
 export function isNotable(dir: Directory): boolean {
   return Boolean(
-    dir.gitRoot ||
-      dir.git ||
-      dir.template ||
-      dir.copier ||
-      dir.declaration ||
-      dir.problems?.length ||
-      dir.unreadable ||
-      dir.symlink,
+    dir.gitRoot || dir.git || dir.uncrossed || dir.declaration || dir.problems?.length || dir.unreadable || dir.symlink,
   );
 }

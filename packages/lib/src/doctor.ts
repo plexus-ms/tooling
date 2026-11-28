@@ -66,12 +66,11 @@ import {
 } from './compose.ts';
 import { filesWithConflictMarkers } from './conflicts.ts';
 import type { Context } from './context.ts';
-import { ANSWERS_FILE } from './copier.ts';
 import { engine } from './engine.ts';
 import { ExecError } from './io.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
 import { type Declaration, MARKER_FILE, reasonGiven } from './marker.ts';
-import { type Directory, hasMarker, isOperations, type Kind } from './model.ts';
+import { ANSWERS_FILE, type Directory, hasMarker, isOperations, type Kind } from './model.ts';
 import { appsOf, directoryAt, overview } from './overview.ts';
 import { findSites, type MarkerSite, siteAnswers } from './sites.ts';
 import { type Bundled, templateFindings } from './siteTemplates.ts';

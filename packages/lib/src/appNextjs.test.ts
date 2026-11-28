@@ -83,7 +83,7 @@ test('the marker has no frontmatter, which plx writes', async () => {
 
 test('no answers file is rendered, and no command is run at birth', async () => {
   const result = await render();
-  assert.ok(![...result.files.keys()].some((path) => path.includes('copier')));
+  assert.ok(![...result.files.keys()].some((path) => path.includes('answers')));
   assert.deepEqual(result.birth, []);
 });
 

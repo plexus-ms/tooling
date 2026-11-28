@@ -13,7 +13,7 @@ export interface ExecOptions {
   /**
    * Pass the process's output through to the terminal instead of capturing it,
    * and, when nothing is fed in, its input too: a program that asks questions
-   * (copier) gets to ask them. Both of its streams go to stderr: stdout is the
+   * gets to ask them. Both of its streams go to stderr: stdout is the
    * verb's result and stays clean for `--json` and pipes.
    */
   inherit?: boolean;

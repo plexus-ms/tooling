@@ -8,7 +8,7 @@
 // a Plan (effects.ts) from what was read. The Context (context.ts) reads through
 // an injected Io (io.ts) and applies plans, narrating every step; the CLI
 // package is an adapter that maps argv onto this. The parsers of Plexus's own
-// file shapes (marker.ts, copier.ts) live here, once, for every verb.
+// file shapes (marker.ts) live here, once, for every verb.
 // Conventions: compendium/miscellaneous/cli-design.md.
 
 export { type Applied, type ApplyOptions, apply, CROSSOVER_RUNBOOK } from './apply.ts';
@@ -36,17 +36,8 @@ export {
   parseCompose,
 } from './compose.ts';
 export { filesWithConflictMarkers, hasConflictMarkers, hasUnmergedEntries } from './conflicts.ts';
-export { type Consumer, expectedBranch, findConsumers, findRepos, type Site } from './consumers.ts';
+export { type Consumer, expectedBranch, findRepos } from './consumers.ts';
 export { Context, type Options } from './context.ts';
-export {
-  ANSWERS_FILE,
-  type Answers,
-  COPIER_VERSION,
-  copierVia,
-  parseAnswers,
-  setAnswer,
-  TEMPLATE_FILES,
-} from './copier.ts';
 export {
   type Deploy,
   type DeployOptions,
@@ -130,13 +121,13 @@ export {
   splitFrontmatter,
 } from './marker.ts';
 export {
+  ANSWERS_FILE,
   type Directory,
   type GitFacet,
   isNotable,
   isOperations,
   type Kind,
   shortRemote,
-  type TemplateFacet,
   type Unit,
   unitsOf,
 } from './model.ts';
@@ -216,7 +207,6 @@ export {
   type Templates,
 } from './sync.ts';
 export { type SiteResult, type SitesStep, type Take, type Taken, takeVersion } from './take.ts';
-export { RENAMED_TEMPLATES, TEMPLATES, templateOf, templateSource } from './templates.ts';
 export { templatesRoot } from './templatesRoot.ts';
 export {
   type Link,

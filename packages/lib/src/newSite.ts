@@ -1,9 +1,8 @@
-// newSite: create a repo or an app from templates and answers, the verb that
-// replaces `copier copy`. It renders the templates the running plx bundles
-// through the engine, writes the tree into a directory that is empty or absent,
-// writes the marker's frontmatter, and runs the birth commands the manifests
-// declare. It never prompts: a missing answer is the render's error, listing
-// every missing question with its help.
+// newSite: create a repo or an app from templates and answers. It renders the
+// templates the running plx bundles through the engine, writes the tree into a
+// directory that is empty or absent, writes the marker's frontmatter, and runs
+// the birth commands the manifests declare. It never prompts: a missing answer
+// is the render's error, listing every missing question with its help.
 //
 // The procedure.
 //   1. Refuse a target that holds anything (a file, or a directory with

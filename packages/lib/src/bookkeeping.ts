@@ -1,7 +1,7 @@
-// What a repo taking a version writes besides copier's update: the workflow
+// What a repo taking a version writes besides the templates' merge: the workflow
 // refs moved to the version. Pure functions from a file's text to its new
-// text; the marker carries no version (§ 1.4 PLX) and is the repo's own: the
-// templates render it at birth only, and an update leaves it out. The
+// text; the root marker's `version` is written by the template step of the
+// update (update.ts), and the marker's body is the repo's own. The
 // bookkeeping of cutting a version, every other pin the version owns, lives
 // in `@plexus-ms/dev`.
 export const WORKFLOW_REF = 'plexus-ms/tooling/.github/workflows/';

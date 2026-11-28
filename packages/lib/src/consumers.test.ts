@@ -25,6 +25,11 @@ test('expectedBranch follows what the markers say the repo is, and the answers f
     'a package repo, by the answer in its marker',
   );
   assert.equal(expectedBranch(dir('/x', config(['repo-operations']))), undefined, 'no marker');
+  assert.equal(
+    expectedBranch(dir('/y', { ...marker(), uncrossed: true })),
+    undefined,
+    'not crossed over: the checkout’s',
+  );
 });
 
 test('findRepos takes a repo by a root marker that names a version or lists templates, or by an answers file beside its marker', async () => {
@@ -33,7 +38,7 @@ test('findRepos takes a repo by a root marker that names a version or lists temp
   const root = dir('/w', {}, [
     dir('/w/versioned', { git, ...marker(), ...config({ version: '0.2.0' }) }),
     dir('/w/unversioned', { git, ...marker(), ...config({ templates: ['repo-turbo'] }) }),
-    dir('/w/copier', { git, ...marker(), uncrossed: true }),
+    dir('/w/uncrossed', { git, ...marker(), uncrossed: true }),
     dir('/w/answers-only', { git, uncrossed: true }),
     dir('/w/plain', { git, ...marker(), ...config({}) }),
   ]);
@@ -44,7 +49,7 @@ test('findRepos takes a repo by a root marker that names a version or lists temp
   const repos = await findRepos(ctx, root);
   assert.deepEqual(
     repos.map((r) => r.rel),
-    ['versioned', 'unversioned', 'copier'],
+    ['versioned', 'unversioned', 'uncrossed'],
     'a repo with templates and no version is found, for update to refuse it by name, and one that has not crossed over, for update to refuse it with the runbook',
   );
 });

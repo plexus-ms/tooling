@@ -187,7 +187,6 @@ test('a body a later run writes says what it checked at the tip, never that ever
     body,
     /^- The root `PLEXUS\.md` does not name version 0\.2\.0, which `plx update` writes with the templates: restore it, or delete this branch and run `plx update --to 0\.2\.0` again\.$/m,
   );
-  assert.doesNotMatch(body, /copier/);
   assert.match(body, /^- Run `pnpm install` once resolved, and commit the lockfile\.$/m);
   assert.doesNotMatch(body, /did not refresh/, 'a later run does not know whether the refresh failed');
 });

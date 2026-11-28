@@ -321,7 +321,7 @@ async function readPages(ctx: Context, compendium: string): Promise<{ citable: s
   return { citable, own };
 }
 
-/** What a repo is to the lints: the compendium (the map at its root), a copier template (a `_subdirectory`), or any other repo. */
+/** What a repo is to the lints: the compendium (the map at its root), a repo that holds templates (a `template.yml` under `templates/<name>/`), or any other repo. */
 export type RepoKind = 'compendium' | 'template' | 'repo';
 
 export interface RepoOptions {
@@ -340,22 +340,21 @@ export interface RepoLint {
   approaches?: number;
 }
 
-const COPIER_FILES = ['copier.yml', 'copier.yaml'];
+/** The manifest of a template, below `templates/` of the repo that holds them. */
+const TEMPLATE_MANIFEST = /^templates\/[^/]+\/template\.yml$/;
 
-async function kindOf(ctx: Context, dir: string): Promise<{ kind: RepoKind; templateDir?: string }> {
+/** The files a template renders: below its `files/`. */
+const TEMPLATE_FILES = /^templates\/[^/]+\/files\//;
+
+async function kindOf(ctx: Context, dir: string, tracked: string[]): Promise<RepoKind> {
   if (
     await ctx.readFile(join(dir, MAP_PAGE)).then(
       () => true,
       () => false,
     )
   )
-    return { kind: 'compendium' };
-  for (const file of COPIER_FILES) {
-    const text = await ctx.readFile(join(dir, file)).catch(() => undefined);
-    const sub = text === undefined ? undefined : /^_subdirectory:\s*["']?([^"'\s#]+)/m.exec(text)?.[1];
-    if (sub) return { kind: 'template', templateDir: sub.replace(/\/+$/, '') };
-  }
-  return { kind: 'repo' };
+    return 'compendium';
+  return tracked.some((file) => TEMPLATE_MANIFEST.test(file)) ? 'template' : 'repo';
 }
 
 /** The repo's tracked files, relative to its root. */
@@ -368,7 +367,8 @@ async function trackedFiles(ctx: Context, dir: string): Promise<string[]> {
 
 /** Every violation of the four lints in a repo's tracked files, before the baseline; the compendium's structure too. */
 export async function lintRepo(ctx: Context, dir: string, options: RepoOptions = {}): Promise<RepoLint> {
-  const { kind, templateDir } = await kindOf(ctx, dir);
+  const tracked = await trackedFiles(ctx, dir);
+  const kind = await kindOf(ctx, dir, tracked);
   const result: RepoLint = { kind, against: '', defects: [], violations: [] };
   let index: StandardIndex;
   /** The code a bare `§ n` stands for, by page: only in the compendium checked. */
@@ -389,13 +389,13 @@ export async function lintRepo(ctx: Context, dir: string, options: RepoOptions =
   }
   const citable: Citable = new Set(index.citable);
 
-  for (const file of await trackedFiles(ctx, dir)) {
+  for (const file of tracked) {
     if (file === BASELINE_FILE) continue;
     const text = await ctx.readFile(join(dir, file)).catch(() => undefined);
     if (text === undefined || text.includes('\0')) continue; // deleted in the worktree, a submodule, or binary
     if (kind === 'compendium' && /\.mdx?$/.test(file)) result.violations.push(...lintDateOrVersion(text, file));
     result.violations.push(...lintCitations(text, file, citable, own.get(file)));
-    if (templateDir && file.startsWith(`${templateDir}/`)) result.violations.push(...lintTemplateHeader(text, file));
+    if (TEMPLATE_FILES.test(file)) result.violations.push(...lintTemplateHeader(text, file));
     result.violations.push(...lintIssueIds(text, file));
   }
   return result;

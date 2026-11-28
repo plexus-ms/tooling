@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { generatedFrom, pathsOf, renderBundled, textOf } from './testing/bundled.ts';
 
+/** The tools a `mise.toml` pins, by key, in order. */
+const toolsOf = (mise: string): string[] =>
+  (/^\[tools\]\n([^[]*)/m.exec(mise)?.[1] ?? '')
+    .split('\n')
+    .map((line) => /^("[^"]+"|[\w-]+) = /.exec(line)?.[1] ?? '')
+    .filter(Boolean);
+
 const render = (answers: Record<string, unknown> = {}) =>
   renderBundled(['repo-operations'], { tenant: 'acme', ...answers });
 
@@ -102,7 +109,7 @@ test('the marker is written once, and without frontmatter, which plx writes', as
 });
 
 test('no answers file is rendered', async () => {
-  assert.ok(![...(await render()).files.keys()].some((path) => path.includes('copier')));
+  assert.ok(![...(await render()).files.keys()].some((path) => path.includes('answers')));
 });
 
 test('a new repo is born with git and mise', async () => {
@@ -116,12 +123,9 @@ test('a new repo is born with git and mise', async () => {
   );
 });
 
-test('the repo keeps Python and uv for Ansible and pins no copier', async () => {
+test('the repo keeps Python and uv, which Ansible is built through', async () => {
   const mise = textOf(await render(), 'mise.toml');
-  assert.match(mise, /^python = /m);
-  assert.match(mise, /^uv = /m);
-  assert.match(mise, /^ansible = /m);
-  assert.doesNotMatch(mise, /^copier = /m);
+  assert.deepEqual(toolsOf(mise), ['node', 'hk', 'python', 'uv', 'ansible', '"npm:@plexus-ms/cli"']);
 });
 
 test('the marker says the version is its own, and the pin follows it', async () => {

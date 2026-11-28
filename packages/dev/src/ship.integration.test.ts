@@ -22,7 +22,7 @@
 // the two repo templates their mise.toml with the plx pin at the version;
 // the app's template old.txt at 0.1.0 only, which later versions drop;
 // the app's template a born-once layout.txt, which the fixture's app lacks.
-// On copier, for the refusal of `update`, their answers files sit beside the
+// Uncrossed, for the refusal of `update`, their answers files sit beside the
 // markers.
 //
 // The dry run of `ship` previews the unreleased templates in the consumers: the
@@ -250,7 +250,7 @@ const commit = (repo: string, message: string) => {
   git(repo, 'commit', '--quiet', '-m', message);
 };
 const TOOLING_REF = 'plexus-ms/tooling/.github/workflows/';
-/** A tenant repo's marker on copier: nothing to state, so an empty frontmatter (§ 1.4 PLX). */
+/** A tenant repo's marker before it crossed over: nothing to state, so an empty frontmatter (§ 1.4 PLX). */
 const MARKER = '---\n---\n\n- A tenant repo.\n';
 /** A marker on the engine with `keys` in its frontmatter. */
 const marker = (keys: string) => `---\n${keys}---\n\n- A tenant repo.\n`;
@@ -343,7 +343,7 @@ const withOrigin = (path: string, name: string) => {
   git(path, 'push', '--quiet', 'origin', '--tags');
 };
 
-function fixture(name: string, kind: 'engine' | 'copier' = 'engine'): void {
+function fixture(name: string, kind: 'engine' | 'uncrossed' = 'engine'): void {
   WS = join(TMP, `ws-${name}`);
   REQUIRING = undefined;
   FETCHED = [];
@@ -430,7 +430,7 @@ function fixture(name: string, kind: 'engine' | 'copier' = 'engine'): void {
   const tplat = join(WS, 'acme/platform');
   git(WS, 'init', '--quiet', tweb);
   git(tweb, 'checkout', '--quiet', '-b', 'develop');
-  if (kind === 'copier') {
+  if (kind === 'uncrossed') {
     put(join(tweb, 'PLEXUS.md'), MARKER.trimEnd());
     put(join(tweb, '.copier-answers.yml'), '_commit: 0.1.0\n_src_path: gh:plexus-ms/template-repo-turbo\n');
     put(join(tweb, 'apps/site/.copier-answers.yml'), '_commit: 0.1.0\n_src_path: gh:plexus-ms/template-app-nextjs\n');
@@ -454,7 +454,7 @@ function fixture(name: string, kind: 'engine' | 'copier' = 'engine'): void {
   withOrigin(tweb, 'acme-web');
 
   git(WS, 'init', '--quiet', tplat);
-  if (kind === 'copier') {
+  if (kind === 'uncrossed') {
     put(join(tplat, 'PLEXUS.md'), MARKER);
     put(join(tplat, '.copier-answers.yml'), '_commit: 0.1.0\n_src_path: gh:plexus-ms/template-repo-operations\n');
   } else {
@@ -1321,7 +1321,7 @@ test('the confirmation aborts cleanly without a terminal', async () => {
 });
 
 // ── the tenant-side pull: update ─────────────────────────────────────────────
-test('update: takes a version with the engine, without copier: two sites, a local edit that merges and one that conflicts', async () => {
+test('update: takes a version with the engine: two sites, a local edit that merges and one that conflicts', async () => {
   fixture('update-engine');
   versionCut('0.2.0');
   const web = join(WS, 'acme/web');
@@ -1635,8 +1635,8 @@ test('update: a born-once file the old render holds and a site lacks stays missi
   );
 });
 
-test('update: a repo that still tracks a copier answers file is refused, pointing to the crossover runbook', async () => {
-  fixture('update-copier', 'copier');
+test('update: a repo that still tracks an answers file is refused, pointing to the crossover runbook', async () => {
+  fixture('update-uncrossed', 'uncrossed');
   versionCut('0.2.0');
   const alone = await runUpdate({ yes: true }, { repo: join(WS, 'acme/web') });
   assert.match(alone.error ?? '', /still tracks a \.copier-answers\.yml/, alone.out);

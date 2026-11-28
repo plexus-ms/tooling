@@ -1,7 +1,7 @@
 {
   "name": "@plexus-ms/cli-template",
   "version": "0.131.0",
-  "description": "plx-template, a generic alternative to copier for several templates in one directory",
+  "description": "plx-template, a generic template engine for several templates in one directory",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "bin": {

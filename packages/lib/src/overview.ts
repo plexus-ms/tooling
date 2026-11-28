@@ -1,27 +1,20 @@
 // overview: the map of a folder of repos (the toolbox's overview.sh, moved).
 //
-// Walk a directory, note for every directory whether it is a git repo, a
-// copier template, a copier-managed project, or a declared Plexus unit, and
-// return the tree of directories that carry such a facet, with the ancestors
-// needed to reach them. Reads only: there is nothing to plan or apply.
+// Walk a directory, note for every directory whether it is a git repo, a repo
+// that has not crossed over to the markers (a tracked answers file at its root),
+// or a declared Plexus unit, and return the tree of directories that carry such
+// a facet, with the ancestors needed to reach them. A unit's version and
+// templates are read from its markers; nothing needs a checkout of a template.
+// Reads only: there is nothing to plan or apply.
 //
 //   plx overview            # map the current directory
 //   plx overview ~/dev      # map somewhere else
 //   plx overview --sync     # fetch every repo first, to show what is behind
 import { join } from 'node:path';
 import type { Context } from './context.ts';
-import { ANSWERS_FILE, parseAnswers, TEMPLATE_FILES } from './copier.ts';
 import type { DirEntry } from './io.ts';
 import { MARKER_FILE, parseMarker, parseMarkerConfig } from './marker.ts';
-import {
-  APPS_DIR,
-  type Directory,
-  type GitFacet,
-  holdsApp,
-  isNotable,
-  shortRemote,
-  type TemplateFacet,
-} from './model.ts';
+import { ANSWERS_FILE, APPS_DIR, type Directory, type GitFacet, holdsApp, isNotable, shortRemote } from './model.ts';
 import { plxPinOf } from './version.ts';
 
 /** Heavy or generated directories never descended into. `.git` is the repo marker and is handled apart. */
@@ -234,16 +227,11 @@ async function facetsOf(
     dir.gitRoot = true;
     if (options.git) dir.git = await gitFacet(ctx, path);
   }
-  if (TEMPLATE_FILES.some((f) => files.has(f))) dir.template = options.git ? await templateFacet(ctx, path) : {};
-  if (files.has(ANSWERS_FILE)) {
-    await facet(ctx, dir, ANSWERS_FILE, (text) => {
-      dir.copier = parseAnswers(text);
-    });
-  }
+  if (files.has(ANSWERS_FILE)) dir.uncrossed = true;
   if (files.has(MARKER_FILE)) {
     await facet(ctx, dir, MARKER_FILE, (text) => {
       dir.declaration = parseMarker(text);
-      // A marker that does not read as configuration has no config here, and this scan says nothing of it; `plx doctor` names it, in a repo that has crossed over from copier.
+      // A marker that does not read as configuration has no config here, and this scan says nothing of it; `plx doctor` names it, in a repo that has crossed over.
       try {
         dir.config = parseMarkerConfig(text);
       } catch {}
@@ -295,11 +283,4 @@ async function gitFacet(ctx: Context, cwd: string): Promise<GitFacet> {
   if (tag) facet.tag = tag;
   if (remote) facet.remote = shortRemote(remote);
   return facet;
-}
-
-async function templateFacet(ctx: Context, cwd: string): Promise<TemplateFacet> {
-  const tag =
-    (await git(ctx, cwd, ['describe', '--tags', '--abbrev=0'])) ??
-    (await git(ctx, cwd, ['tag', '--list', '--sort=-v:refname']))?.split('\n')[0];
-  return tag ? { tag } : {};
 }

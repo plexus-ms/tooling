@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { generatedFrom, pathsOf, renderBundled, textOf } from './testing/bundled.ts';
 
+/** The tools a `mise.toml` pins, by key, in order. */
+const toolsOf = (mise: string): string[] =>
+  (/^\[tools\]\n([^[]*)/m.exec(mise)?.[1] ?? '')
+    .split('\n')
+    .map((line) => /^("[^"]+"|[\w-]+) = /.exec(line)?.[1] ?? '')
+    .filter(Boolean);
+
 const render = (answers: Record<string, unknown> = {}) => renderBundled(['repo-turbo'], { tenant: 'acme', ...answers });
 
 const COMMON = [
@@ -93,7 +100,7 @@ test('a private packages scope is empty or like @acme', async () => {
   }
 });
 
-test('a scope with a trailing newline is refused, which copier’s regex accepts', async () => {
+test('a scope with a trailing newline is refused', async () => {
   const { errors } = await render({ private_packages_scope: '@acme\n' });
   assert.equal(errors[0]?.question, 'private_packages_scope');
 });
@@ -129,7 +136,7 @@ test('the marker is written once, and without frontmatter, which plx writes', as
 });
 
 test('no answers file is rendered', async () => {
-  assert.ok(![...(await render()).files.keys()].some((path) => path.includes('copier')));
+  assert.ok(![...(await render()).files.keys()].some((path) => path.includes('answers')));
 });
 
 test('a new repo is born with git, mise and the two exact toolchain pins', async () => {
@@ -145,10 +152,9 @@ test('a new repo is born with git, mise and the two exact toolchain pins', async
   );
 });
 
-test('the repo pins no Python, uv or copier, which nothing in it needs', async () => {
+test('the repo pins no Python or uv, which nothing in it needs', async () => {
   const mise = textOf(await render(), 'mise.toml');
-  assert.doesNotMatch(mise, /^(python|uv|copier) = /m);
-  assert.match(mise, /^node = /m);
+  assert.deepEqual(toolsOf(mise), ['node', 'hk', '"npm:@plexus-ms/cli"', '"npm:@plexus-ms/cli-ci"']);
 });
 
 test('the marker says the version is its own, and the pin follows it', async () => {

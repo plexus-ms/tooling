@@ -1,7 +1,7 @@
 // update --recursive: `update` in every repo generated from the templates
 // under a directory, at any depth (§ 3 PLX-Updates): every git repo whose root
-// marker names a version or lists templates, and every one that still has a
-// copier answers file naming a template, which `update` refuses with the
+// marker names a version or lists templates, and every one that carries a
+// marker and still tracks an answers file, which `update` refuses with the
 // crossover runbook (consumers.ts). The operator's
 // convenience over the verb, for whoever has many repos checked out side by
 // side, the maintainers or a tenant's own operator: it needs no checkout of

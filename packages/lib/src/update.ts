@@ -92,11 +92,11 @@ import { basename, join } from 'node:path';
 import { CROSSOVER_RUNBOOK } from './apply.ts';
 import { type Consumer, findRepos } from './consumers.ts';
 import type { Context } from './context.ts';
-import { ANSWERS_FILE } from './copier.ts';
 import { crossedOver } from './doctor.ts';
 import { run } from './effects.ts';
 import { detailOf, ExecError } from './io.ts';
 import { MARKER_FILE } from './marker.ts';
+import { ANSWERS_FILE } from './model.ts';
 import { maxAgeOf, type Need, needOf, type Release } from './need.ts';
 import { overview } from './overview.ts';
 import {

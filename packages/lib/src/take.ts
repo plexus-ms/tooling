@@ -17,8 +17,8 @@
 // and merged at every site, the version written into the root marker.
 // `update --recursive` (recursive.ts) runs that verb over many repos. The
 // maintainers' preview of an unreleased version (preview.ts of @plexus-ms/dev)
-// uses the same steps with a step of its own, copier against the local
-// template checkouts, under a dry run, and opens nothing.
+// uses the same steps with a step of its own, the engine's with the templates
+// of the checkout being cut as the new side, under a dry run, and opens nothing.
 import { join } from 'node:path';
 import { bumpWorkflowRefs, WORKFLOW_REF } from './bookkeeping.ts';
 import { filesWithConflictMarkers } from './conflicts.ts';

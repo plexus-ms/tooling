@@ -13,10 +13,6 @@
   "prHourlyLimit": 2,
   "minimumReleaseAge": "3 days",
   "gitIgnoredAuthors": ["plx-bot@users.noreply.github.com"],
-  "copier": {
-    "description": "The hosted bot cannot run `copier update`; a repo's own `plx update` owns template propagation.",
-    "enabled": false
-  },
   "packageRules": [
     {
       "description": "The version's pins (§ 1 PLX-Updates): the plexus-ms/tooling workflow refs and collection pin, and the plx pin in mise.toml are written by `plx-dev ship` with each Plexus version; the bot never proposes them.",
@@ -93,7 +89,7 @@
       "enabled": false
     },
     {
-      "description": "python in mise.toml is the runtime of the tools mise builds through uv (ansible, copier): their environments link mise's Python by its minor, and mise does not rebuild them when the pin moves, so once the old interpreter is pruned they cannot start. The pin is moved by hand, with the tools reinstalled (`mise install -f <tool>`); the bot never proposes it.",
+      "description": "python in mise.toml is the runtime of the tools mise builds through uv (ansible): their environments link mise's Python by its minor, and mise does not rebuild them when the pin moves, so once the old interpreter is pruned they cannot start. The pin is moved by hand, with the tools reinstalled (`mise install -f <tool>`); the bot never proposes it.",
       "matchManagers": ["mise"],
       "matchDepNames": ["python"],
       "enabled": false
