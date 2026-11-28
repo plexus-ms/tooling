@@ -173,3 +173,25 @@ test("planSync looks for a doubled key in the new side's templates, not the old 
     /template lid of apps\/x\/PLEXUS\.md declares it too/,
   );
 });
+
+test('planSync names the paths a version drops that the user edited, which are kept as conflicted', async () => {
+  const old = templatesAt(scratch.fresh('v1'), {
+    basket: { ...BASKET, files: { ...BASKET.files, 'old.txt': 'old\n', 'gone.txt': 'gone\n' } },
+  });
+  const next = templatesAt(scratch.fresh('v2'), { basket: BASKET_NEXT });
+  const repo = repoWith(scratch.fresh('repo'), {
+    'PLEXUS.md': ROOT,
+    'list.txt': 'apples\nmine\n',
+    'old.txt': 'old, and edited\n',
+    'gone.txt': 'gone\n',
+  });
+  const plan = await planSync(quietContext(), repo, { old: { root: old }, new: { root: next } }, [
+    { dir: '.', old: basket, new: basket },
+  ]);
+  assert.deepEqual(plan.sites[0]?.report, [
+    { path: 'gone.txt', outcome: 'deleted' },
+    { path: 'list.txt', outcome: 'conflicted' },
+    { path: 'old.txt', outcome: 'conflicted' },
+  ]);
+  assert.deepEqual(plan.sites[0]?.dropped, ['old.txt'], 'the edited file the version drops, not the text conflict');
+});
