@@ -13,7 +13,10 @@
 // cut, read from its working tree (`templates/` of tooling in the workspace),
 // rendered by this build's engine and merged, so the conflicts show before a
 // tag exists. The run is a dry run: nothing is written to the clone but the
-// workflow refs, and nothing is committed to an origin, pushed or opened. A
+// workflow refs, and nothing is committed to an origin, pushed or opened. The
+// templates are read as the working tree holds them, with the pins the version
+// has yet to stamp, so a conflict on a stamped line does not show, and the
+// lockfile refresh is not previewed either, since no file is written. A
 // repo that cannot be taken (one that has not crossed over, a version whose
 // templates cannot be fetched) is reported with why. The scratch work goes
 // through `Context.stage`: performed although the run is a dry run, since
@@ -56,12 +59,12 @@ export async function previewConsumers(
   const scratch = (await ctx.stage(run('mktemp', ['-d'])))?.trim() ?? '';
   try {
     for (const consumer of consumers) {
-      if (consumer.skipped) {
-        ctx.say(`⚠ ${consumer.rel}: ${consumer.skipped} — not previewed`);
-        outcomes.push({ repo: consumer.rel, version, kind: 'skipped', reason: consumer.skipped });
+      if (consumer.skipped || !consumer.origin) {
+        const reason = consumer.skipped ?? 'no origin remote';
+        ctx.say(`⚠ ${consumer.rel}: ${reason} — not previewed`);
+        outcomes.push({ repo: consumer.rel, version, kind: 'skipped', reason });
         continue;
       }
-      if (!consumer.origin) continue;
       const clone = join(scratch, consumer.rel);
       ctx.say(`→ ${consumer.rel}: clone ${consumer.origin} at ${consumer.branch}`);
       try {
