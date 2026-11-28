@@ -72,3 +72,16 @@ test('a render that holds a symlink is refused, naming it', async () => {
     });
   });
 });
+
+test('a render that holds several symlinks is refused in one error, naming the first as its path and the others in its message', async () => {
+  await withRender(async (_s, out) => {
+    symlinkSync('README.md', `${out}/a-link`);
+    symlinkSync('notes.md', `${out}/b-link`);
+    await assert.rejects(readRender(out), (error: Error & { path?: string }) => {
+      assert.equal(error.path, `${out}/a-link`);
+      assert.match(error.message, new RegExp(`nor ${out}/b-link`));
+      assert.doesNotMatch(error.message, /a-link/);
+      return true;
+    });
+  });
+});
