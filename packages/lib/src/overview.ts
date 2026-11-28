@@ -63,7 +63,7 @@ export interface ScanOptions {
 }
 
 /** Where a repo pins plx, which names the version it is on. */
-const MISE_FILE = 'mise.toml';
+export const MISE_FILE = 'mise.toml';
 
 /** Fetches in flight at once: enough to hide network latency, few enough not to trip a host's rate limit. */
 const FETCHES = 8;

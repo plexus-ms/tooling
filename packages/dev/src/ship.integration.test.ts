@@ -1782,7 +1782,7 @@ test('update: a pin line that does not merge keeps the pull request waiting unti
   const third = await runUpdate({ yes: true }, { repo: web });
   assert.equal(third.error, undefined, third.out);
   assert.equal(pull('acme-web', '0.2.0', '.draft'), 'false', 'marked ready');
-  assert.doesNotMatch(pull('acme-web', '0.2.0', '.body'), /pins plx/);
+  assert.doesNotMatch(pull('acme-web', '0.2.0', '.body'), /^- The root `mise\.toml` pins/m);
   assert.deepEqual(third.result?.mergeable, [url]);
 });
 

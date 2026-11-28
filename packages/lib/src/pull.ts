@@ -20,7 +20,12 @@
 // that no tracked file holds a conflict marker, and that the root marker
 // names the version (`version`, which `update` writes with the templates, so
 // that every site of the repo is at it); a root marker that does not, or that
-// cannot be read, is not at it. Both hold: the pull request is ready. It
+// cannot be read, is not at it. Where the root marker names the version, the
+// repo's `plx` pin (the root `mise.toml`, read as the overview reads it) must
+// name it too: `plx update` moves the pin with the version only where the
+// pin's line of a template's `mise.toml` merges, and a pin left behind, or
+// gone, is said in a line of its own, at opening as at every later visit, and
+// keeps the pull request waiting. All hold: the pull request is ready. It
 // writes the body afresh for what it checked (it never reads the body), and
 // marks the pull request ready, or a draft again while either fails; a forge
 // that refuses the draft leaves it ordinary, which the run says and does not
@@ -54,7 +59,9 @@ import type { Context } from './context.ts';
 import { run } from './effects.ts';
 import { detailOf } from './io.ts';
 import { MARKER_FILE, parseMarkerConfig } from './marker.ts';
+import { MISE_FILE } from './overview.ts';
 import { findSites } from './sites.ts';
+import { plxPinOf } from './version.ts';
 
 export const versionBranch = (version: string): string => `plexus/${version}`;
 
@@ -87,6 +94,36 @@ function answersOf(text: string): Record<string, unknown> {
     throw new Error(`the root ${MARKER_FILE} cannot be read: ${(error as Error).message.split('\n')[0]}`);
   }
 }
+
+/** The repo's `plx` pin where it does not name the version: the version it pins, or none at all. */
+export interface PinGap {
+  pin?: string;
+}
+
+/**
+ * The gap between the version and the `plx` pin, from the texts of the root
+ * marker and the root `mise.toml` (undefined where there is none): only where
+ * the root marker names the version, since a root marker that does not is a
+ * gap of its own; none where the pin names it too.
+ */
+export function pinGap(version: string, marker: string | undefined, mise: string | undefined): PinGap | undefined {
+  let named: boolean;
+  try {
+    named = marker !== undefined && parseMarkerConfig(marker).version === version;
+  } catch {
+    named = false;
+  }
+  if (!named) return undefined;
+  const pin = mise === undefined ? undefined : plxPinOf(mise);
+  if (pin === version) return undefined;
+  return pin === undefined ? {} : { pin };
+}
+
+/** The pin gap as the run and the body name it. */
+export const pinSaid = (gap: PinGap, version: string): string =>
+  gap.pin === undefined
+    ? `the root \`${MISE_FILE}\` pins no plx`
+    : `the root \`${MISE_FILE}\` pins plx ${gap.pin}, not ${version}`;
 
 /** The reviewers a repo's root answers name; none when they name none. */
 export function reviewersOf(answers: Record<string, unknown>): string[] {
@@ -330,6 +367,8 @@ export interface PullState {
   failed?: string[];
   /** Not at the version: the root (`.`) when the root marker does not name it. */
   behind?: string[];
+  /** The root marker names the version, and the `plx` pin does not. */
+  pin?: PinGap;
   /** The opening run: the lockfile refresh failed. A later run: run `pnpm install` and commit the lockfile. */
   lockfile?: boolean;
   /** Written by a later run from what it checked at the branch's tip, not by the run that opened it. */
@@ -344,9 +383,11 @@ export const needsAHand = (p: PullState): boolean =>
   p.marked.length > 0 ||
   (p.failed?.length ?? 0) > 0 ||
   (p.behind?.length ?? 0) > 0 ||
+  p.pin !== undefined ||
   (p.lockfile === true && !p.checked);
 
 const code = (s: string) => `\`${s}\``;
+const capital = (s: string) => `${s.charAt(0).toUpperCase()}${s.slice(1)}`;
 
 const site = (s: string) => (s === '.' ? 'the root' : code(s));
 
@@ -367,6 +408,11 @@ export function pullBody(p: PullState): string {
           `- The root \`${MARKER_FILE}\` does not name version ${p.version}, which \`plx update\` writes with the templates: restore it, or delete this branch and run \`plx update --to ${p.version}\` again.`,
         ]
       : []),
+    ...(p.pin
+      ? [
+          `- ${capital(pinSaid(p.pin, p.version))}: pin plx at ${p.version} there; \`plx update\` moves the pin with the version only where its line merges.`,
+        ]
+      : []),
     ...(p.lockfile && !p.checked
       ? ['- The lockfile did not refresh: run `pnpm install` after resolving, and commit the lockfile.']
       : []),
@@ -377,9 +423,9 @@ export function pullBody(p: PullState): string {
   const settled = lockfile.length ? ['- Run `pnpm install`, and commit the lockfile if it changes.'] : [];
   const head =
     hand.length > 0
-      ? `**Needs a hand.** \`plx update\` marks this pull request ready once no tracked file holds a conflict marker and the root marker names the version.\n\n${[...hand, ...lockfile].join('\n')}`
+      ? `**Needs a hand.** \`plx update\` marks this pull request ready once no tracked file holds a conflict marker, the root marker names the version, and the root \`${MISE_FILE}\` pins plx at it.\n\n${[...hand, ...lockfile].join('\n')}`
       : p.checked
-        ? `Ready for review: no tracked file holds a conflict marker, and the root marker names ${p.version}.${settled.length ? `\n\n${settled.join('\n')}` : ''}`
+        ? `Ready for review: no tracked file holds a conflict marker, the root marker names ${p.version}, and the root \`${MISE_FILE}\` pins plx at it.${settled.length ? `\n\n${settled.join('\n')}` : ''}`
         : 'Nothing needs a hand: every site merged clean.';
   return [
     head,
@@ -401,7 +447,9 @@ interface AtTip {
   marked: string[];
   /** The root, when the root marker does not name the version. */
   behind: string[];
-  /** No marker, and the root marker names the version. */
+  /** The root marker names the version, and the `plx` pin does not. */
+  pin?: PinGap;
+  /** No marker, the root marker names the version, and the pin does too. */
   ready: boolean;
   /** Whether the body asks for `pnpm install` and the lockfile. */
   lockfile: boolean;
@@ -419,16 +467,19 @@ async function readTip(ctx: Context, consumer: Consumer, version: string, tip: s
   await fetchTip(ctx, repo, tip);
   const marked = await filesWithConflictMarkers(ctx, repo, tip);
   const held = await findSites(ctx, repo, tip);
-  const sites = held.filter((s) => s.dir === '.' || s.config?.templates !== undefined).map((s) => s.dir);
+  const sites = held.filter((s) => s.dir === '.' || (s.config?.templates?.length ?? 0) > 0).map((s) => s.dir);
   const behind = held.find((s) => s.dir === '.')?.config?.version === version ? [] : ['.'];
-  const ready = marked.length === 0 && behind.length === 0;
+  const blob = (path: string) =>
+    ctx.read('git', ['cat-file', 'blob', `${tip}:${path}`], { cwd: repo }).catch(() => undefined);
+  const pin = pinGap(version, await blob(MARKER_FILE), await blob(MISE_FILE));
+  const ready = marked.length === 0 && behind.length === 0 && pin === undefined;
   const lockfiled = await ctx.read('git', ['cat-file', '-e', `${tip}:pnpm-lock.yaml`], { cwd: repo }).then(
     () => true,
     () => false,
   );
   // Somebody pushed to the branch: more commits than the one plx made. Asked only when it decides something.
   const lockfile = lockfiled && (!ready || (await aheadOf(ctx, consumer, tip)) > 1);
-  return { tip, sites, marked, behind, ready, lockfile };
+  return { tip, sites, marked, behind, ...(pin ? { pin } : {}), ready, lockfile };
 }
 
 /** What a later run found at the tip, as the run names it. */
@@ -437,6 +488,7 @@ function foundAt(at: AtTip, version: string): string {
   const parts = [
     ...(n > 0 ? [`${n} file${n === 1 ? '' : 's'} still hold${n === 1 ? 's' : ''} conflict markers`] : []),
     ...(at.behind.length > 0 ? [`the root marker does not name ${version}`] : []),
+    ...(at.pin ? [pinSaid(at.pin, version)] : []),
   ];
   return parts.length > 0 ? parts.join('; ') : `no conflict marker remains, and every site is at ${version}`;
 }
@@ -448,7 +500,9 @@ export interface Revisited {
   marked: string[];
   /** The root, when the root marker of the branch does not name the version. */
   behind: string[];
-  /** Ready to merge once its checks pass: no longer a draft, no marker left, every site at the version. */
+  /** The root marker of the branch names the version, and its `plx` pin does not. */
+  pin?: PinGap;
+  /** Ready to merge once its checks pass: no longer a draft, no marker left, every site at the version, the pin too. */
   mergeable: boolean;
   /** Why the rewrite or the change of state failed, when one did. */
   failed?: string;
@@ -471,12 +525,13 @@ export async function revisit(
   const { path: repo, rel: name } = consumer;
   const branch = versionBranch(version);
   const at = await readTip(ctx, consumer, version, tip);
-  const { marked, behind, ready } = at;
+  const { marked, behind, pin, ready } = at;
   const body = pullBody({
     version,
     sites: at.sites,
     marked,
     behind,
+    ...(pin ? { pin } : {}),
     lockfile: at.lockfile,
     checked: true,
     note: REVISITED,
@@ -495,7 +550,14 @@ export async function revisit(
     ]);
   } catch (error) {
     if (undo) ctx.say(line);
-    return { url: pull.url, marked, behind, mergeable: false, failed: `pull request ${pull.url}: ${detailOf(error)}` };
+    return {
+      url: pull.url,
+      marked,
+      behind,
+      ...(pin ? { pin } : {}),
+      mergeable: false,
+      failed: `pull request ${pull.url}: ${detailOf(error)}`,
+    };
   }
   // A forge that refuses the draft leaves the pull request ordinary: what needs a hand keeps the run nonzero.
   if (undo)
@@ -508,7 +570,7 @@ export async function revisit(
     );
   // A dry run left the state as it was.
   const draft = ctx.dryRun ? pull.draft : !ready;
-  return { url: pull.url, marked, behind, mergeable: ready && !draft };
+  return { url: pull.url, marked, behind, ...(pin ? { pin } : {}), mergeable: ready && !draft };
 }
 
 /** The last line of a body a later run opened. */
@@ -522,7 +584,8 @@ export interface OpenedLate {
   previewed?: true;
   marked: string[];
   behind: string[];
-  /** No marker, and every site at the version. */
+  pin?: PinGap;
+  /** No marker, every site at the version, and the pin too. */
   ready: boolean;
   review?: Review;
   failed?: string;
@@ -545,12 +608,14 @@ export async function openLate(
   const { path: repo, rel: name } = consumer;
   const branch = versionBranch(version);
   const at = await readTip(ctx, consumer, version, tip);
-  const { marked, behind, ready } = at;
+  const { marked, behind, pin, ready } = at;
+  const gap = pin ? { pin } : {};
   const state: PullState = {
     version,
     sites: at.sites,
     marked,
     behind,
+    ...gap,
     lockfile: at.lockfile,
     checked: true,
     note: OPENED_LATE,
@@ -568,19 +633,20 @@ export async function openLate(
   } catch (error) {
     const why = detailOf(error);
     ctx.say(`  ✗ FAILED — pull request${why ? `: ${why}` : ''}`);
-    return { marked, behind, ready, failed: `pull request: ${why}` };
+    return { marked, behind, ...gap, ready, failed: `pull request: ${why}` };
   }
   if (ctx.dryRun) {
     ctx.say(`  (preview) ${name}: would open a pull request of ${branch} against ${consumer.branch}`);
-    return { marked, behind, ready, previewed: true };
+    return { marked, behind, ...gap, ready, previewed: true };
   }
   const pull = await pullOf(ctx, consumer, repo, version);
-  if (!pull) return { marked, behind, ready, failed: 'pull request: the forge did not list it after opening it' };
+  if (!pull)
+    return { marked, behind, ...gap, ready, failed: 'pull request: the forge did not list it after opening it' };
   ctx.say(`• ${name}: ${draft ? 'draft ' : ''}pull request opened: ${pull.url}`);
   // Unless named, from the root marker as the branch has it.
   const from = reviewers ?? {
     marker: await ctx.read('git', ['cat-file', 'blob', `${at.tip}:${MARKER_FILE}`], { cwd: repo }).catch(() => ''),
   };
   const review = await askForReviews(ctx, name, pull, from, repo);
-  return { pull, marked, behind, ready, ...(review ? { review } : {}) };
+  return { pull, marked, behind, ...gap, ready, ...(review ? { review } : {}) };
 }

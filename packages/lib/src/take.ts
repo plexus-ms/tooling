@@ -26,11 +26,15 @@ import type { Context } from './context.ts';
 import { run, write } from './effects.ts';
 import { detailOf } from './io.ts';
 import { MARKER_FILE } from './marker.ts';
+import { MISE_FILE } from './overview.ts';
 import {
   askForReviews,
   createPull,
   needsAHand,
+  type PinGap,
   type PullState,
+  pinGap,
+  pinSaid,
   pullBody,
   pullOf,
   type Review,
@@ -61,6 +65,8 @@ export interface Taken {
   pull?: { branch: string; url?: string; draft: boolean };
   /** Why the commit, the push or the pull request failed, when one did. */
   failed?: string;
+  /** The root marker names the version, and the `plx` pin does not, once the sites are brought to it. */
+  pin?: PinGap;
   /** The users asked to review the pull request, or why asking them failed. */
   review?: Review;
 }
@@ -70,7 +76,8 @@ export const needsHand = (t: Taken): boolean =>
   t.sites.some((s) => s.outcome !== 'clean') ||
   (t.marked?.length ?? 0) > 0 ||
   t.lockfile === 'failed' ||
-  t.failed !== undefined;
+  t.failed !== undefined ||
+  t.pin !== undefined;
 
 /**
  * How the sites are brought to the version in the scratch checkout `dir`, its
@@ -161,8 +168,9 @@ async function bumpConsumerRefs(ctx: Context, consumer: Consumer, dir: string, v
  * already on origin is never moved (pull.ts). Hooks are skipped: the checks
  * are the pull request's job, and the mount's own checkout may carry the
  * repo's hooks. The pull request is a draft when anything needs a hand, and
- * its body says what, from what the sites and the lockfile came to and the
- * detector over the committed tree.
+ * its body says what, from what the sites and the lockfile came to, the
+ * detector over the committed tree, and the `plx` pin of the root `mise.toml`
+ * where the root marker names the version and the pin does not.
  */
 async function openPull(
   ctx: Context,
@@ -171,7 +179,7 @@ async function openPull(
   base: string,
   take: Take,
   taken: Taken,
-): Promise<Pick<Taken, 'pull' | 'failed' | 'marked' | 'review'>> {
+): Promise<Pick<Taken, 'pull' | 'failed' | 'marked' | 'pin' | 'review'>> {
   const { version } = take;
   const branch = versionBranch(version);
   if (ctx.dryRun) {
@@ -213,6 +221,9 @@ async function openPull(
     return { failed: `push to ${head}${why ? `: ${why}` : ''}` };
   }
   const marked = await filesWithConflictMarkers(ctx, dir);
+  const read = (file: string) => ctx.readFile(join(dir, file)).catch(() => undefined);
+  const pin = pinGap(version, await read(MARKER_FILE), await read(MISE_FILE));
+  const gap = pin ? { pin } : {};
   const of = (outcome: SiteResult['outcome']) => taken.sites.filter((s) => s.outcome === outcome).map((s) => s.dir);
   const state: PullState = {
     version,
@@ -221,9 +232,11 @@ async function openPull(
     marked,
     failed: of('failed'),
     lockfile: taken.lockfile === 'failed',
+    ...gap,
     note: `Opened by ${take.opener}${take.why ? `: ${take.why}` : ''}.`,
   };
   if (marked.length > 0) ctx.say(`  ${consumer.rel}: conflict markers in ${marked.join(', ')}`);
+  if (pin) ctx.say(`  ${consumer.rel}: ${pinSaid(pin, version)}`);
   let draft: boolean;
   try {
     draft = await createPull(
@@ -235,7 +248,7 @@ async function openPull(
   } catch (error) {
     const why = detailOf(error);
     ctx.say(`  ✗ FAILED — pull request${why ? `: ${why}` : ''}`);
-    return { marked, failed: `pull request${why ? `: ${why}` : ''}` };
+    return { marked, ...gap, failed: `pull request${why ? `: ${why}` : ''}` };
   }
   // Asking the forge for what it opened is a read like any other: a failure is reported, never "none".
   let opened: Awaited<ReturnType<typeof pullOf>>;
@@ -244,14 +257,14 @@ async function openPull(
   } catch (error) {
     const why = detailOf(error);
     ctx.say(`  ✗ FAILED — ${consumer.rel}: the pull request opened, but listing it failed${why ? `: ${why}` : ''}`);
-    return { marked, pull: { branch, draft }, failed: `listing the pull request: ${why}` };
+    return { marked, ...gap, pull: { branch, draft }, failed: `listing the pull request: ${why}` };
   }
   const url = opened?.url;
   ctx.say(`• ${consumer.rel}: ${draft ? 'draft ' : ''}pull request opened${url ? `: ${url}` : ''}`);
   const pull = { branch, draft, ...(url ? { url } : {}) };
-  if (!opened) return { marked, pull, failed: 'the forge did not list the pull request it opened' };
+  if (!opened) return { marked, ...gap, pull, failed: 'the forge did not list the pull request it opened' };
   // Unless named, from the root marker as the sites' step left it: a default it wrote counts.
   const from = take.reviewers ?? { marker: await ctx.readFile(join(dir, MARKER_FILE)).catch(() => '') };
   const review = await askForReviews(ctx, consumer.rel, opened, from, dir);
-  return { marked, pull, ...(review ? { review } : {}) };
+  return { marked, ...gap, pull, ...(review ? { review } : {}) };
 }

@@ -53,8 +53,10 @@
 //      install`: tools serve a developer's checkout, not a pull request.
 //   3. The lockfile where a manifest moved, the workflow refs, one commit on
 //      `plexus/<version>`, and one pull request (take.ts). The `plx` pin is a
-//      line of a template's mise.toml, so it moves in the same commit as the
-//      version.
+//      line of a template's mise.toml, and nothing writes it apart: where the
+//      line merges, it moves in the same commit as the version; where it does
+//      not (the line edited or deleted, mise.toml gone, a root without
+//      templates), the pull request waits, and its body says so (pull.ts).
 //
 // What the run came to is returned as data, one `Outcome` for the repo, which
 // the caller folds into the summary (summary.ts). Run over many repos
@@ -66,8 +68,8 @@
 // never moved, so a daily run never touches a branch somebody is working on;
 // deleting the branch is how a pull is redone. With its pull request open, the
 // run looks at it again (pull.ts): the branch read as origin has it, the body
-// rewritten to what still needs a hand, ready once no conflict marker remains
-// and the root marker names the version.
+// rewritten to what still needs a hand, ready once no conflict marker remains,
+// the root marker names the version, and the root mise.toml pins plx at it.
 // With no pull request in any state (opening it failed after the push), the
 // run opens it then; a closed or merged one stays as a human left it.
 // A repo whose root marker already names the newest version does nothing at
@@ -96,7 +98,16 @@ import { detailOf, ExecError } from './io.ts';
 import { MARKER_FILE } from './marker.ts';
 import { maxAgeOf, type Need, needOf, type Release } from './need.ts';
 import { overview } from './overview.ts';
-import { openLate, pullOf, type Review, type Reviewers, revisit, tipOnOrigin, versionBranch } from './pull.ts';
+import {
+  openLate,
+  type PinGap,
+  pullOf,
+  type Review,
+  type Reviewers,
+  revisit,
+  tipOnOrigin,
+  versionBranch,
+} from './pull.ts';
 import { findSites, type MarkerSite, siteAnswers } from './sites.ts';
 import { planSync, type Source } from './sync.ts';
 import { type SiteResult, type Taken, takeVersion } from './take.ts';
@@ -160,6 +171,8 @@ export type Outcome = { repo: string; version: string } & (
       opening?: true;
       marked: string[];
       behind: string[];
+      /** The root marker of the branch names the version, and the `plx` pin does not. */
+      pin?: PinGap;
       mergeable: boolean;
       failed?: string;
       review?: Review;
@@ -227,6 +240,7 @@ export async function update(ctx: Context, options: UpdateOptions, known?: Known
           ...(late.previewed ? { opening: true as const } : {}),
           marked: late.marked,
           behind: late.behind,
+          ...(late.pin ? { pin: late.pin } : {}),
           mergeable: late.pull !== undefined && !late.pull.draft && late.ready,
           ...(late.failed ? { failed: late.failed } : {}),
           ...(late.review ? { review: late.review } : {}),

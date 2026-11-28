@@ -78,6 +78,8 @@ export function summarize(
         // A branch not at the version needs a human to bring it there.
         for (const site of o.behind)
           s.failed.push(`${site === '.' ? o.repo : inRun(o.repo, site)} (not at ${o.version})`);
+        // A pin the version did not move needs a human to move it.
+        if (o.pin) s.failed.push(`${o.repo} (plx pin not at ${o.version})`);
         if (o.failed !== undefined) s.failed.push(o.repo);
         if (o.pull) s.pulls.push(o.pull);
         if (o.opening) s.opening.push(`${o.repo} ${versionBranch(o.version)}`);
@@ -96,6 +98,7 @@ export function summarize(
             s.conflicted.push(path);
         }
         if (t.lockfile === 'failed') s.failed.push(`${t.rel}/pnpm-lock.yaml`);
+        if (t.pin) s.failed.push(`${t.rel} (plx pin not at ${o.version})`);
         if (t.failed !== undefined) s.failed.push(t.rel);
         if (t.pull) s.pulls.push(t.pull.url ?? `${t.rel} ${t.pull.branch}`);
         if (t.pull?.url && !t.pull.draft && !needsHand(t)) s.mergeable.push(t.pull.url);
