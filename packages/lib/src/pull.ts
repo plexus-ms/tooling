@@ -338,20 +338,69 @@ async function fetchTip(ctx: Context, repo: string, tip: string): Promise<void> 
 }
 
 /**
- * How many commits the tip is ahead of the branch it is to land on, as the
- * forge counts them (`ahead_by` of its compare, from their merge base, the
- * count a pull request lists), never from local history, which a shallow or
- * single-branch clone does not hold.
+ * How many commits the tip is ahead of the branch it is to land on, and the
+ * message of the first of them, the one plx made, as the forge has them (its
+ * compare, from their merge base: the count and the commits a pull request
+ * lists), never from local history, which a shallow or single-branch clone
+ * does not hold.
  */
-async function aheadOf(ctx: Context, consumer: Consumer, tip: string): Promise<number> {
+async function comparedAt(ctx: Context, consumer: Consumer, tip: string): Promise<{ ahead: number; message: string }> {
   const out = await ctx.read(
     'gh',
-    ['api', `repos/{owner}/{repo}/compare/${consumer.branch}...${tip}`, '--jq', '.ahead_by'],
+    [
+      'api',
+      `repos/{owner}/{repo}/compare/${consumer.branch}...${tip}`,
+      '--jq',
+      '.ahead_by, (.commits[0].commit.message // "")',
+    ],
     { cwd: consumer.path },
   );
-  const ahead = Number(out.trim());
-  if (out.trim() === '' || !Number.isInteger(ahead)) throw new Error(`the forge gave no count of commits for ${tip}`);
-  return ahead;
+  const [count = '', ...message] = out.split('\n');
+  const ahead = Number(count.trim());
+  if (count.trim() === '' || !Number.isInteger(ahead)) throw new Error(`the forge gave no count of commits for ${tip}`);
+  return { ahead, message: message.join('\n').trim() };
+}
+
+/** A site as the commit message names it. */
+const siteIn = (dir: string): string => (dir === '.' ? 'the root' : dir);
+
+const KEPT = (version: string) => `Kept although ${version} drops them, since they were edited here`;
+
+/**
+ * The message of the commit by which a repo takes the version: its subject,
+ * then for each site the paths left conflicted with their markers and the
+ * files the version drops that were edited here, kept without markers, one
+ * block each. A later run reads the second kind back (`keptIn`), since no
+ * marker shows them; the first it finds by the detector.
+ */
+export function commitMessage(
+  version: string,
+  sites: readonly { dir: string; conflicts?: readonly string[]; kept?: readonly string[] }[],
+): string {
+  const block = (head: string, paths: readonly string[] | undefined) =>
+    paths && paths.length > 0 ? [`${head}:\n${paths.map((p) => `- ${p}`).join('\n')}`] : [];
+  return [
+    `chore: Plexus ${version}`,
+    ...sites.flatMap((s) => [
+      ...block(`Conflicted, committed with their markers, at ${siteIn(s.dir)}`, s.conflicts),
+      ...block(`${KEPT(version)}, at ${siteIn(s.dir)}`, s.kept),
+    ]),
+  ].join('\n\n');
+}
+
+/** The kept files a commit message of `commitMessage` names, by site. */
+export function keptIn(message: string): Record<string, string[]> {
+  const kept: Record<string, string[]> = {};
+  let site: string | undefined;
+  for (const line of message.split('\n')) {
+    const head = /^Kept although \S+ drops them, since they were edited here, at (.+):$/.exec(line);
+    if (head?.[1]) {
+      site = head[1] === 'the root' ? '.' : head[1];
+      kept[site] = [];
+    } else if (site !== undefined && line.startsWith('- ')) kept[site]?.push(line.slice(2));
+    else site = undefined;
+  }
+  return kept;
 }
 
 /** What a pull request's body says, as data. */
@@ -367,6 +416,10 @@ export interface PullState {
   failed?: string[];
   /** Not at the version: the root (`.`) when the root marker does not name it. */
   behind?: string[];
+  /** By site, the paths the merge left with markers in them, where they are known. */
+  conflicts?: Readonly<Record<string, readonly string[]>>;
+  /** By site, the edited files the version drops, kept without markers: no hand needed, but a reviewer is told. */
+  kept?: Readonly<Record<string, readonly string[]>>;
   /** The root marker names the version, and the `plx` pin does not. */
   pin?: PinGap;
   /** The opening run: the lockfile refresh failed. A later run: run `pnpm install` and commit the lockfile. */
@@ -394,9 +447,14 @@ const site = (s: string) => (s === '.' ? 'the root' : code(s));
 /** The body: what needs a hand first, then what the pull request is. */
 export function pullBody(p: PullState): string {
   const hand = [
-    ...(p.conflicted?.length
-      ? [`- Conflicts at ${p.conflicted.map(site).join(', ')}, committed with their markers.`]
-      : []),
+    ...(p.conflicted ?? []).map((s) => {
+      const paths = p.conflicts?.[s] ?? [];
+      if (paths.length > 0)
+        return `- Conflicts at ${site(s)}, committed with their markers: ${paths.map(code).join(', ')}.`;
+      if ((p.kept?.[s]?.length ?? 0) > 0)
+        return `- Conflicts at ${site(s)}: files ${p.version} drops were edited here, and are kept, as listed below.`;
+      return `- Conflicts at ${site(s)}, committed with their markers.`;
+    }),
     ...(p.marked.length ? [`- Files that hold conflict markers: ${p.marked.map(code).join(', ')}.`] : []),
     ...(p.failed?.length
       ? [
@@ -427,8 +485,16 @@ export function pullBody(p: PullState): string {
       : p.checked
         ? `Ready for review: no tracked file holds a conflict marker, the root marker names ${p.version}, and the root \`${MISE_FILE}\` pins plx at it.${settled.length ? `\n\n${settled.join('\n')}` : ''}`
         : 'Nothing needs a hand: every site merged clean.';
+  const kept = Object.entries(p.kept ?? {}).filter(([, paths]) => paths.length > 0);
   return [
     head,
+    ...(kept.length > 0
+      ? [
+          `${KEPT(p.version)}; delete each that is no longer needed:\n${kept
+            .map(([s, paths]) => `- At ${site(s)}: ${paths.map(code).join(', ')}.`)
+            .join('\n')}`,
+        ]
+      : []),
     `Plexus ${p.version} (§ 1.5 PLX): the templates at ${p.sites.map(site).join(', ')}, the version in the root marker, the lockfile where manifests moved, and the workflow refs.`,
     p.note,
   ].join('\n\n');
@@ -449,6 +515,8 @@ interface AtTip {
   behind: string[];
   /** The root marker names the version, and the `plx` pin does not. */
   pin?: PinGap;
+  /** By site, the edited files the version drops, as plx's commit on the branch names them. */
+  kept: Record<string, string[]>;
   /** No marker, the root marker names the version, and the pin does too. */
   ready: boolean;
   /** Whether the body asks for `pnpm install` and the lockfile. */
@@ -457,10 +525,12 @@ interface AtTip {
 
 /**
  * The version branch's tip, read by hash: the detector over its tracked
- * files, its sites, every marker it holds that lists templates, and whether
- * its root marker names the version. The lockfile is asked for where the tip
- * holds one and the pull request is not ready, or holds commits beyond the one
- * plx made (somebody resolved by hand), as the forge counts them (`aheadOf`).
+ * files, its sites, every marker it holds that lists at least one template,
+ * whether its root marker names the version and its `plx` pin too, and the
+ * kept files plx's commit names (`comparedAt`). The lockfile is asked for
+ * where the tip holds one and the pull request is not ready, or holds commits
+ * beyond the one plx made (somebody resolved by hand), as the forge counts
+ * them.
  */
 async function readTip(ctx: Context, consumer: Consumer, version: string, tip: string): Promise<AtTip> {
   const repo = consumer.path;
@@ -477,9 +547,10 @@ async function readTip(ctx: Context, consumer: Consumer, version: string, tip: s
     () => true,
     () => false,
   );
-  // Somebody pushed to the branch: more commits than the one plx made. Asked only when it decides something.
-  const lockfile = lockfiled && (!ready || (await aheadOf(ctx, consumer, tip)) > 1);
-  return { tip, sites, marked, behind, ...(pin ? { pin } : {}), ready, lockfile };
+  const compared = await comparedAt(ctx, consumer, tip);
+  // Somebody pushed to the branch: more commits than the one plx made.
+  const lockfile = lockfiled && (!ready || compared.ahead > 1);
+  return { tip, sites, marked, behind, ...(pin ? { pin } : {}), kept: keptIn(compared.message), ready, lockfile };
 }
 
 /** What a later run found at the tip, as the run names it. */
@@ -532,6 +603,7 @@ export async function revisit(
     marked,
     behind,
     ...(pin ? { pin } : {}),
+    kept: at.kept,
     lockfile: at.lockfile,
     checked: true,
     note: REVISITED,
@@ -616,6 +688,7 @@ export async function openLate(
     marked,
     behind,
     ...gap,
+    kept: at.kept,
     lockfile: at.lockfile,
     checked: true,
     note: OPENED_LATE,

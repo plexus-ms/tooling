@@ -46,8 +46,9 @@
 //   2. The two renders are merged into each site by the engine's rules
 //      (sync.ts): a local edit merges, a conflict stays in the file between
 //      `<<<<<<< current` and `>>>>>>> new render`, a file the version drops and
-//      the user edited is kept, and a born-once file the old render holds
-//      stays as the user left it. The defaults of questions that became
+//      the user edited is kept without markers, named by the commit and the
+//      pull request since nothing in the file shows it, and a born-once file
+//      the old render holds stays as the user left it. The defaults of questions that became
 //      applicable and the new `version` are spliced into the markers in one
 //      write each. Birth commands are never run, and neither is `mise
 //      install`: tools serve a developer's checkout, not a pull request.
@@ -401,9 +402,16 @@ async function renderSites(
   await plan.perform();
   return plan.sites.map((s) => {
     const rel = s.dir === '.' ? consumer.rel : join(consumer.rel, s.dir);
-    const conflicted = s.report.some((e) => e.outcome === 'conflicted');
+    const inRepo = (path: string) => (s.dir === '.' ? path : join(s.dir, path));
+    const dropped = plan.dropped[s.dir] ?? [];
+    const kept = dropped.map(inRepo);
+    const conflicts = s.report
+      .filter((e) => e.outcome === 'conflicted' && !dropped.includes(e.path))
+      .map((e) => inRepo(e.path));
+    const conflicted = conflicts.length + kept.length > 0;
     ctx.say(conflicted ? `  ✗ CONFLICTS at ${rel}, committed with their markers` : `  ✓ merged clean: ${rel}`);
-    return { rel, dir: s.dir, outcome: conflicted ? 'conflicted' : 'clean' };
+    for (const path of kept) ctx.say(`    kept although ${versions.to} drops it, since it was edited here: ${path}`);
+    return { rel, dir: s.dir, outcome: conflicted ? 'conflicted' : 'clean', conflicts, kept };
   });
 }
 

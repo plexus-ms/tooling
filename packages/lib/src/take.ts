@@ -2,7 +2,8 @@
 // branch the version lands on (consumers.ts): its sites brought to the
 // version by the caller's step, the lockfile refreshed where manifests moved,
 // the hand-owned workflows pinned to the version; then one commit, pushed as
-// `plexus/<version>`, and a pull request against the branch. A conflict is
+// `plexus/<version>`, whose message names each site's conflicted paths and
+// the edited files the version drops, and a pull request against the branch. A conflict is
 // committed with its markers and reported, and the pull request is opened all
 // the same, as a draft where the forge offers one, whose body opens with what
 // needs a hand (pull.ts): that is where it gets resolved. Nothing here aborts
@@ -29,6 +30,7 @@ import { MARKER_FILE } from './marker.ts';
 import { MISE_FILE } from './overview.ts';
 import {
   askForReviews,
+  commitMessage,
   createPull,
   needsAHand,
   type PinGap,
@@ -50,6 +52,10 @@ export interface SiteResult {
   dir: string;
   outcome: 'clean' | 'conflicted' | 'failed';
   detail?: string;
+  /** Paths relative to the repo that the merge left with markers in them, where the step knows them. */
+  conflicts?: string[];
+  /** Paths relative to the repo of edited files the version drops, kept without markers. */
+  kept?: string[];
 }
 
 /** What one consumer's taking of the version came to, as data: the caller folds it into a summary. */
@@ -200,7 +206,7 @@ async function openPull(
       run('git', ['add', '-A'], { cwd: dir }),
       // One commit on the branch, any scratch ones folded in: a later run tells it from a human's by the count.
       run('git', ['reset', '--quiet', '--soft', base], { cwd: dir }),
-      run('git', ['commit', '--quiet', '--no-verify', '-m', `chore: Plexus ${version}`], { cwd: dir }),
+      run('git', ['commit', '--quiet', '--no-verify', '-m', commitMessage(version, taken.sites)], { cwd: dir }),
       // An empty expected value: the branch must not exist on origin yet.
       run(
         'git',
@@ -233,6 +239,8 @@ async function openPull(
     failed: of('failed'),
     lockfile: taken.lockfile === 'failed',
     ...gap,
+    conflicts: Object.fromEntries(taken.sites.map((s) => [s.dir, s.conflicts ?? []])),
+    kept: Object.fromEntries(taken.sites.map((s) => [s.dir, s.kept ?? []])),
     note: `Opened by ${take.opener}${take.why ? `: ${take.why}` : ''}.`,
   };
   if (marked.length > 0) ctx.say(`  ${consumer.rel}: conflict markers in ${marked.join(', ')}`);
