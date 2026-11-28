@@ -17,15 +17,28 @@
 // scratch npm configuration (the scope's registry, and a cache of its own) and
 // scratch mise directories: the cache, the state and the data, so that a
 // version that exists only in the registry of this run is cached and installed
-// nowhere the user's mise looks. Tools the user's mise has installed already
-// are found through MISE_SYSTEM_DATA_DIR, read and never written. Nothing is
+// nowhere the user's mise looks. The tools the user's mise has installed already
+// are found through MISE_SYSTEM_DATA_DIR, a scratch directory that links their
+// installs, read and never written, but for the `@plexus-ms` packages: where
+// mise holds the pinned version of one already it never asks the registry. Every
+// newborn is asserted to resolve plx, and plx-ci where pinned, to this run's
+// install, byte for byte the build (`assertBuilt`). Nothing is
 // written to the user's `~/.npmrc` or mise configuration.
 //
 // Time limit. A command that outlives LIMIT is killed with everything it
 // started, its whole process group.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { PUBLISHED, pack } from './pack.ts';
@@ -155,6 +168,23 @@ export function builtVersion(workspace = WORKSPACE): string {
 }
 
 /**
+ * A data directory for mise to read as the system's: the installs of the
+ * user's own mise but for the `@plexus-ms` packages, linked, so that every
+ * other tool a newborn needs is found, and the packages that the registry
+ * serves are installed anew, from it. Where mise holds the pinned version of
+ * one of them already it never asks the registry, and the newborn would run
+ * the user's plx and not the build.
+ */
+function seeFromUsers(dir: string): string {
+  const users = join(process.env.MISE_DATA_DIR ?? join(homedir(), '.local', 'share', 'mise'), 'installs');
+  const system = join(dir, 'mise-system');
+  mkdirSync(join(system, 'installs'), { recursive: true });
+  for (const entry of readdirSync(users).filter((name) => !name.startsWith('npm-plexus-ms-')))
+    symlinkSync(join(users, entry), join(system, 'installs', entry));
+  return system;
+}
+
+/**
  * Opens the world of a test file: a scratch directory, and unless
  * NEWBORN_LOCAL_REGISTRY=0 a registry of the workspace's own packages (switched
  * off, a newborn installs from npm, which is how the check is shown to be able
@@ -167,7 +197,7 @@ export async function open(name: string): Promise<string> {
     MISE_CACHE_DIR: join(dir, 'mise-cache'),
     MISE_STATE_DIR: join(dir, 'mise-state'),
     MISE_DATA_DIR: join(dir, 'mise-data'),
-    MISE_SYSTEM_DATA_DIR: process.env.MISE_DATA_DIR ?? join(homedir(), '.local', 'share', 'mise'),
+    MISE_SYSTEM_DATA_DIR: seeFromUsers(dir),
   };
   world = { dir, env };
   try {
