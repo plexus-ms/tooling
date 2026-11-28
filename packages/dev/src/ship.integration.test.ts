@@ -1614,6 +1614,60 @@ test('update: takes a version with the engine, without copier: two sites, a loca
   assert.equal(result && isClean(result), false, 'the run exits nonzero');
 });
 
+test('update: a root marker without templates is no site of its own; its nested sites take the version, the old side fetched', async () => {
+  fixture('update-root-bare-old');
+  versionCut('0.2.0');
+  const web = join(WS, 'acme/web');
+  // On 0.1.1, which the running plx is not: both sides are fetched.
+  put(join(web, 'PLEXUS.md'), marker('version: 0.1.1\n'));
+  put(join(web, 'apps/site/template-owned.txt'), `${owned('0.1.1')}\n`);
+  put(join(web, 'apps/site/notes.txt'), notes('0.1.1'));
+  commit(web, 'Plexus 0.1.1, a root without templates');
+  git(web, 'push', '--quiet', 'origin', 'develop');
+  const { result, error, out } = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(error, undefined, out);
+  assert.deepEqual(FETCHED, ['0.1.1', '0.2.0']);
+  assert.match(onVersion('acme-web', '0.2.0', 'apps/site/template-owned.txt'), /^updated from 0\.2\.0$/);
+  assert.equal(
+    onVersion('acme-web', '0.2.0', 'template-owned.txt'),
+    'generated',
+    "the root's own files are no template's",
+  );
+  assert.match(onVersion('acme-web', '0.2.0', 'PLEXUS.md'), /^version: 0\.2\.0$/m);
+  assert.deepEqual(result?.clean, ['web/apps/site'], 'the root is no site that is merged');
+  assert.deepEqual(result?.pulls, ['https://forge/acme-web/pull/1']);
+});
+
+test('update: a root marker without templates on the version the running plx is on; the new side fetched', async () => {
+  fixture('update-root-bare-new');
+  versionCut('0.2.0');
+  const web = join(WS, 'acme/web');
+  put(join(web, 'PLEXUS.md'), marker('version: 0.1.0\n'));
+  commit(web, 'a root without templates');
+  git(web, 'push', '--quiet', 'origin', 'develop');
+  const { result, error, out } = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(error, undefined, out);
+  assert.deepEqual(FETCHED, ['0.2.0']);
+  assert.match(onVersion('acme-web', '0.2.0', 'apps/site/template-owned.txt'), /^updated from 0\.2\.0$/);
+  assert.deepEqual(result?.clean, ['web/apps/site']);
+  assert.deepEqual(result?.pulls, ['https://forge/acme-web/pull/1']);
+});
+
+test('update: a nested marker that lists no templates is no site, and takes nothing', async () => {
+  fixture('update-nested-empty');
+  versionCut('0.2.0');
+  const web = join(WS, 'acme/web');
+  put(join(web, 'apps/x/PLEXUS.md'), marker('templates: []\n'));
+  put(join(web, 'apps/x/README.md'), 'x\n');
+  commit(web, 'an app that takes no template');
+  git(web, 'push', '--quiet', 'origin', 'develop');
+  const { result, error, out } = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(error, undefined, out);
+  assert.deepEqual(result?.clean, ['web', 'web/apps/site']);
+  assert.equal(onVersion('acme-web', '0.2.0', 'apps/x/PLEXUS.md'), marker('templates: []\n').trimEnd());
+  assert.match(pull('acme-web', '0.2.0', '.body'), /the templates at the root, `apps\/site`, the version/);
+});
+
 test('update: a born-once file the old render holds and a site lacks stays missing, as the user left it', async () => {
   fixture('update-born-once');
   versionCut('0.2.0');
