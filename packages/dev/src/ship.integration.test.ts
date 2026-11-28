@@ -416,6 +416,10 @@ function fixture(name: string, kind: 'engine' | 'copier' = 'engine'): void {
     '{\n  "name": "tooling",\n  "devDependencies": { "@plexus-ms/config": "^0.0.1" }\n}\n',
   );
   put(join(prim, '.github/workflows/pipeline.yml'), `jobs:\n  ci:\n    uses: ${TOOLING_REF}ci.yml@0.1.0\n`);
+  put(
+    join(prim, 'templates/repo-operations/files/requirements.yml'),
+    'collections:\n  - name: https://github.com/plexus-ms/tooling.git#/ansible/host/\n    type: git\n    version: 0.1.0\n  - name: community.docker\n    version: 9.9.9\n',
+  );
   put(join(prim, 'packages/lib/src/standard-index.json'), '{\n  "version": "0.1.0",\n  "citable": []\n}\n');
   const web = up('template-repo-turbo');
   put(join(web, 'copier.yml'), '_answers_file: .copier-answers.yml\n');
@@ -813,6 +817,9 @@ test('happy path: tooling first, the npm wait, the rest, and no pull request in 
     ),
   );
   assert.ok(has(out, '→ phase: tooling\n'), 'phase one narrated');
+  const bundled = read(join(prim, 'templates/repo-operations/files/requirements.yml'));
+  assert.match(bundled, /^ {4}version: 0\.2\.0$/m, 'the bundled template collection pin bumped');
+  assert.match(bundled, /^ {4}version: 9\.9\.9$/m, 'the other collection keeps its version');
 
   // Phase two: the templates and the compendium.
   const map = read(join(up('compendium'), 'essentials/standard.md'));
@@ -1401,6 +1408,10 @@ test('disagreeing latest tags refuse a derived version; a hand-made tag refuses 
     const second = await run(options, { to: '0.2.0' });
     assert.match(second.error ?? '', /^tooling is tagged 0\.2\.0 already, and the bookkeeping would still write:$/m);
     assert.match(second.error ?? '', /^ {2}tooling: ansible\/host\/galaxy\.yml: plexus\.host version → 0\.2\.0$/m);
+    assert.match(
+      second.error ?? '',
+      /^ {2}tooling: templates\/repo-operations\/files\/requirements\.yml: plexus\.\* pins → 0\.2\.0$/m,
+    );
     assert.match(second.error ?? '', /^ {2}tooling: packages\/lib\/package\.json: @plexus-ms\/lib → 0\.2\.0$/m);
     assert.match(second.error ?? '', /^ {2}tooling: \.github\/workflows\/pipeline\.yml: workflow refs → @0\.2\.0$/m);
     assert.match(second.error ?? '', /re-run with --to 0\.2\.0, or cut a new version \(--to 0\.3\.0\)/);
