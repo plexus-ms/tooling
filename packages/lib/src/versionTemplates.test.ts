@@ -137,10 +137,12 @@ test('from the registry: an install that fails, or a version that bundles no tem
     /cannot fetch @plexus-ms\/cli@0\.1\.0 from the registry/,
   );
   const old = npmContext({ 'node_modules/@plexus-ms/cli/dist/plx.js': '' });
-  await assert.rejects(
-    fromRegistry(old.ctx, '0.1.0', scratch.fresh('into')),
-    /@plexus-ms\/cli@0\.1\.0 bundles no templates/,
-  );
+  await assert.rejects(fromRegistry(old.ctx, '0.1.0', scratch.fresh('into')), (error: Error) => {
+    assert.match(error.message, /@plexus-ms\/cli@0\.1\.0 bundles no templates/);
+    assert.match(error.message, /the crossover runbook/, 'the way onto a version that bundles them');
+    assert.doesNotMatch(error.message, /copier/, 'this plx takes no version with copier');
+    return true;
+  });
 });
 
 test("another version's template that declares a key of the marker is refused as a render error", async () => {
