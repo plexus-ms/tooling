@@ -163,7 +163,7 @@ test('a body a later run writes says what it checked at the tip, never that ever
   const ready = pullBody(later);
   assert.match(
     ready,
-    /^Ready for review: no tracked file holds a conflict marker, and the root marker names 0\.2\.0\.\n\n/,
+    /^Ready for review: no tracked file holds a conflict marker, the root marker names 0\.2\.0, and the root `mise\.toml` pins plx at it\.\n\n/,
   );
   assert.doesNotMatch(ready, /merged clean/);
   assert.doesNotMatch(ready, /pnpm install/);
@@ -179,7 +179,10 @@ test('a body a later run writes says what it checked at the tip, never that ever
   const behind = { ...later, behind: ['.'], lockfile: true };
   assert.equal(needsAHand(behind), true);
   const body = pullBody(behind);
-  assert.match(body, /^\*\*Needs a hand\.\*\* .+ the root marker names the version\./);
+  assert.match(
+    body,
+    /^\*\*Needs a hand\.\*\* .+ the root marker names the version, and the root `mise\.toml` pins plx at it\./,
+  );
   assert.match(
     body,
     /^- The root `PLEXUS\.md` does not name version 0\.2\.0, which `plx update` writes with the templates: restore it, or delete this branch and run `plx update --to 0\.2\.0` again\.$/m,
@@ -187,4 +190,31 @@ test('a body a later run writes says what it checked at the tip, never that ever
   assert.doesNotMatch(body, /copier/);
   assert.match(body, /^- Run `pnpm install` once resolved, and commit the lockfile\.$/m);
   assert.doesNotMatch(body, /did not refresh/, 'a later run does not know whether the refresh failed');
+});
+
+test('a body says when the root mise.toml does not pin plx at the version, which needs a hand', () => {
+  const later = { ...base, checked: true, note: 'rewritten' };
+  const other = { ...later, pin: { pin: '0.1.0' } };
+  assert.equal(needsAHand(other), true);
+  assert.match(
+    pullBody(other),
+    /^- The root `mise\.toml` pins plx 0\.1\.0, not 0\.2\.0: pin plx at 0\.2\.0 there; `plx update` moves the pin with the version only where its line merges\.$/m,
+  );
+  const none = { ...base, pin: {} };
+  assert.equal(needsAHand(none), true, 'at opening as on a later visit');
+  assert.match(pullBody(none), /^- The root `mise\.toml` pins no plx: pin plx at 0\.2\.0 there;/m);
+  assert.doesNotMatch(pullBody(none), /Nothing needs a hand/);
+});
+
+test('the gap between the version and the plx pin: only where the root marker names the version', async () => {
+  const { pinGap } = await import('./pull.ts');
+  const marker = (version: string) => `---\nversion: ${version}\n---\n`;
+  const mise = (version: string) => `[tools]\n"npm:@plexus-ms/cli" = { version = "${version}" }\n`;
+  assert.equal(pinGap('0.2.0', marker('0.2.0'), mise('0.2.0')), undefined);
+  assert.deepEqual(pinGap('0.2.0', marker('0.2.0'), mise('0.1.0')), { pin: '0.1.0' });
+  assert.deepEqual(pinGap('0.2.0', marker('0.2.0'), '[tools]\n'), {});
+  assert.deepEqual(pinGap('0.2.0', marker('0.2.0'), undefined), {}, 'no mise.toml at all');
+  assert.equal(pinGap('0.2.0', marker('0.1.0'), mise('0.1.0')), undefined, 'a root behind is said apart');
+  assert.equal(pinGap('0.2.0', '---\nversion: [\n---\n', undefined), undefined);
+  assert.equal(pinGap('0.2.0', undefined, undefined), undefined);
 });

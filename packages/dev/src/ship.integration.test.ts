@@ -18,6 +18,7 @@
 // run. A template renders template-owned.txt and notes.txt, "generated" at
 // 0.1.0 and "updated from <version>" after it, and the root of the web repo
 // its package.json and, after 0.1.0, a new question `lint` with a default;
+// the two repo templates their mise.toml with the plx pin at the version;
 // the app's template a born-once layout.txt, which the fixture's app lacks.
 // On copier, for the preview of `ship`'s dry run, their answers files name
 // the template repos.
@@ -305,6 +306,11 @@ const marker = (keys: string) => `---\n${keys}---\n\n- A tenant repo.\n`;
 const owned = (version: string) => (version === '0.1.0' ? 'generated' : `updated from ${version}`);
 /** notes.txt at `version`: its first line moves with the version, its last a person may edit without a conflict. */
 const notes = (version: string) => `${owned(version)}\n1\n2\n3\nend\n`;
+/** The line of a repo template's mise.toml that pins plx at `version`. */
+const pinLine = (version: string) => `"npm:@plexus-ms/cli" = { version = "${version}", allow_low_downloads = true }`;
+/** A repo template's mise.toml at `version`: the plx pin between lines no version changes. */
+const miseToml = (version: string) =>
+  `[tools]\n# plx, at the version the repo is on\n${pinLine(version)}\nnode = "24"\n`;
 
 /** A template of the fixture refuses to render: it gains a question without a default (`templatesFor`). */
 let REQUIRING: string | undefined;
@@ -322,6 +328,7 @@ function templatesFor(version: string, root: string): string {
       ...(template === 'repo-turbo'
         ? { 'files/package.json': version === '0.1.0' ? '{"name": "web"}\n' : '{"name": "touched"}\n' }
         : {}),
+      ...(template === 'app-nextjs' ? {} : { 'files/mise.toml': miseToml(version) }),
     }) as Record<string, string>;
   for (const template of ['repo-turbo', 'app-nextjs', 'repo-operations']) {
     // The app's layout is born once, and the fixture's apps leave it out, as a route-group app does.
@@ -486,6 +493,7 @@ function fixture(name: string, kind: 'engine' | 'copier' = 'engine'): void {
     put(join(tweb, 'PLEXUS.md'), marker('version: 0.1.0\ntemplates: [repo-turbo]\n'));
     put(join(tweb, 'apps/site/PLEXUS.md'), marker('templates: [app-nextjs]\n'));
     put(join(tweb, 'notes.txt'), notes('0.1.0'));
+    put(join(tweb, 'mise.toml'), miseToml('0.1.0'));
     put(join(tweb, 'apps/site/notes.txt'), notes('0.1.0'));
   }
   put(
@@ -506,6 +514,7 @@ function fixture(name: string, kind: 'engine' | 'copier' = 'engine'): void {
   } else {
     put(join(tplat, 'PLEXUS.md'), marker('version: 0.1.0\ntemplates: [repo-operations]\n'));
     put(join(tplat, 'notes.txt'), notes('0.1.0'));
+    put(join(tplat, 'mise.toml'), miseToml('0.1.0'));
   }
   put(join(tplat, '.github/workflows/apps.yml'), `jobs:\n  apps:\n    uses: ${TOOLING_REF}deploy.yml@0.1.0\n`);
   put(join(tplat, 'template-owned.txt'), 'generated\n');
@@ -1730,6 +1739,103 @@ test('update: the scratch directory is removed, after a version taken and after 
   }
 });
 
+test('update: a pin line that does not merge keeps the pull request waiting until the root mise.toml pins the version', async () => {
+  fixture('update-pin-kept');
+  versionCut('0.2.0');
+  const web = join(WS, 'acme/web');
+  const edited = (version: string) =>
+    miseToml(version).replace('allow_low_downloads = true', 'allow_low_downloads = false');
+  put(join(web, 'mise.toml'), edited('0.1.0'));
+  commit(web, 'the pin line edited');
+  git(web, 'push', '--quiet', 'origin', 'develop');
+  const url = 'https://forge/acme-web/pull/1';
+  const first = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(first.error, undefined, first.out);
+  assert.match(onVersion('acme-web', '0.2.0', 'mise.toml'), /^<<<<<<< current$/m, 'the line conflicts');
+  assert.match(onVersion('acme-web', '0.2.0', 'PLEXUS.md'), /^version: 0\.2\.0$/m);
+  assert.equal(pull('acme-web', '0.2.0', '.draft'), 'true');
+
+  // Somebody resolves it by keeping their line, the old pin with it.
+  const human = join(WS, 'human');
+  git(WS, 'clone', '--quiet', '--branch', 'plexus/0.2.0', remote('acme-web'), human);
+  put(join(human, 'mise.toml'), edited('0.1.0'));
+  commit(human, 'keep my line');
+  git(human, 'push', '--quiet', 'origin', 'plexus/0.2.0');
+  const second = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(second.error, undefined, second.out);
+  assert.ok(
+    has(second.out, `web: plexus/0.2.0 is on origin (${url}); the root \`mise.toml\` pins plx 0.1.0, not 0.2.0`),
+    second.out,
+  );
+  assert.equal(pull('acme-web', '0.2.0', '.draft'), 'true', 'no conflict marker left, and still waiting');
+  assert.match(
+    pull('acme-web', '0.2.0', '.body'),
+    /^- The root `mise\.toml` pins plx 0\.1\.0, not 0\.2\.0: pin plx at 0\.2\.0 there; `plx update` moves the pin with the version only where its line merges\.$/m,
+  );
+  assert.deepEqual(second.result?.failed, ['web (plx pin not at 0.2.0)']);
+  assert.deepEqual(second.result?.mergeable, []);
+
+  // Pinned at the version: ready.
+  put(join(human, 'mise.toml'), edited('0.2.0'));
+  commit(human, 'pin the version');
+  git(human, 'push', '--quiet', 'origin', 'plexus/0.2.0');
+  const third = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(third.error, undefined, third.out);
+  assert.equal(pull('acme-web', '0.2.0', '.draft'), 'false', 'marked ready');
+  assert.doesNotMatch(pull('acme-web', '0.2.0', '.body'), /pins plx/);
+  assert.deepEqual(third.result?.mergeable, [url]);
+});
+
+test('update: a pin line the user deleted keeps the pull request waiting, at every visit', async () => {
+  fixture('update-pin-deleted');
+  versionCut('0.2.0');
+  const web = join(WS, 'acme/web');
+  const unpinned = miseToml('0.1.0').replace(`${pinLine('0.1.0')}\n`, '');
+  put(join(web, 'mise.toml'), unpinned);
+  commit(web, 'no plx pin');
+  git(web, 'push', '--quiet', 'origin', 'develop');
+  const first = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(first.error, undefined, first.out);
+  assert.equal(pull('acme-web', '0.2.0', '.draft'), 'true');
+  const human = join(WS, 'human');
+  git(WS, 'clone', '--quiet', '--branch', 'plexus/0.2.0', remote('acme-web'), human);
+  put(join(human, 'mise.toml'), unpinned);
+  commit(human, 'still no pin');
+  git(human, 'push', '--quiet', 'origin', 'plexus/0.2.0');
+  const second = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(second.error, undefined, second.out);
+  assert.equal(pull('acme-web', '0.2.0', '.draft'), 'true');
+  assert.match(
+    pull('acme-web', '0.2.0', '.body'),
+    /^- The root `mise\.toml` pins no plx: pin plx at 0\.2\.0 there; `plx update` moves the pin with the version only where its line merges\.$/m,
+  );
+  assert.deepEqual(second.result?.failed, ['web (plx pin not at 0.2.0)']);
+});
+
+test('update: a mise.toml the user deleted is no pull request ready to merge, from its opening on', async () => {
+  fixture('update-pin-gone');
+  versionCut('0.2.0');
+  const plat = join(WS, 'acme/platform');
+  git(plat, 'rm', '--quiet', 'mise.toml');
+  commit(plat, 'no mise.toml');
+  git(plat, 'push', '--quiet', 'origin', 'main');
+  const first = await runUpdate({ yes: true }, { repo: plat });
+  assert.equal(first.error, undefined, first.out);
+  assert.throws(() => onVersion('acme-platform', '0.2.0', 'mise.toml'), 'it stays deleted');
+  assert.match(onVersion('acme-platform', '0.2.0', 'PLEXUS.md'), /^version: 0\.2\.0$/m);
+  assert.equal(pull('acme-platform', '0.2.0', '.draft'), 'true', 'a draft, though every site merged');
+  const body = pull('acme-platform', '0.2.0', '.body');
+  assert.match(body, /^\*\*Needs a hand\.\*\*/);
+  assert.match(body, /^- The root `mise\.toml` pins no plx: pin plx at 0\.2\.0 there;/m);
+  assert.doesNotMatch(body, /Nothing needs a hand/);
+  assert.deepEqual(first.result?.failed, ['platform (plx pin not at 0.2.0)']);
+  assert.deepEqual(first.result?.mergeable, []);
+  const later = await runUpdate({ yes: true }, { repo: plat });
+  assert.equal(later.error, undefined, later.out);
+  assert.match(pull('acme-platform', '0.2.0', '.body'), /^- The root `mise\.toml` pins no plx:/m, 'said again');
+  assert.equal(pull('acme-platform', '0.2.0', '.draft'), 'true');
+});
+
 test('update: a born-once file the old render holds and a site lacks stays missing, as the user left it', async () => {
   fixture('update-born-once');
   versionCut('0.2.0');
@@ -2416,6 +2522,7 @@ test('update: the review is asked of the users pr_reviewers names, or --reviewer
   assert.deepEqual(found.result?.failed, [], 'a run that finds the branch on origin opens nothing and reads nothing');
   // Once on 0.2.0, with 0.3.0 cut the day before: it rests, then is asked.
   put(join(bad, 'PLEXUS.md'), marker('version: 0.2.0\ntemplates: [repo-operations]\npr_reviewers: acme/ops\n'));
+  put(join(bad, 'mise.toml'), miseToml('0.2.0'));
   put(join(bad, 'template-owned.txt'), `${owned('0.2.0')}\n`);
   put(join(bad, 'notes.txt'), notes('0.2.0'));
   commit(bad, 'Plexus 0.2.0');
@@ -2548,6 +2655,7 @@ test('update: a pending patch is taken at once; a pending major is named, and ta
   // The platform repo, once on the hotfix, has only the major ahead: it rests, a month on as well.
   // Its pull request merged: the files and the version of 0.1.1.
   put(join(plat, 'PLEXUS.md'), marker('version: 0.1.1\ntemplates: [repo-operations]\n'));
+  put(join(plat, 'mise.toml'), miseToml('0.1.1'));
   put(join(plat, 'template-owned.txt'), `${owned('0.1.1')}\n`);
   put(join(plat, 'notes.txt'), notes('0.1.1'));
   commit(plat, 'Plexus 0.1.1');
