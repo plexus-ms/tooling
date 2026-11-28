@@ -44,7 +44,7 @@ test('a repo is a git root, an app one of the apps the walk found for its neares
 });
 
 test('what a unit is follows from where it sits, never from what a marker says', () => {
-  const ops = { copier: { src: 'gh:plexus-ms/template-repo-operations', answers: {} } };
+  const ops = { config: { templates: ['repo-operations'], deviations: [], answers: {} } };
   const tree = dir('/ws', {}, [
     dir('/ws/ops', { ...git, ...marker, ...ops, apps: ['/ws/ops/apps/id'] }, [
       dir('/ws/ops/apps', {}, [dir('/ws/ops/apps/id', marker)]),
@@ -68,7 +68,7 @@ test('what a unit is follows from where it sits, never from what a marker says',
   );
 });
 
-test('the operations repo is the one whose answers file or whose marker names the operations template', () => {
+test('the operations repo is the one whose marker names the operations template', () => {
   const crossed = { config: { templates: ['repo-operations'], deviations: [], answers: {} } };
   const other = { config: { templates: ['repo-turbo', 'updates'], deviations: [], answers: {} } };
   const tree = dir('/ws', {}, [

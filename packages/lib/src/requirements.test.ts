@@ -332,21 +332,26 @@ test('checkRepo holds violations against the baseline, and the baseline against 
   ]);
 });
 
-test('checkRepo checks the file headers of a template, and only under its subdirectory', async () => {
+test('checkRepo checks the file headers of the templates, and only under their files', async () => {
   const header = (n: number) => `${Array.from({ length: n }, (_, i) => `# ${i}`).join('\n')}\nkey: 1\n`;
   const tree: Tree = {
     t: {
-      'copier.yml': '_subdirectory: template\n\ntenant:\n  type: str\n',
       'mise.toml': header(5),
-      template: { 'ok.yml': header(2), 'long.yml.jinja': header(3) },
+      templates: {
+        site: {
+          'template.yml': header(5),
+          files: { 'ok.yml': header(2), 'long.yml.jinja': header(3) },
+        },
+      },
     },
   };
   const check = await checkRepo(new Context({}, checkout(tree, 't')), '/t');
   assert.equal(check.kind, 'template');
   assert.deepEqual(check.defects, [
-    '✗ template/long.yml.jinja: line 1: 3 header comment lines; a template file opens with at most 2, and the rest lives in the compendium',
+    '✗ templates/site/files/long.yml.jinja: line 1: 3 header comment lines; a template file opens with at most 2, and the rest lives in the compendium',
   ]);
-  (tree.t as Tree).template = { 'ok.yml': header(2), 'long.yml.jinja': header(2) };
+  const site = (tree.t as Tree).templates as Tree;
+  (site.site as Tree).files = { 'ok.yml': header(2), 'long.yml.jinja': header(2) };
   assert.deepEqual((await checkRepo(new Context({}, checkout(tree, 't')), '/t')).defects, []);
 });
 
