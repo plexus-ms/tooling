@@ -225,30 +225,40 @@ async function preflightAfterTag(ctx: Context, versioned: Versioned, next: strin
   const { afterTag } = await planBookkeeping(ctx, versioned, versioned.repos, next, today, { quiet: true });
   if (afterTag.length === 0) return;
   const names = [...new Set(afterTag.map((w) => w.repo))];
-  // Whether a release locks each tag decides what the way out is: a locked tag stays, and a new version is cut over it.
+  // Whether a release locks each tag decides what the way out is: a locked tag stays, and a new version is cut over
+  // it; an unlocked one can go. A release that cannot be read decides nothing: retry.
   const unreleased: string[] = [];
+  const unread: string[] = [];
   const locks: string[] = [];
+  const commands: string[] = [];
   for (const name of names) {
     const repo = versioned.repos.find((r) => r.name === name);
     const released = repo ? await releaseOf(ctx, repo) : 'missing';
     if (released === 'found') locks.push(`${name}: ${next} has a GitHub release`);
-    else {
+    else if (released === 'missing') {
       unreleased.push(name);
-      locks.push(
-        `${name}: ${next} has no GitHub release${released === 'missing' ? '' : ` that could be read (${released.unreadable})`}`,
-      );
+      locks.push(`${name}: ${next} has no GitHub release`);
+      commands.push(`  git -C ${repo?.path} tag -d ${next}`, `  git -C ${repo?.path} push origin :refs/tags/${next}`);
+    } else {
+      unread.push(name);
+      locks.push(`${name}: the release of ${next} could not be read: ${released.unreadable}`);
     }
   }
   const way =
-    unreleased.length > 0
-      ? `or delete the tag of ${unreleased.join(' and ')}, here and on origin, and cut a new version instead`
-      : `or cut a new version (--to ${nextMinor(next)})`;
+    unread.length > 0
+      ? 'once the release can be read: retry'
+      : unreleased.length > 0
+        ? `or delete the tag of ${unreleased.join(' and ')}, here and on origin, and cut a new version instead`
+        : `or cut a new version (--to ${nextMinor(next)})`;
   throw new Error(
     [
       `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} tagged ${next} already, and the bookkeeping would still write:`,
       ...afterTag.map((w) => `  ${w.repo}: ${w.rel}: ${w.what}`),
       ...locks,
-      `a commit after the tag is never part of ${next}: make ${names.join(' and ')} match (commit those changes on main yourself) and re-run with --to ${next}, ${way}`,
+      ...(commands.length > 0 && unread.length === 0
+        ? ['the tag of a version no release locks can go:', ...commands]
+        : []),
+      `a commit after the tag is never part of ${next}: make ${names.join(' and ')} match (commit those changes on main yourself) and re-run with --to ${next}${unread.length > 0 ? ' ' : ', '}${way}`,
     ].join('\n'),
   );
 }

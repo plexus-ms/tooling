@@ -14,7 +14,7 @@
 // version in one commit; `open` fails if they differ.
 //
 // What is kept from the user's machine. The commands of a newborn get a
-// scratch npm configuration (the scope's registry, and a cache of its own) and
+// scratch npm configuration (the scope's registry, and the caches of npm and pnpm) and
 // scratch mise directories: the cache, the state and the data, so that a
 // version that exists only in the registry of this run is cached and installed
 // nowhere the user's mise looks. The tools the user's mise has installed already
@@ -201,16 +201,19 @@ export async function open(name: string): Promise<string> {
   };
   world = { dir, env };
   try {
+    // pnpm's metadata cache is keyed by the registry's address, so it stays in the scratch directory too.
+    const rc = [`cache-dir=${join(dir, 'pnpm-cache')}`];
     if (process.env.NEWBORN_LOCAL_REGISTRY !== '0') {
       builtVersion();
       // The mise task packs once for every file of a run; a file run alone packs for itself.
       const tarballs = process.env.NEWBORN_TARBALLS ?? join(dir, 'tarballs');
       if (!process.env.NEWBORN_TARBALLS) pack(tarballs);
       world.registry = await startRegistry(tarballs);
-      const npmrc = join(dir, 'npmrc');
-      writeFileSync(npmrc, `@plexus-ms:registry=${world.registry.url}\n`);
-      env.NPM_CONFIG_USERCONFIG = npmrc;
+      rc.push(`@plexus-ms:registry=${world.registry.url}`);
     }
+    const npmrc = join(dir, 'npmrc');
+    writeFileSync(npmrc, `${rc.join('\n')}\n`);
+    env.NPM_CONFIG_USERCONFIG = npmrc;
   } catch (error) {
     await close();
     throw error;

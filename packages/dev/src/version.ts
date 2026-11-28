@@ -154,6 +154,7 @@ export function resolveVersion(versioned: Versioned, explicit: string | undefine
  */
 export async function preflightFinished(ctx: Context, versioned: Versioned, next: string): Promise<void> {
   const half: { line: string; version: string }[] = [];
+  const unreadable: { line: string; version: string }[] = [];
   for (const repo of versioned.repos) {
     if (!repo.tag || repo.latest === next) continue;
     const onOrigin = await ctx
@@ -175,16 +176,20 @@ export async function preflightFinished(ctx: Context, versioned: Versioned, next
     if (released === 'missing')
       half.push({ line: `${repo.name}: ${version} is half cut: its tag has no GitHub release`, version });
     else if (released !== 'found')
-      half.push({
-        line: `${repo.name}: ${version} is half cut: its release could not be read: ${released.unreadable}`,
+      unreadable.push({
+        line: `${repo.name}: the release of ${version} could not be read: ${released.unreadable}`,
         version,
       });
   }
-  if (half.length === 0) return;
+  const lines = [...half, ...unreadable].map((h) => `  ${h.line}`).join('\n');
   const unfinished = half[0]?.version;
-  throw new UsageError(
-    `${half.map((h) => `  ${h.line}`).join('\n')}\n${unfinished} was not finished, and cutting ${next} over it would leave it so: re-run with --to ${unfinished} to finish it`,
-  );
+  if (unfinished)
+    throw new UsageError(
+      `${lines}\n${unfinished} was not finished, and cutting ${next} over it would leave it so: re-run with --to ${unfinished} to finish it`,
+    );
+  // A release that cannot be read is no evidence that a version was left half cut: nothing is advised but to ask again.
+  if (unreadable.length > 0)
+    throw new UsageError(`${lines}\nnothing is known of whether ${unreadable[0]?.version} was finished; retry`);
 }
 
 /** Whether a repo's latest tag has a GitHub release: found, missing, or unreadable with gh's own words. */
