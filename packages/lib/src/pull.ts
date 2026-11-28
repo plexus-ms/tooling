@@ -527,7 +527,7 @@ interface AtTip {
  * The version branch's tip, read by hash: the detector over its tracked
  * files, its sites, every marker it holds that lists at least one template,
  * whether its root marker names the version and its `plx` pin too, and the
- * kept files plx's commit names (`comparedAt`). The lockfile is asked for
+ * kept files plx's commit names (`comparedAt`) that the tip still holds. The lockfile is asked for
  * where the tip holds one and the pull request is not ready, or holds commits
  * beyond the one plx made (somebody resolved by hand), as the forge counts
  * them.
@@ -550,7 +550,16 @@ async function readTip(ctx: Context, consumer: Consumer, version: string, tip: s
   const compared = await comparedAt(ctx, consumer, tip);
   // Somebody pushed to the branch: more commits than the one plx made.
   const lockfile = lockfiled && (!ready || compared.ahead > 1);
-  return { tip, sites, marked, behind, ...(pin ? { pin } : {}), kept: keptIn(compared.message), ready, lockfile };
+  // A kept file somebody has since deleted on the branch is no longer there to name.
+  const files = new Set(
+    (await ctx.read('git', ['ls-tree', '-r', '-z', '--name-only', tip], { cwd: repo })).split('\0').filter(Boolean),
+  );
+  const kept = Object.fromEntries(
+    Object.entries(keptIn(compared.message))
+      .map(([dir, paths]) => [dir, paths.filter((p) => files.has(p))] as const)
+      .filter(([, paths]) => paths.length > 0),
+  );
+  return { tip, sites, marked, behind, ...(pin ? { pin } : {}), kept, ready, lockfile };
 }
 
 /** What a later run found at the tip, as the run names it. */
