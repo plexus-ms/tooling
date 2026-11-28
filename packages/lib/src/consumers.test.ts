@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { expectedBranch, findConsumers } from './consumers.ts';
+import { expectedBranch, findConsumers, findRepos } from './consumers.ts';
 import { Context } from './context.ts';
 import type { Directory } from './model.ts';
 import { fakeIo } from './testing/fakeIo.ts';
@@ -119,5 +119,27 @@ test('findConsumers groups sites by repo with the branch the version lands on, a
       ],
       ['acme/local', 'main', undefined, undefined, 'no origin remote', ['acme/local:preset-repo-platform']],
     ],
+  );
+});
+
+test('findRepos takes a repo by a root marker that names a version or lists templates, or by copier answers', async () => {
+  const git = { branch: 'develop', dirty: false };
+  const config = (keys: Record<string, unknown>) => ({ config: { deviations: [], answers: {}, ...keys } });
+  const root = dir('/w', {}, [
+    dir('/w/versioned', { git, ...marker(), ...config({ version: '0.2.0' }) }),
+    dir('/w/unversioned', { git, ...marker(), ...config({ templates: ['repo-turbo'] }) }),
+    dir('/w/copier', { git, ...marker(), ...copier('template-repo-turbo') }),
+    dir('/w/plain', { git, ...marker(), ...config({}) }),
+    dir('/w/kit', { template: {} }, [dir('/w/kit/inside', { git, ...marker(), ...config({ version: '0.2.0' }) })]),
+  ]);
+  const ctx = new Context(
+    { quiet: true },
+    fakeIo({}, (cwd) => `git@example.org:acme/${cwd.split('/').pop()}.git`),
+  );
+  const repos = await findRepos(ctx, root);
+  assert.deepEqual(
+    repos.map((r) => r.rel),
+    ['versioned', 'unversioned', 'copier'],
+    'a repo with templates and no version is found, for update to refuse it by name',
   );
 });
