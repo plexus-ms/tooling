@@ -2,13 +2,38 @@
 // creates from the templates the built `plx` bundles, birth commands included,
 // so that each test runs what a tenant runs on the first day: the tools are
 // installed from the network, and `mise run verify` is the newborn's own.
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+//
+// What is tested with what. Every `@plexus-ms` package a newborn installs
+// (the `plx` and `plx-ci` its `mise.toml` pins, and the packages those need) is
+// this workspace's own build, served by a registry of its own (registry.ts) to
+// the installers that read the scope's registry setting; the libraries of the
+// scope that are not built here, and every other package, come from npm. So the
+// newborn's `plx doctor`, in its own `verify`, is the plx being cut, and a
+// version whose packages are not on npm yet is tested all the same. `ship`
+// stamps the manifests of the packages and the pins of the templates with one
+// version in one commit; `open` fails if they differ.
+//
+// What is kept from the user's machine. The commands of a newborn get a
+// scratch npm configuration (the scope's registry, and a cache of its own) and
+// scratch mise directories: the cache, the state and the data, so that a
+// version that exists only in the registry of this run is cached and installed
+// nowhere the user's mise looks. Tools the user's mise has installed already
+// are found through MISE_SYSTEM_DATA_DIR, read and never written. Nothing is
+// written to the user's `~/.npmrc` or mise configuration.
+//
+// Time limit. A command that outlives LIMIT is killed with everything it
+// started, its whole process group.
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { PUBLISHED, pack } from './pack.ts';
+import { type Registry, startRegistry } from './registry.ts';
+
+const WORKSPACE = join(import.meta.dirname, '..');
 
 /** The `plx` this workspace builds, which bundles the templates (`dist/templates`). */
-const PLX = join(import.meta.dirname, '..', 'packages', 'cli', 'dist', 'plx.js');
+const PLX = join(WORKSPACE, 'packages', 'cli', 'dist', 'plx.js');
 
 /**
  * The environment of the tools a test runs: a hook that runs this leaves
@@ -19,7 +44,7 @@ function cleanEnv(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const local = execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).split('\n');
   const env = { ...process.env };
   for (const name of local) delete env[name];
-  return { ...env, ...extra };
+  return { ...env, ...world?.env, ...extra };
 }
 
 /** A command's outcome: what it printed, and whether it exited zero. */
@@ -36,45 +61,140 @@ export interface Ran {
  */
 export const LIMIT = 10 * 60_000;
 
-/** Runs a command and returns what it printed; a failure, a command killed at its limit included, is returned, never thrown. */
-export function tryRun(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {}, limit = LIMIT): Ran {
-  try {
-    const out = execFileSync(command, args, {
-      cwd,
-      env: cleanEnv(env),
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: limit,
-      killSignal: 'SIGKILL',
+/**
+ * Runs a command and returns what it printed; a failure, a command killed at
+ * its limit included, is returned, never thrown. The command leads a process
+ * group of its own, which is killed at the limit and when the command is done,
+ * so that nothing it started outlives it.
+ */
+export function tryRun(
+  command: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv = {},
+  limit = LIMIT,
+): Promise<Ran> {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, { cwd, env: cleanEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    const killGroup = () => {
+      try {
+        if (child.pid) process.kill(-child.pid, 'SIGKILL');
+      } catch {}
+    };
+    let output = '';
+    let timedOut = false;
+    child.stdout.on('data', (chunk: Buffer) => {
+      output += chunk;
     });
-    return { ok: true, output: out };
-  } catch (error) {
-    const e = error as { stdout?: string; stderr?: string; message: string; code?: string };
-    const printed = `${e.stdout ?? ''}${e.stderr ?? ''}`;
-    if (e.code === 'ETIMEDOUT')
-      return { ok: false, output: `${command} timed out after ${limit} ms and was killed\n${printed}` };
-    return { ok: false, output: printed || e.message };
-  }
+    child.stderr.on('data', (chunk: Buffer) => {
+      output += chunk;
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killGroup();
+    }, limit);
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      resolve({ ok: false, output: error.message });
+    });
+    child.on('exit', () => killGroup());
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) resolve({ ok: false, output: `${command} timed out after ${limit} ms and was killed\n${output}` });
+      else resolve({ ok: code === 0, output });
+    });
+  });
 }
 
 /** Runs a command that must succeed; its output goes with the error otherwise. */
-export function sh(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {}): string {
-  const ran = tryRun(command, args, cwd, env);
+export async function sh(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {}): Promise<string> {
+  const ran = await tryRun(command, args, cwd, env);
   if (!ran.ok) throw new Error(`${command} ${args.join(' ')} failed in ${cwd}:\n${ran.output}`);
   return ran.output;
 }
 
-/** A scratch directory for one test file; `remove` deletes it, `KEEP=1` leaves it and says where. */
-export function scratch(name: string) {
+// ── the world of one test file ───────────────────────────────────────────────
+interface World {
+  dir: string;
+  env: NodeJS.ProcessEnv;
+  registry?: Registry;
+}
+let world: World | undefined;
+
+/**
+ * The versions of the packages this workspace publishes, and the plx pins of
+ * its templates, which `ship` writes together; throws, saying which, if any
+ * differs, since a newborn would then pin a plx this workspace does not serve.
+ */
+export function builtVersion(workspace = WORKSPACE): string {
+  const versions = PUBLISHED.map((name) => {
+    const manifest = JSON.parse(readFileSync(join(workspace, 'packages', name, 'package.json'), 'utf8'));
+    return [`@plexus-ms/${name}`, manifest.version as string] as const;
+  });
+  const [first, ...rest] = versions;
+  const version = first?.[1] ?? '';
+  for (const [name, other] of rest)
+    if (other !== version)
+      throw new Error(`${name} is ${other} and ${first?.[0]} is ${version}: ship stamps them alike`);
+  const pins = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) return pins(path);
+      if (!/^mise\.toml(\.jinja)?$/.test(entry.name)) return [];
+      return [
+        ...readFileSync(path, 'utf8').matchAll(/"npm:@plexus-ms\/cli(?:-ci)?"\s*=\s*\{\s*version\s*=\s*"([^"]+)"/g),
+      ].map((m) => `${path.slice(workspace.length + 1)} pins ${m[1]}`);
+    });
+  const wrong = pins(join(workspace, 'templates')).filter((line) => !line.endsWith(` pins ${version}`));
+  if (wrong.length > 0)
+    throw new Error(
+      `the packages of this workspace are ${version}, and the templates pin another plx:\n  ${wrong.join('\n  ')}\nship writes both in one commit, so a newborn would install a plx that is not the one being cut`,
+    );
+  return version;
+}
+
+/**
+ * Opens the world of a test file: a scratch directory, and unless
+ * NEWBORN_LOCAL_REGISTRY=0 a registry of the workspace's own packages (switched
+ * off, a newborn installs from npm, which is how the check is shown to be able
+ * to fail on a version npm does not have). Returns the scratch directory.
+ */
+export async function open(name: string): Promise<string> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), `plx-newborn-${name}-`)));
-  return {
-    dir,
-    remove: () => {
-      if (process.env.KEEP) console.log(`kept: ${dir}`);
-      else rmSync(dir, { recursive: true, force: true });
-    },
+  const env: NodeJS.ProcessEnv = {
+    NPM_CONFIG_CACHE: join(dir, 'npm-cache'),
+    MISE_CACHE_DIR: join(dir, 'mise-cache'),
+    MISE_STATE_DIR: join(dir, 'mise-state'),
+    MISE_DATA_DIR: join(dir, 'mise-data'),
+    MISE_SYSTEM_DATA_DIR: process.env.MISE_DATA_DIR ?? join(homedir(), '.local', 'share', 'mise'),
   };
+  world = { dir, env };
+  try {
+    if (process.env.NEWBORN_LOCAL_REGISTRY !== '0') {
+      builtVersion();
+      // The mise task packs once for every file of a run; a file run alone packs for itself.
+      const tarballs = process.env.NEWBORN_TARBALLS ?? join(dir, 'tarballs');
+      if (!process.env.NEWBORN_TARBALLS) pack(tarballs);
+      world.registry = await startRegistry(tarballs);
+      const npmrc = join(dir, 'npmrc');
+      writeFileSync(npmrc, `@plexus-ms:registry=${world.registry.url}\n`);
+      env.NPM_CONFIG_USERCONFIG = npmrc;
+    }
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  return dir;
+}
+
+/** Stops the registry and removes the scratch directory; `KEEP=1` leaves the directory and says where. */
+export async function close(): Promise<void> {
+  const open = world;
+  world = undefined;
+  if (!open) return;
+  await open.registry?.stop();
+  if (process.env.KEEP) console.log(`kept: ${open.dir}`);
+  else rmSync(open.dir, { recursive: true, force: true });
 }
 
 /** The answers as `-a key=value` flags. */
@@ -90,8 +210,13 @@ export const plxNew = (
 ) => tryRun('node', [PLX, 'new', dir, ...templates, ...flags(answers)], tmpdir(), env);
 
 /** `plx new` that must succeed. */
-export function born(dir: string, templates: string[], answers: Record<string, string>, env: NodeJS.ProcessEnv = {}) {
-  const ran = plxNew(dir, templates, answers, env);
+export async function born(
+  dir: string,
+  templates: string[],
+  answers: Record<string, string>,
+  env: NodeJS.ProcessEnv = {},
+): Promise<string> {
+  const ran = await plxNew(dir, templates, answers, env);
   if (!ran.ok) throw new Error(`plx new ${templates.join(' ')} failed:\n${ran.output}`);
   return dir;
 }
@@ -99,17 +224,10 @@ export function born(dir: string, templates: string[], answers: Record<string, s
 /** The newborn's own `mise run <task>`; extra arguments follow the task. */
 export const mise = (dir: string, ...args: string[]) => tryRun('mise', ['run', ...args], dir);
 
-/**
- * `mise run verify` in the newborn, which must pass, and the doctor of this
- * checkout's build over it: the newborn's own verify runs the doctor its
- * `mise.toml` pins, the version before this one, so what is about to be cut is
- * judged here.
- */
-export function verify(dir: string, name: string, env: NodeJS.ProcessEnv = {}): void {
-  const ran = tryRun('mise', ['run', 'verify'], dir, env);
+/** `mise run verify` in the newborn, which must pass. */
+export async function verify(dir: string, name: string, env: NodeJS.ProcessEnv = {}): Promise<void> {
+  const ran = await tryRun('mise', ['run', 'verify'], dir, env);
   if (!ran.ok) throw new Error(`the newborn ${name} fails its own verify:\n${ran.output}`);
-  const doctor = tryRun('node', [PLX, 'doctor'], dir, env);
-  if (!doctor.ok) throw new Error(`the newborn ${name} fails the doctor of this checkout:\n${doctor.output}`);
 }
 
 /** Writes files below `root`, creating directories; a value that is no string is written as formatted JSON. */

@@ -1,12 +1,104 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { tryRun } from './helpers.ts';
+import { builtVersion, tryRun } from './helpers.ts';
+import { startRegistry } from './registry.ts';
 
-test('a command that outlives its time limit is killed and reported, so that a hung newborn cannot hang a version', () => {
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test('a command that outlives its time limit is killed with all it started, and reported, so that a hung newborn cannot hang a version', async () => {
   const started = Date.now();
-  const ran = tryRun('sleep', ['30'], tmpdir(), {}, 300);
+  // A background grandchild that holds on to the output, and the command waiting for it.
+  const ran = await tryRun('sh', ['-c', 'sleep 30 & echo $!; wait'], tmpdir(), {}, 500);
   assert.equal(ran.ok, false);
-  assert.match(ran.output, /timed out after 300 ms/);
+  assert.match(ran.output, /timed out after 500 ms/);
   assert.ok(Date.now() - started < 10_000);
+  const grandchild = Number(/^(\d+)$/m.exec(ran.output)?.[1]);
+  assert.ok(grandchild > 0, ran.output);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(alive(grandchild), false, 'the grandchild is killed too');
+});
+
+test('what a command that succeeded started is killed with it', async () => {
+  const ran = await tryRun('sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo $!'], tmpdir());
+  assert.equal(ran.ok, true);
+  const grandchild = Number(ran.output.trim());
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(alive(grandchild), false);
+});
+
+/** A workspace of the four published packages at `version`, and templates that pin the plx at the given versions. */
+function workspace(version: string, pins: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), 'plx-newborn-test-'));
+  for (const name of ['cli-template', 'lib', 'cli', 'cli-ci']) {
+    mkdirSync(join(dir, 'packages', name), { recursive: true });
+    writeFileSync(join(dir, 'packages', name, 'package.json'), JSON.stringify({ name: `@plexus-ms/${name}`, version }));
+  }
+  for (const [template, pin] of Object.entries(pins)) {
+    mkdirSync(join(dir, 'templates', template, 'files'), { recursive: true });
+    writeFileSync(
+      join(dir, 'templates', template, 'files', 'mise.toml.jinja'),
+      `[tools]\n"npm:@plexus-ms/cli" = { version = "${pin}", allow_low_downloads = true }\n`,
+    );
+  }
+  return dir;
+}
+
+test('the workspace builds the version its templates pin, or the newborn says which template does not', () => {
+  const agree = workspace('0.5.0', { 'repo-turbo': '0.5.0', 'repo-operations': '0.5.0' });
+  const apart = workspace('0.5.0', { 'repo-turbo': '0.5.0', 'repo-operations': '0.4.0' });
+  try {
+    assert.equal(builtVersion(agree), '0.5.0');
+    assert.throws(
+      () => builtVersion(apart),
+      /the packages of this workspace are 0\.5\.0, and the templates pin another plx:\n {2}templates\/repo-operations\/files\/mise\.toml\.jinja pins 0\.4\.0\n/,
+    );
+  } finally {
+    rmSync(agree, { recursive: true, force: true });
+    rmSync(apart, { recursive: true, force: true });
+  }
+  const skew = workspace('0.5.0', {});
+  writeFileSync(join(skew, 'packages/lib/package.json'), JSON.stringify({ name: '@plexus-ms/lib', version: '0.4.0' }));
+  try {
+    assert.throws(() => builtVersion(skew), /@plexus-ms\/lib is 0\.4\.0 and @plexus-ms\/cli-template is 0\.5\.0/);
+  } finally {
+    rmSync(skew, { recursive: true, force: true });
+  }
+});
+
+test('the registry serves the packed packages of its directory, with a tarball that is the file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'plx-registry-test-'));
+  mkdirSync(join(dir, 'src', 'package'), { recursive: true });
+  writeFileSync(
+    join(dir, 'src', 'package', 'package.json'),
+    JSON.stringify({ name: '@plexus-ms/cli', version: '9.9.9' }),
+  );
+  execFileSync('tar', ['-czf', join(dir, 'plexus-ms-cli-9.9.9.tgz'), '-C', join(dir, 'src'), 'package']);
+  rmSync(join(dir, 'src'), { recursive: true });
+  const registry = await startRegistry(dir);
+  try {
+    const answer = await fetch(`${registry.url}@plexus-ms%2Fcli`);
+    const packument = (await answer.json()) as {
+      'dist-tags': { latest: string };
+      versions: Record<string, { dist: { tarball: string } }>;
+    };
+    assert.equal(packument['dist-tags'].latest, '9.9.9');
+    const tarball = await fetch(packument.versions['9.9.9']?.dist.tarball ?? '');
+    assert.equal(tarball.status, 200);
+    assert.ok((await tarball.arrayBuffer()).byteLength > 0);
+    assert.equal((await fetch(`${registry.url}tarballs/not-there.tgz`)).status, 404);
+  } finally {
+    await registry.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

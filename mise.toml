@@ -94,10 +94,11 @@ depends = ["build"]
 description = "Each template as a newborn: created by plx new from this checkout's build, birth commands included, and its own verify run (newborns/)"
 hide = true
 # Never a turbo task, so never cached: what it exercises is the network (the
-# tools a newborn installs) as much as this checkout. On the bookkeeping commit
-# of a version the newborns pin a plx that is not on npm until the release
-# workflow has published it; this task is red there, and green on a re-run.
-run = "node --test newborns/*.test.ts"
+# tools a newborn installs). The packages of this workspace are packed once and
+# served to the newborns by a registry of the run's own, so a newborn runs the
+# plx being cut, also where its version is not on npm yet (newborns/helpers.ts).
+env = { NEWBORN_TARBALLS = "{{config_root}}/node_modules/.cache/newborn-tarballs" }
+run = ["node newborns/pack.ts", "node --test newborns/*.test.ts"]
 
 [tasks.check-js]
 depends = ["install"]

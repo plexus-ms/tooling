@@ -53,7 +53,9 @@
 // published package: the tool that releases the version is never itself a
 // release that could lag behind it. Run it with `mise ship` there, which first
 // runs the `newborn` task, every template created and passing its own verify
-// (newborns/); `plx-dev ship` run directly has no such guard.
+// with this checkout's own build of the packages a newborn installs, whether
+// or not that version is on npm yet (newborns/); `plx-dev ship` run directly has
+// no such guard.
 //
 //   mise ship                    # next version = minor+1 over the latest
 //   mise ship -- --to 1.0.0      # explicit Plexus version; also what finishes a half-cut one

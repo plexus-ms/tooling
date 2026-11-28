@@ -3,11 +3,14 @@
 // collections go into the scratch directory, not into ~/.ansible. Created by
 // `plx new`; it needs the network (`mise install`, the collections).
 import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { born, scratch, verify } from './helpers.ts';
+import { after, before, test } from 'node:test';
+import { born, close, open, verify } from './helpers.ts';
 
-const here = scratch('repo-operations');
-after(() => here.remove());
+let here = '';
+before(async () => {
+  here = await open('repo-operations');
+});
+after(close);
 
 const SHAPES: [string, Record<string, string>][] = [
   ['github', {}],
@@ -17,7 +20,7 @@ const SHAPES: [string, Record<string, string>][] = [
 ];
 
 for (const [name, answers] of SHAPES)
-  test(`a newborn operations repo (${name}) passes its own verify`, () => {
-    const env = { ANSIBLE_COLLECTIONS_PATH: join(here.dir, 'collections') };
-    verify(born(join(here.dir, name), ['repo-operations'], { tenant: 'acme', ...answers }, env), name, env);
+  test(`a newborn operations repo (${name}) passes its own verify`, async () => {
+    const env = { ANSIBLE_COLLECTIONS_PATH: join(here, 'collections') };
+    await verify(await born(join(here, name), ['repo-operations'], { tenant: 'acme', ...answers }, env), name, env);
   });

@@ -5,44 +5,46 @@
 // compose file refuses an unset loopback port and publishes a set one
 // (PLX-App/LoopbackPort), which needs docker compose.
 import assert from 'node:assert/strict';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { born, plxNew, scratch, sh, tryRun, verify } from './helpers.ts';
+import { born, close, open, plxNew, sh, tryRun, verify } from './helpers.ts';
 
-const here = scratch('app-nextjs');
+let here = '';
 let repo = '';
 const PROFILES = ['stateless', 'stateful'];
 
-before(() => {
-  repo = born(join(here.dir, 'acme'), ['repo-turbo'], { tenant: 'acme' });
+before(async () => {
+  here = await open('app-nextjs');
+  repo = await born(join(here, 'acme'), ['repo-turbo'], { tenant: 'acme' });
   for (const profile of PROFILES)
-    born(join(repo, 'apps', profile), ['app-nextjs'], { name: `@acme/${profile}`, profile });
+    await born(join(repo, 'apps', profile), ['app-nextjs'], { name: `@acme/${profile}`, profile });
 });
-after(() => here.remove());
+after(close);
 
-test('an app rendered where no repo gives a tenant is refused, naming it', () => {
-  const ran = plxNew(join(here.dir, 'orphan', 'apps', 'orphan'), ['app-nextjs'], { name: '@acme/orphan' });
+test('an app rendered where no repo gives a tenant is refused, naming it', async () => {
+  const ran = await plxNew(join(here, 'orphan', 'apps', 'orphan'), ['app-nextjs'], { name: '@acme/orphan' });
   assert.equal(ran.ok, false);
   assert.match(ran.output, /tenant/);
 });
 
-const docker = tryRun('docker', ['compose', 'version'], here.dir).ok;
+const docker = (await tryRun('docker', ['compose', 'version'], tmpdir())).ok;
 
 for (const profile of PROFILES) {
   test(`the compose file of a ${profile} app refuses an unset loopback port and publishes a set one`, {
     skip: !docker && 'docker compose is not available',
-  }, () => {
+  }, async () => {
     const dir = join(repo, 'apps', profile, 'docker');
     const env = { PLEXUS_DEPLOYMENT_IMAGE: 'newborn' };
-    const unset = tryRun('env', ['-u', 'PLEXUS_LOOPBACK_PORT', 'docker', 'compose', 'config'], dir, env);
+    const unset = await tryRun('env', ['-u', 'PLEXUS_LOOPBACK_PORT', 'docker', 'compose', 'config'], dir, env);
     assert.equal(unset.ok, false);
     assert.match(unset.output, /required variable PLEXUS_LOOPBACK_PORT/);
-    sh('docker', ['compose', 'config', '--quiet'], dir, { ...env, PLEXUS_LOOPBACK_PORT: '3011' });
+    await sh('docker', ['compose', 'config', '--quiet'], dir, { ...env, PLEXUS_LOOPBACK_PORT: '3011' });
   });
 }
 
-test('the repo around the apps passes its own verify', () => {
+test('the repo around the apps passes its own verify', async () => {
   // The lockfile predates the apps, and under CI=true the check's frozen install refuses it.
-  sh('mise', ['exec', '--', 'pnpm', 'install', '--lockfile-only'], repo);
-  verify(repo, 'acme');
+  await sh('mise', ['exec', '--', 'pnpm', 'install', '--lockfile-only'], repo);
+  await verify(repo, 'acme');
 });
