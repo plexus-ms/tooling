@@ -147,8 +147,8 @@ test('a registry whose upstream does not answer says so, naming it, within its t
   }
 });
 
-/** A data directory down to its tool directories' entries: every entry's name, kind, link target and mtime. */
-function listing(root: string, depth = 3): string[] {
+/** A data directory down to the entries of its version directories: every entry's name, kind, link target and mtime. */
+function listing(root: string, depth = 4): string[] {
   const lines: string[] = [];
   const walk = (path: string, left: number) => {
     for (const name of readdirSync(path).sort()) {
@@ -184,11 +184,11 @@ test('a newborn run creates, changes and deletes nothing in the user’s mise in
     assert.ok((await tryRun('mise', ['install'], project)).ok);
     assert.deepEqual(listing(users), before, 'the user’s directory is as it was, entry by entry');
     assert.deepEqual(
-      readdirSync(join(dir, 'mise-system', 'installs')),
-      ['tool-a'],
-      'but for the @plexus-ms packages, linked',
+      readdirSync(join(dir, 'mise-system', 'installs')).sort(),
+      ['biome', 'uv'],
+      'every tool but the @plexus-ms packages',
     );
-    assert.ok(readdirSync(join(dir, 'mise-system', 'installs', 'tool-a')).includes('1.0.0'));
+    assert.ok(readdirSync(join(dir, 'mise-system', 'installs', 'uv')).includes('1.0.0'));
   } finally {
     await close();
     rmSync(base, { recursive: true, force: true });

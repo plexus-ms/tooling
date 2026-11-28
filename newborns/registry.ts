@@ -58,7 +58,13 @@ export async function startRegistry(dir: string, options: Options = {}): Promise
   const timeout = options.timeout ?? PUBLIC_LIMIT;
   let base = '';
   const server = createServer(async (req, res) => {
-    const url = decodeURIComponent(req.url ?? '/');
+    let url: string;
+    try {
+      url = decodeURIComponent(req.url ?? '/');
+    } catch {
+      res.writeHead(400).end('a request path that is not percent-encoded as it should be');
+      return;
+    }
     if (url.startsWith('/tarballs/')) {
       // Only a file of the directory: a name that is none, however it is spelled, is not found.
       const name = url.slice('/tarballs/'.length);

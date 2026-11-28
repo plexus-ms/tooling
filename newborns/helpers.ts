@@ -14,29 +14,37 @@
 // stamps the manifests of the packages and the pins of the templates with one
 // version in one commit; `open` fails if they differ.
 //
-// What is kept from the user's machine. The commands of a newborn get a
-// scratch npm configuration (the scope's registry), scratch caches of npm and
-// pnpm, and scratch mise directories: the cache, the state and the data, so that a
+// What is kept from the user's machine, and what is not. Scratch, so that a
 // version that exists only in the registry of this run is cached and installed
-// nowhere the user's mise looks. The tools the user's mise has installed already
-// are found through MISE_SYSTEM_DATA_DIR, a scratch directory that links their
-// installs, read and never written, but for the `@plexus-ms` packages: where
-// mise holds the pinned version of one already it never asks the registry. Every
+// nowhere the user's mise looks: the npm configuration (the scope's registry)
+// and the npm cache; mise's cache, state and data directories; and the
+// system data directory mise reads the user's tools from (below, `seeFromUsers`:
+// links to the user's version directories, with mise's own links and the files
+// beside them in scratch, so that nothing is written in the user's). Every
 // newborn is asserted to resolve plx, and plx-ci where pinned, to this run's
-// install, byte for byte the build (`assertBuilt`). The user's pnpm store, which
-// is content-addressed, stays in use: a newborn's pnpm installs none of the
-// packages built here, which mise installs. Nothing is written to the user's
-// `~/.npmrc` or mise configuration.
+// install, byte for byte the build (`assertBuilt`). The pnpm cache directory
+// is scratch for the commands this file starts (`plx new`'s birth commands, a
+// lock refresh, `mise run`), through the environment. Not scratch: the pnpm
+// that turbo starts inside a newborn's `verify`, which turbo's strict
+// environment keeps the variable from, and which writes npm's own metadata of
+// the newborn's dependencies to the user's pnpm cache; the user's pnpm store,
+// which is content-addressed, and corepack's cache. None of them receives a
+// package built here: mise installs those, into scratch. Nothing is written to
+// the user's `~/.npmrc` or mise configuration.
 //
 // Time limit. A command that outlives LIMIT is killed with everything it
 // started, its whole process group.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -172,18 +180,40 @@ export function builtVersion(workspace = WORKSPACE): string {
 
 /**
  * A data directory for mise to read as the system's: the installs of the
- * user's own mise but for the `@plexus-ms` packages, linked, so that every
- * other tool a newborn needs is found, and the packages that the registry
- * serves are installed anew, from it. Where mise holds the pinned version of
- * one of them already it never asks the registry, and the newborn would run
- * the user's plx and not the build.
+ * user's own mise but for the `@plexus-ms` packages, so that every other tool a
+ * newborn needs is found, and the packages that the registry serves are
+ * installed anew, from it. Where mise holds the pinned version of one already
+ * it never asks the registry, and the newborn would run the user's plx and not
+ * the build.
+ *
+ * mise keeps its own links inside each tool's directory (`global`, and the
+ * aliases `latest` and `1`) and rewrites or deletes them as it runs, so a tool
+ * directory is never the user's: each is a real directory here, holding links
+ * to the user's version directories, the aliases as they are, and a copy of
+ * the small files, and no `global`, which mise makes itself. A newborn's mise
+ * then writes in scratch only. A data directory with no installs links nothing.
  */
 function seeFromUsers(dir: string, data?: string): string {
-  const users = join(data ?? process.env.MISE_DATA_DIR ?? join(homedir(), '.local', 'share', 'mise'), 'installs');
+  const users = join(
+    data ?? process.env.MISE_DATA_DIR ?? join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local', 'share'), 'mise'),
+    'installs',
+  );
   const system = join(dir, 'mise-system');
   mkdirSync(join(system, 'installs'), { recursive: true });
-  for (const entry of readdirSync(users).filter((name) => !name.startsWith('npm-plexus-ms-')))
-    symlinkSync(join(users, entry), join(system, 'installs', entry));
+  const names = (path: string) => (existsSync(path) ? readdirSync(path) : []);
+  for (const tool of names(users).filter((name) => !name.startsWith('npm-plexus-ms-'))) {
+    const from = join(users, tool);
+    const to = join(system, 'installs', tool);
+    if (!lstatSync(from).isDirectory()) continue;
+    mkdirSync(to);
+    for (const entry of names(from).filter((name) => name !== 'global')) {
+      const path = join(from, entry);
+      const st = lstatSync(path);
+      if (st.isSymbolicLink()) symlinkSync(readlinkSync(path), join(to, entry));
+      else if (st.isDirectory()) symlinkSync(path, join(to, entry));
+      else copyFileSync(path, join(to, entry));
+    }
+  }
   return system;
 }
 
