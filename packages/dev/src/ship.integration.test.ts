@@ -19,6 +19,7 @@
 // 0.1.0 and "updated from <version>" after it, and the root of the web repo
 // its package.json and, after 0.1.0, a new question `lint` with a default;
 // the two repo templates their mise.toml with the plx pin at the version;
+// the app's template old.txt at 0.1.0 only, which later versions drop;
 // the app's template a born-once layout.txt, which the fixture's app lacks.
 // On copier, for the preview of `ship`'s dry run, their answers files name
 // the template repos.
@@ -34,7 +35,7 @@
 // .body, .base, .draft and, once a human closes it, .state (CLOSED) beside
 // it; `pr list` answers as JSON, `pr ready`
 // (--undo) sets .draft, and `api repos/{owner}/{repo}/pulls/<n> --method
-// PATCH -f body=…` rewrites .body, `api …/compare/<base>...<sha> --jq .ahead_by`
+// PATCH -f body=…` rewrites .body, `api …/compare/<base>...<sha> --jq …`
 // counts in the bare remote, and `api …/pulls/<n>/requested_reviewers
 // --method POST -f reviewers[]=…` appends the logins to .reviewers. Knobs:
 //   FAKE_GH_LOGGED_OUT=1              `gh auth status` fails
@@ -228,7 +229,10 @@ case "$1 $2" in
       *"/releases/tags/"*) cat "$dir/release-\${2##*/}" ;;
       *"/compare/"*)
         # The forge counts from the merge base, in the repository itself, whatever the clone holds.
-        range="\${2##*/compare/}"; git -C "$(git remote get-url origin | sed 's|^file://||')" rev-list --count "\${range%%...*}..\${range##*...}" ;;
+        range="\${2##*/compare/}"; o="$(git remote get-url origin | sed 's|^file://||')"; r="\${range%%...*}..\${range##*...}"
+        git -C "$o" rev-list --count "$r"
+        # Asked for the commits too: the message of the first, the oldest.
+        case "$*" in *commits*) f="$(git -C "$o" rev-list --reverse "$r" | head -1)"; [ -z "$f" ] || git -C "$o" log -1 --format=%B "$f" ;; esac ;;
       *"/requested_reviewers")
         [ -z "\${FAKE_GH_REVIEW_FAIL:-}" ] || { echo "fake gh: a reviewer is not a collaborator" >&2; exit 1; }
         n="\${2%/requested_reviewers}"; n="\${n##*/}"
@@ -329,6 +333,7 @@ function templatesFor(version: string, root: string): string {
         ? { 'files/package.json': version === '0.1.0' ? '{"name": "web"}\n' : '{"name": "touched"}\n' }
         : {}),
       ...(template === 'app-nextjs' ? {} : { 'files/mise.toml': miseToml(version) }),
+      ...(template === 'app-nextjs' && version === '0.1.0' ? { 'files/old.txt': 'old\n' } : {}),
     }) as Record<string, string>;
   for (const template of ['repo-turbo', 'app-nextjs', 'repo-operations']) {
     // The app's layout is born once, and the fixture's apps leave it out, as a route-group app does.
@@ -495,6 +500,7 @@ function fixture(name: string, kind: 'engine' | 'copier' = 'engine'): void {
     put(join(tweb, 'notes.txt'), notes('0.1.0'));
     put(join(tweb, 'mise.toml'), miseToml('0.1.0'));
     put(join(tweb, 'apps/site/notes.txt'), notes('0.1.0'));
+    put(join(tweb, 'apps/site/old.txt'), 'old\n');
   }
   put(
     join(tweb, '.github/workflows/ci.yml'),
@@ -1508,7 +1514,10 @@ test('update --recursive: a conflict is committed with its markers and the pull 
     /^<<<<<<< current$/m,
     'markers in the branch',
   );
-  assert.match(pull('acme-web', '0.2.0', '.body'), /^- Conflicts at `apps\/site`, committed with their markers\.$/m);
+  assert.match(
+    pull('acme-web', '0.2.0', '.body'),
+    /^- Conflicts at `apps\/site`, committed with their markers: `apps\/site\/template-owned\.txt`\.$/m,
+  );
   assert.match(
     pull('acme-web', '0.2.0', '.body'),
     /^- Files that hold conflict markers: `apps\/site\/template-owned\.txt`\.$/m,
@@ -1616,10 +1625,18 @@ test('update: takes a version with the engine, without copier: two sites, a loca
   assert.deepEqual(result?.clean, ['web']);
   assert.deepEqual(result?.conflicted, ['web/apps/site']);
   assert.equal(pull('acme-web', '0.2.0', '.draft'), 'true');
-  assert.match(pull('acme-web', '0.2.0', '.body'), /^- Conflicts at `apps\/site`, committed with their markers\.$/m);
+  assert.match(
+    pull('acme-web', '0.2.0', '.body'),
+    /^- Conflicts at `apps\/site`, committed with their markers: `apps\/site\/template-owned\.txt`\.$/m,
+  );
   assert.match(
     pull('acme-web', '0.2.0', '.body'),
     /^- Files that hold conflict markers: `apps\/site\/template-owned\.txt`\.$/m,
+  );
+  assert.match(
+    git(remote('acme-web'), 'log', '-1', '--format=%B', 'plexus/0.2.0'),
+    /^Conflicted, committed with their markers, at apps\/site:\n- apps\/site\/template-owned\.txt$/m,
+    'the commit names the conflicted paths',
   );
   assert.equal(result && isClean(result), false, 'the run exits nonzero');
 });
@@ -1834,6 +1851,40 @@ test('update: a mise.toml the user deleted is no pull request ready to merge, fr
   assert.equal(later.error, undefined, later.out);
   assert.match(pull('acme-platform', '0.2.0', '.body'), /^- The root `mise\.toml` pins no plx:/m, 'said again');
   assert.equal(pull('acme-platform', '0.2.0', '.draft'), 'true');
+});
+
+test('update: an edited file the version drops is kept, and named by the commit and in the body at every visit', async () => {
+  fixture('update-dropped');
+  versionCut('0.2.0');
+  const web = join(WS, 'acme/web');
+  put(join(web, 'apps/site/old.txt'), 'old, and mine\n');
+  commit(web, 'an edit to a file the next version drops');
+  git(web, 'push', '--quiet', 'origin', 'develop');
+  const url = 'https://forge/acme-web/pull/1';
+  const first = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(first.error, undefined, first.out);
+  assert.equal(onVersion('acme-web', '0.2.0', 'apps/site/old.txt'), 'old, and mine', 'kept as edited, no marker');
+  assert.deepEqual(first.result?.conflicted, ['web/apps/site']);
+  assert.equal(pull('acme-web', '0.2.0', '.draft'), 'true');
+  assert.match(
+    git(remote('acme-web'), 'log', '-1', '--format=%B', 'plexus/0.2.0'),
+    /^Kept although 0\.2\.0 drops them, since they were edited here, at apps\/site:\n- apps\/site\/old\.txt$/m,
+  );
+  const kept =
+    /^Kept although 0\.2\.0 drops them, since they were edited here; delete each that is no longer needed:\n- At `apps\/site`: `apps\/site\/old\.txt`\.$/m;
+  assert.match(pull('acme-web', '0.2.0', '.body'), kept);
+  assert.match(
+    pull('acme-web', '0.2.0', '.body'),
+    /^- Conflicts at `apps\/site`: files 0\.2\.0 drops were edited here, and are kept, as listed below\.$/m,
+  );
+
+  // No marker anywhere: a later run makes it ready, and still names the file.
+  const later = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(later.error, undefined, later.out);
+  assert.equal(pull('acme-web', '0.2.0', '.draft'), 'false', 'a kept file is an end state');
+  assert.match(pull('acme-web', '0.2.0', '.body'), /^Ready for review: /);
+  assert.match(pull('acme-web', '0.2.0', '.body'), kept, 'read from the commit on the branch');
+  assert.deepEqual(later.result?.mergeable, [url]);
 });
 
 test('update: a born-once file the old render holds and a site lacks stays missing, as the user left it', async () => {

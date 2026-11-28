@@ -218,3 +218,55 @@ test('the gap between the version and the plx pin: only where the root marker na
   assert.equal(pinGap('0.2.0', '---\nversion: [\n---\n', undefined), undefined);
   assert.equal(pinGap('0.2.0', undefined, undefined), undefined);
 });
+
+test("the version's commit names each site's conflicted paths and the edited ones the version drops, which a later run reads back", async () => {
+  const { commitMessage, keptIn } = await import('./pull.ts');
+  const sites = [
+    { dir: '.', kept: ['old.txt'] },
+    { dir: 'apps/site', conflicts: ['apps/site/a.txt', 'apps/site/b.txt'], kept: ['apps/site/c.txt'] },
+    { dir: 'apps/blog' },
+  ];
+  const message = commitMessage('0.2.0', sites);
+  assert.equal(
+    message,
+    [
+      'chore: Plexus 0.2.0',
+      '',
+      'Kept although 0.2.0 drops them, since they were edited here, at the root:',
+      '- old.txt',
+      '',
+      'Conflicted, committed with their markers, at apps/site:',
+      '- apps/site/a.txt',
+      '- apps/site/b.txt',
+      '',
+      'Kept although 0.2.0 drops them, since they were edited here, at apps/site:',
+      '- apps/site/c.txt',
+    ].join('\n'),
+  );
+  assert.equal(commitMessage('0.2.0', [{ dir: '.' }]), 'chore: Plexus 0.2.0', 'nothing to name, the subject alone');
+  assert.deepEqual(keptIn(message), { '.': ['old.txt'], 'apps/site': ['apps/site/c.txt'] });
+  assert.deepEqual(keptIn('chore: Plexus 0.2.0'), {});
+});
+
+test('a body names the conflicted paths of each site, and the kept ones in a paragraph of their own, ready or not', () => {
+  const opening = {
+    ...base,
+    conflicted: ['apps/site', '.'],
+    conflicts: { 'apps/site': ['apps/site/a.txt'] },
+    kept: { '.': ['old.txt'] },
+  };
+  const body = pullBody(opening);
+  assert.match(body, /^- Conflicts at `apps\/site`, committed with their markers: `apps\/site\/a\.txt`\.$/m);
+  assert.match(
+    body,
+    /^- Conflicts at the root: files 0\.2\.0 drops were edited here, and are kept, as listed below\.$/m,
+  );
+  assert.match(
+    body,
+    /^Kept although 0\.2\.0 drops them, since they were edited here; delete each that is no longer needed:\n- At the root: `old\.txt`\.$/m,
+  );
+  const later = { ...base, checked: true, note: 'rewritten', kept: { '.': ['old.txt'] } };
+  assert.equal(needsAHand(later), false, 'a kept file is no hand needed');
+  assert.match(pullBody(later), /^Ready for review: /);
+  assert.match(pullBody(later), /^- At the root: `old\.txt`\.$/m);
+});
