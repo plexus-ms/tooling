@@ -1882,6 +1882,18 @@ test('update: an edited file the version drops is kept, and named by the commit 
   assert.match(pull('acme-web', '0.2.0', '.body'), /^Ready for review: /);
   assert.match(pull('acme-web', '0.2.0', '.body'), kept, 'read from the commit on the branch');
   assert.deepEqual(later.result?.mergeable, [url]);
+
+  // Somebody deletes the kept file on the branch: it is named no more.
+  const human = join(WS, 'human');
+  git(WS, 'clone', '--quiet', '--branch', 'plexus/0.2.0', remote('acme-web'), human);
+  git(human, 'rm', '--quiet', 'apps/site/old.txt');
+  commit(human, 'no longer needed');
+  git(human, 'push', '--quiet', 'origin', 'plexus/0.2.0');
+  const deleted = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(deleted.error, undefined, deleted.out);
+  assert.doesNotMatch(pull('acme-web', '0.2.0', '.body'), /old\.txt/, 'the tip holds it no more');
+  assert.doesNotMatch(pull('acme-web', '0.2.0', '.body'), /^Kept although/m);
+  assert.match(pull('acme-web', '0.2.0', '.body'), /^Ready for review: /);
 });
 
 test('update: a born-once file the old render holds and a site lacks stays missing, as the user left it', async () => {
