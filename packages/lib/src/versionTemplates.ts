@@ -21,7 +21,9 @@
 // scratch directory, so the repo's own npm settings do not apply and the
 // user's and the machine's do (a mirror, a proxy); install scripts are not run.
 // A version is fetched once per run of a repo and rendered once per site and
-// side.
+// side. A failed install is reported with npm's error lines, which name the
+// cause (a version the registry lacks, no network), not with its last line,
+// which only points to npm's log.
 //
 // Every failure is loud: a version that cannot be fetched, a package that
 // bundles no templates (a version before the engine), a plx-template that
@@ -154,7 +156,8 @@ export const fromRegistry: FetchVersion = async (ctx, version, into) => {
       ),
     );
   } catch (error) {
-    throw new Error(`cannot fetch ${spec} from the registry: ${detailOf(error) || (error as Error).message}`);
+    const why = (error instanceof ExecError && npmCause(error.stderr)) || detailOf(error) || (error as Error).message;
+    throw new Error(`cannot fetch ${spec} from the registry: ${why}`);
   }
   const modules = join(into, 'node_modules');
   const templates = join(modules, CLI, 'dist', 'templates');
@@ -170,6 +173,19 @@ export const fromRegistry: FetchVersion = async (ctx, version, into) => {
   if (typeof bin !== 'string') throw new Error(`${ENGINE} of ${version} names no plx-template`);
   return { plxTemplate: join(modules, ENGINE, bin), templates };
 };
+
+/**
+ * What npm says went wrong: its error lines, in order, without its pointer to
+ * the log of the run, which ends every failure and names no cause; empty
+ * where it printed none.
+ */
+function npmCause(stderr: string): string {
+  return stderr
+    .split('\n')
+    .map((l) => l.trimEnd())
+    .filter((l) => /^npm (error|ERR!) /.test(l) && !/A complete log of this run/.test(l))
+    .join('\n');
+}
 
 /** The directory `dir`, made where it is missing. */
 async function made(ctx: Context, dir: string): Promise<string> {
