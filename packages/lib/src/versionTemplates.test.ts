@@ -84,8 +84,8 @@ test('a version whose templates cannot be fetched fails loudly, naming the versi
   );
 });
 
-/** A context whose `npm` lays out the install `files` describe below `--prefix`, or fails when there are none. */
-function npmContext(files: Record<string, string> | undefined) {
+/** A context whose `npm` lays out the install `files` describe below `--prefix`, or fails with `stderr` when there are none. */
+function npmContext(files: Record<string, string> | undefined, stderr = 'npm error 404 Not Found') {
   const calls: { args: string[]; cwd?: string }[] = [];
   const io = realIo();
   const ctx = new Context(
@@ -96,7 +96,7 @@ function npmContext(files: Record<string, string> | undefined) {
       exec: async (command, args, options) => {
         if (command !== 'npm') return io.exec(command, args, options);
         calls.push({ args, ...(options?.cwd ? { cwd: options.cwd } : {}) });
-        if (!files) throw new ExecError('npm install', 1, 'npm error 404 Not Found');
+        if (!files) throw new ExecError('npm install', 1, stderr);
         const prefix = args[args.indexOf('--prefix') + 1] ?? '';
         for (const [path, text] of Object.entries(files)) {
           mkdirSync(join(prefix, path, '..'), { recursive: true });
@@ -183,4 +183,24 @@ test('another version with no template to render renders nothing, without runnin
   assert.deepEqual(result?.errors, []);
   assert.equal(result?.rendered?.tree.size, 0);
   assert.equal(result?.rendered?.policies.size, 0);
+});
+
+/** What npm 11 writes to standard error for a version the registry does not have, from a real run. */
+const NPM_NO_SUCH_VERSION = [
+  'npm error code ETARGET',
+  'npm error notarget No matching version found for @plexus-ms/cli@0.999.0.',
+  "npm error notarget In most cases you or one of your dependencies are requesting a package version that doesn't exist.",
+  'npm error A complete log of this run can be found in: /home/someone/.npm/_logs/2026-11-28T11_41_15_533Z-debug-0.log',
+  '',
+].join('\n');
+
+test("from the registry: a version it lacks fails with npm's error lines, not only the last", async () => {
+  const { ctx } = npmContext(undefined, NPM_NO_SUCH_VERSION);
+  await assert.rejects(fromRegistry(ctx, '0.999.0', scratch.fresh('into')), (error: Error) => {
+    assert.match(error.message, /cannot fetch @plexus-ms\/cli@0\.999\.0 from the registry/);
+    assert.match(error.message, /code ETARGET/);
+    assert.match(error.message, /No matching version found for @plexus-ms\/cli@0\.999\.0\./);
+    assert.doesNotMatch(error.message, /A complete log of this run/, "npm's pointer to its log is no cause");
+    return true;
+  });
 });
