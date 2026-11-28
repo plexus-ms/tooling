@@ -19,3 +19,12 @@ export function textOf(result: RenderResult, path: string): string {
 
 /** The rendered files, as sorted paths. */
 export const pathsOf = (result: RenderResult): string[] => [...result.files.keys()].sort();
+
+/** The `Generated from` lines of the rendered files, by path: what a generated file says about where its template lives. */
+export function generatedFrom(result: RenderResult): [path: string, line: string][] {
+  const found: [string, string][] = [];
+  for (const [path, entry] of result.tree)
+    for (const line of new TextDecoder().decode(entry.bytes).split('\n'))
+      if (line.includes('Generated from')) found.push([path, line]);
+  return found;
+}

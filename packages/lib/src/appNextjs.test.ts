@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { pathsOf, renderBundled, textOf } from './testing/bundled.ts';
+import { generatedFrom, pathsOf, renderBundled, textOf } from './testing/bundled.ts';
 
 const render = (answers: Record<string, unknown> = {}) =>
   renderBundled(['app-nextjs'], { tenant: 'acme', name: '@acme/web', ...answers });
@@ -85,4 +85,15 @@ test('no answers file is rendered, and no command is run at birth', async () => 
   const result = await render();
   assert.ok(![...result.files.keys()].some((path) => path.includes('copier')));
   assert.deepEqual(result.birth, []);
+});
+
+test('a generated file says its template lives in tooling', async () => {
+  const lines = generatedFrom(await render());
+  assert.ok(lines.length > 0);
+  for (const [path, line] of lines)
+    assert.match(
+      line,
+      /^# Generated from plexus-ms\/tooling, templates\/app-nextjs(\.|: edit the template, never this file\.)$/,
+      path,
+    );
 });
