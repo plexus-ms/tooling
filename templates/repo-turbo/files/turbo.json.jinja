@@ -6,7 +6,6 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "!**/{README,AGENTS,PLEXUS}.md",
-        "!.copier-answers.yml",
         "!docs/**",
         "!docker/compose*.yaml"
       ],
@@ -17,14 +16,13 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "!**/{README,AGENTS,PLEXUS}.md",
-        "!.copier-answers.yml",
         "!docs/**",
         "!docker/compose*.yaml"
       ]
     },
     "test": {
       "dependsOn": ["build"],
-      "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!.copier-answers.yml", "!docs/**"],
+      "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!docs/**"],
       "passThroughEnv": ["CI", "DATABASE_URL", "E2E_*", "PLAYWRIGHT_*", "PW_TEST_*"]
     },
     "dev": {
