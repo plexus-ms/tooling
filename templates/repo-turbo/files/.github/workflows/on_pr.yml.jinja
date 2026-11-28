@@ -1,6 +1,6 @@
 {% if publishes_packages %}{% raw %}name: on_pr
 
-# Generated from plexus-ms/template-repo-turbo: edit the template, never this file.
+# Generated from plexus-ms/tooling, templates/repo-turbo: edit the template, never this file.
 # A package repo's pull-request mount, check and the changeset guard (§ 5 PLX-Delivery).
 
 on:
@@ -52,7 +52,7 @@ jobs:
       op-service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
 {% endraw %}{% else %}{% raw %}name: on_pr
 
-# Generated from plexus-ms/template-repo-turbo: edit the template, never this file.
+# Generated from plexus-ms/tooling, templates/repo-turbo: edit the template, never this file.
 # An app repo's pull-request mount, check then verify (§ 2 PLX-Delivery).
 
 on:
