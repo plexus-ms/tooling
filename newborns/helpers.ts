@@ -9,21 +9,24 @@
 // the installers that read the scope's registry setting; the libraries of the
 // scope that are not built here, and every other package, come from npm. So the
 // newborn's `plx doctor`, in its own `verify`, is the plx being cut, and a
-// version whose packages are not on npm yet is tested all the same. `ship`
+// version whose packages are not on npm yet is tested all the same; `verify`
+// below asserts it of every newborn, whatever the machine has installed. `ship`
 // stamps the manifests of the packages and the pins of the templates with one
 // version in one commit; `open` fails if they differ.
 //
 // What is kept from the user's machine. The commands of a newborn get a
-// scratch npm configuration (the scope's registry, and the caches of npm and pnpm) and
-// scratch mise directories: the cache, the state and the data, so that a
+// scratch npm configuration (the scope's registry), scratch caches of npm and
+// pnpm, and scratch mise directories: the cache, the state and the data, so that a
 // version that exists only in the registry of this run is cached and installed
 // nowhere the user's mise looks. The tools the user's mise has installed already
 // are found through MISE_SYSTEM_DATA_DIR, a scratch directory that links their
 // installs, read and never written, but for the `@plexus-ms` packages: where
 // mise holds the pinned version of one already it never asks the registry. Every
 // newborn is asserted to resolve plx, and plx-ci where pinned, to this run's
-// install, byte for byte the build (`assertBuilt`). Nothing is
-// written to the user's `~/.npmrc` or mise configuration.
+// install, byte for byte the build (`assertBuilt`). The user's pnpm store, which
+// is content-addressed, stays in use: a newborn's pnpm installs none of the
+// packages built here, which mise installs. Nothing is written to the user's
+// `~/.npmrc` or mise configuration.
 //
 // Time limit. A command that outlives LIMIT is killed with everything it
 // started, its whole process group.
@@ -194,6 +197,8 @@ export async function open(name: string): Promise<string> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), `plx-newborn-${name}-`)));
   const env: NodeJS.ProcessEnv = {
     NPM_CONFIG_CACHE: join(dir, 'npm-cache'),
+    // pnpm reads its cache directory from the environment, not from an npmrc (pnpm 11); its metadata cache is keyed by the registry's address.
+    pnpm_config_cache_dir: join(dir, 'pnpm-cache'),
     MISE_CACHE_DIR: join(dir, 'mise-cache'),
     MISE_STATE_DIR: join(dir, 'mise-state'),
     MISE_DATA_DIR: join(dir, 'mise-data'),
@@ -201,8 +206,7 @@ export async function open(name: string): Promise<string> {
   };
   world = { dir, env };
   try {
-    // pnpm's metadata cache is keyed by the registry's address, so it stays in the scratch directory too.
-    const rc = [`cache-dir=${join(dir, 'pnpm-cache')}`];
+    const rc: string[] = [];
     if (process.env.NEWBORN_LOCAL_REGISTRY !== '0') {
       builtVersion();
       // The mise task packs once for every file of a run; a file run alone packs for itself.
@@ -211,9 +215,11 @@ export async function open(name: string): Promise<string> {
       world.registry = await startRegistry(tarballs);
       rc.push(`@plexus-ms:registry=${world.registry.url}`);
     }
-    const npmrc = join(dir, 'npmrc');
-    writeFileSync(npmrc, `${rc.join('\n')}\n`);
-    env.NPM_CONFIG_USERCONFIG = npmrc;
+    if (rc.length > 0) {
+      const npmrc = join(dir, 'npmrc');
+      writeFileSync(npmrc, `${rc.join('\n')}\n`);
+      env.NPM_CONFIG_USERCONFIG = npmrc;
+    }
   } catch (error) {
     await close();
     throw error;
