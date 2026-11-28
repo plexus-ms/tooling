@@ -4,7 +4,15 @@
 // next version; `ship` acts on it. The versioned repos, the version shape and the
 // forge's preflight are @plexus-ms/lib's, shared with the repos that take it.
 import { join } from 'node:path';
-import { type Context, compareVersions, ExecError, isPlexusVersion, UsageError, VERSIONED_REPOS } from '@plexus-ms/lib';
+import {
+  type Context,
+  compareVersions,
+  detailOf,
+  ExecError,
+  isPlexusVersion,
+  UsageError,
+  VERSIONED_REPOS,
+} from '@plexus-ms/lib';
 
 /** The repo whose tag publishes the Plexus-versioned packages; it is released first. */
 export const TOOLING = 'tooling';
@@ -158,20 +166,37 @@ export async function preflightFinished(ctx: Context, versioned: Versioned, next
           throw error;
         },
       );
-    const released =
-      onOrigin &&
-      (await ctx.read('gh', ['release', 'view', repo.tag], { cwd: repo.path }).then(
-        () => true,
-        () => false,
-      ));
     const version = repo.latest ?? next;
-    if (!onOrigin) half.push({ line: `${repo.name}: ${version} is half cut: its tag is not on origin`, version });
-    else if (!released)
+    if (!onOrigin) {
+      half.push({ line: `${repo.name}: ${version} is half cut: its tag is not on origin`, version });
+      continue;
+    }
+    const released = await releaseOf(ctx, repo);
+    if (released === 'missing')
       half.push({ line: `${repo.name}: ${version} is half cut: its tag has no GitHub release`, version });
+    else if (released !== 'found')
+      half.push({
+        line: `${repo.name}: ${version} is half cut: its release could not be read: ${released.unreadable}`,
+        version,
+      });
   }
   if (half.length === 0) return;
   const unfinished = half[0]?.version;
   throw new UsageError(
     `${half.map((h) => `  ${h.line}`).join('\n')}\n${unfinished} was not finished, and cutting ${next} over it would leave it so: re-run with --to ${unfinished} to finish it`,
   );
+}
+
+/** Whether a repo's latest tag has a GitHub release: found, missing, or unreadable with gh's own words. */
+export async function releaseOf(
+  ctx: Context,
+  repo: VersionedRepo,
+): Promise<'found' | 'missing' | { unreadable: string }> {
+  try {
+    await ctx.read('gh', ['release', 'view', repo.tag ?? ''], { cwd: repo.path });
+    return 'found';
+  } catch (error) {
+    if (!(error instanceof ExecError)) throw error;
+    return /release not found/i.test(error.stderr) ? 'missing' : { unreadable: detailOf(error) };
+  }
 }

@@ -99,10 +99,12 @@ import {
 import { previewConsumers } from './preview.ts';
 import {
   latestTag,
+  nextMinor,
   phasesOf,
   preflightFinished,
   preflightRelease,
   readVersioned,
+  releaseOf,
   resolveVersion,
   TOOLING,
   UPSTREAM,
@@ -221,11 +223,30 @@ async function preflightAfterTag(ctx: Context, versioned: Versioned, next: strin
   const { afterTag } = await planBookkeeping(ctx, versioned, versioned.repos, next, today, { quiet: true });
   if (afterTag.length === 0) return;
   const names = [...new Set(afterTag.map((w) => w.repo))];
+  // Whether a release locks each tag decides what the way out is: a locked tag stays, and a new version is cut over it.
+  const unreleased: string[] = [];
+  const locks: string[] = [];
+  for (const name of names) {
+    const repo = versioned.repos.find((r) => r.name === name);
+    const released = repo ? await releaseOf(ctx, repo) : 'missing';
+    if (released === 'found') locks.push(`${name}: ${next} has a GitHub release`);
+    else {
+      unreleased.push(name);
+      locks.push(
+        `${name}: ${next} has no GitHub release${released === 'missing' ? '' : ` that could be read (${released.unreadable})`}`,
+      );
+    }
+  }
+  const way =
+    unreleased.length > 0
+      ? `or delete the tag of ${unreleased.join(' and ')}, here and on origin, and cut a new version instead`
+      : `or cut a new version (--to ${nextMinor(next)})`;
   throw new Error(
     [
       `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} tagged ${next} already, and the bookkeeping would still write:`,
       ...afterTag.map((w) => `  ${w.repo}: ${w.rel}: ${w.what}`),
-      `a commit after the tag is never part of ${next}: make ${names.join(' and ')} match (commit those changes on main yourself) and re-run with --to ${next}; where ${next} has no release yet, delete its tag, here and on origin, and cut a new version instead`,
+      ...locks,
+      `a commit after the tag is never part of ${next}: make ${names.join(' and ')} match (commit those changes on main yourself) and re-run with --to ${next}, ${way}`,
     ].join('\n'),
   );
 }

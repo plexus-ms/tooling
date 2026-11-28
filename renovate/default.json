@@ -14,7 +14,7 @@
   "minimumReleaseAge": "3 days",
   "gitIgnoredAuthors": ["plx-bot@users.noreply.github.com"],
   "copier": {
-    "description": "Seven tenant repos still track .copier-answers.yml and every consumer extends this preset without a ref, so the hosted bot must keep off them; this goes when the refusal of plx update goes.",
+    "description": "The hosted bot must keep off the .copier-answers.yml files of the repos that have not crossed over, which every consumer reaches through this preset, unpinned; this entry goes when the refusal of plx update on a tracked answers file goes.",
     "enabled": false
   },
   "packageRules": [

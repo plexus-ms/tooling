@@ -22,6 +22,7 @@
 // through `Context.stage`: performed although the run is a dry run, since
 // nothing the operator owns changes. What each consumer came to is folded into
 // one summary here.
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   type Consumer,
@@ -56,7 +57,7 @@ export async function previewConsumers(
   const outcomes: Outcome[] = [];
   const consumers = await findRepos(ctx, await overview(ctx, workspace));
   if (consumers.length === 0) ctx.say(`• no repo generated from the templates found under ${workspace}`);
-  const scratch = (await ctx.stage(run('mktemp', ['-d'])))?.trim() ?? '';
+  const scratch = (await ctx.stage(run('mktemp', ['-d', join(tmpdir(), 'plx-preview.XXXXXX')])))?.trim() ?? '';
   try {
     for (const consumer of consumers) {
       if (consumer.skipped || !consumer.origin) {
