@@ -16,9 +16,9 @@ ansible = { version = "latest", uvx = true }
 copier = { version = "latest", uvx = true }
 # The plx pins are written with each Plexus version, never by the update bot (§ 1 PLX-Updates);
 # allow_low_downloads only waives npm's young-package heuristics.
-"npm:@plexus-ms/cli" = { version = "0.130.0", allow_low_downloads = true }
+"npm:@plexus-ms/cli" = { version = "0.131.0", allow_low_downloads = true }
 {%- if ci_strategy == 'hybrid' or ci_registry == 'own' %}
-"npm:@plexus-ms/cli-ci" = { version = "0.130.0", allow_low_downloads = true }
+"npm:@plexus-ms/cli-ci" = { version = "0.131.0", allow_low_downloads = true }
 {%- endif %}
 
 [hooks]

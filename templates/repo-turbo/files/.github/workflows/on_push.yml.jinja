@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   check:
-    uses: plexus-ms/tooling/.github/workflows/_check.yml@0.130.0
+    uses: plexus-ms/tooling/.github/workflows/_check.yml@0.131.0
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
       tasks: verify{% endraw %}{% if private_packages_scope %}
@@ -35,7 +35,7 @@ jobs:
 
   publish:
     needs: check
-    uses: plexus-ms/tooling/.github/workflows/_publish-package.yml@0.130.0
+    uses: plexus-ms/tooling/.github/workflows/_publish-package.yml@0.131.0
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
       registry: {% endraw %}{{ package_registry }}{% raw %}
@@ -61,7 +61,7 @@ jobs:
     concurrency:
       group: on_push-verify-${{ github.ref }}
       cancel-in-progress: true
-    uses: plexus-ms/tooling/.github/workflows/_check.yml@0.130.0
+    uses: plexus-ms/tooling/.github/workflows/_check.yml@0.131.0
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
       turbo-cache: {% endraw %}{{ 'true' if ci_registry == 'own' else 'false' }}{% if private_packages_scope %}
@@ -74,7 +74,7 @@ jobs:
     concurrency:
       group: on_push-verify-${{ github.ref }}
       cancel-in-progress: true
-    uses: plexus-ms/tooling/.github/workflows/_verify.yml@0.130.0
+    uses: plexus-ms/tooling/.github/workflows/_verify.yml@0.131.0
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
       registry: {% endraw %}{{ ci_registry }}{% raw %}
@@ -95,7 +95,7 @@ jobs:
       contents: write
       packages: write
       actions: read{% endraw %}{% endif %}{% raw %}
-    uses: plexus-ms/tooling/.github/workflows/_release.yml@0.130.0
+    uses: plexus-ms/tooling/.github/workflows/_release.yml@0.131.0
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
       registry: {% endraw %}{{ ci_registry }}{% raw %}
