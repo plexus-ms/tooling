@@ -24,9 +24,10 @@
 // Time limit. A command that outlives LIMIT is killed with everything it
 // started, its whole process group.
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { PUBLISHED, pack } from './pack.ts';
 import { type Registry, startRegistry } from './registry.ts';
 
@@ -224,8 +225,43 @@ export async function born(
 /** The newborn's own `mise run <task>`; extra arguments follow the task. */
 export const mise = (dir: string, ...args: string[]) => tryRun('mise', ['run', ...args], dir);
 
+/** The tools a newborn's `mise.toml` may pin from the packages built here, with the file of the build each one is. */
+const BUILT = [
+  { tool: 'plx', pkg: 'cli', file: 'plx.js' },
+  { tool: 'plx-ci', pkg: 'cli-ci', file: 'plx-ci.js' },
+];
+
+/**
+ * The `plx` (and `plx-ci`, where the newborn pins it) the newborn's mise
+ * resolves is the build: installed in this run's scratch data directory, and
+ * the same bytes as `dist/` of this workspace. Where mise already holds the
+ * pinned version elsewhere it never asks the registry, so this is checked in
+ * every newborn.
+ */
+export async function assertBuilt(dir: string): Promise<void> {
+  if (!world?.registry) return;
+  const pinned = readFileSync(join(dir, 'mise.toml'), 'utf8');
+  for (const { tool, pkg, file } of BUILT) {
+    if (!pinned.includes(`"npm:@plexus-ms/${pkg}"`)) continue;
+    const which = await tryRun('mise', ['which', tool], dir);
+    if (!which.ok) throw new Error(`mise cannot find ${tool} in the newborn ${dir}:\n${which.output}`);
+    const real = realpathSync(which.output.trim());
+    if (!real.startsWith(`${world.dir}${sep}`))
+      throw new Error(
+        `${tool} of the newborn ${dir} is ${real}, not an install of this run in ${world.dir}: mise found one installed already, and never asked the registry`,
+      );
+    // `.bin/<tool>` of the package's own install, which holds the package beside it.
+    const installed = join(dirname(real), '..', '@plexus-ms', pkg, 'dist', file);
+    const built = join(WORKSPACE, 'packages', pkg, 'dist', file);
+    const sum = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
+    if (sum(installed) !== sum(built))
+      throw new Error(`${tool} of the newborn ${dir} is ${installed}, which is not the build ${built}`);
+  }
+}
+
 /** `mise run verify` in the newborn, which must pass. */
 export async function verify(dir: string, name: string, env: NodeJS.ProcessEnv = {}): Promise<void> {
+  await assertBuilt(dir);
   const ran = await tryRun('mise', ['run', 'verify'], dir, env);
   if (!ran.ok) throw new Error(`the newborn ${name} fails its own verify:\n${ran.output}`);
 }
