@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -97,8 +98,39 @@ test('the registry serves the packed packages of its directory, with a tarball t
     assert.equal(tarball.status, 200);
     assert.ok((await tarball.arrayBuffer()).byteLength > 0);
     assert.equal((await fetch(`${registry.url}tarballs/not-there.tgz`)).status, 404);
+    // Only the tarballs of its directory: no path that leaves it, encoded or absolute, and no name it does not hold.
+    for (const path of [
+      '..%2f..%2f..%2f..%2fetc%2fhosts',
+      '%2Fetc%2Fhosts',
+      '..%2fpackage.json',
+      'src%2f..%2fplexus-ms-cli-9.9.9.tgz',
+    ])
+      assert.equal((await fetch(`${registry.url}tarballs/${path}`)).status, 404, path);
   } finally {
     await registry.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a registry whose upstream does not answer says so, naming it, within its time limit', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'plx-registry-test-'));
+  const silent = createServer(() => {});
+  await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+  const port = (silent.address() as { port: number }).port;
+  const registry = await startRegistry(dir, { upstream: `http://127.0.0.1:${port}`, timeout: 200 });
+  try {
+    const started = Date.now();
+    const answer = await fetch(`${registry.url}left-pad`);
+    assert.equal(answer.status, 502);
+    assert.match(
+      await answer.text(),
+      new RegExp(`the public registry http://127\\.0\\.0\\.1:${port} did not answer within 200 ms`),
+    );
+    assert.ok(Date.now() - started < 5000);
+  } finally {
+    await registry.stop();
+    silent.closeAllConnections();
+    silent.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

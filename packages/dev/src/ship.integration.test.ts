@@ -48,6 +48,7 @@
 //   FAKE_GH_NO_DRAFTS=1               the forge refuses a draft: `gh pr create --draft` and `gh pr ready --undo` fail
 //   FAKE_GH_PR_LIST_FAIL=1            `gh pr list` fails
 //   FAKE_GH_USER=<login>              who `gh pr create` opens as (default plx-bot)
+//   FAKE_GH_RELEASE_VIEW_FAIL=1       `gh release view` fails with a gateway error, not "release not found"
 // `api repos/<o>/<r>/releases` lists that repo's releases as "<tag> <date>",
 // the date from `versionCut` (default: 2026-01-01, the fixture's epoch).
 // Fake npm: `npm view <pkg>@<v> version` answers once tooling's release of
@@ -169,6 +170,7 @@ case "$1 $2" in
   "auth status") [ -z "\${FAKE_GH_LOGGED_OUT:-}" ] || { echo "not logged in" >&2; exit 1; }; echo "logged in" ;;
   "release view")
     # The fixture's epoch version, 0.1.0, is released, though the forge lists no release of it.
+    [ -z "\${FAKE_GH_RELEASE_VIEW_FAIL:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
     [ "$3" != 0.1.0 ] || { echo true; exit 0; }
     [ -f "$dir/release-$3" ] || { echo "release not found" >&2; exit 1; }; cat "$dir/release-$3" ;;
   "release create")
@@ -1145,6 +1147,8 @@ test('disagreeing latest tags refuse a derived version; a hand-made tag refuses 
     assert.match(second.error ?? '', /^ {2}tooling: packages\/lib\/package\.json: @plexus-ms\/lib → 0\.2\.0$/m);
     assert.match(second.error ?? '', /^ {2}tooling: \.github\/workflows\/pipeline\.yml: workflow refs → @0\.2\.0$/m);
     assert.match(second.error ?? '', /^tooling: 0\.2\.0 has no GitHub release$/m, 'which tag a release locks, said');
+    assert.ok(has(second.error ?? '', `git -C ${up('tooling')} tag -d 0.2.0\n`), 'the commands that delete it');
+    assert.ok(has(second.error ?? '', `git -C ${up('tooling')} push origin :refs/tags/0.2.0`), second.error);
     assert.match(
       second.error ?? '',
       /re-run with --to 0\.2\.0, or delete the tag of tooling, here and on origin, and cut a new version instead/,
@@ -1164,6 +1168,27 @@ test('disagreeing latest tags refuse a derived version; a hand-made tag refuses 
   const third = await run({ yes: true }, { to: '0.3.0' });
   assert.equal(third.error, undefined, third.out);
   assert.ok(allTagged('0.3.0'));
+});
+
+test('a release that cannot be read is no evidence: the after-tag refusal and the half-cut one say to retry, and advise no deletion', async () => {
+  fixture('unreadable');
+  const full = await run({ yes: true });
+  assert.equal(full.error, undefined, full.out);
+  const prim = up('tooling');
+  put(join(prim, '.github/workflows/extra.yml'), `jobs:\n  ci:\n    uses: ${TOOLING_REF}ci.yml@0.1.0\n`);
+  commit(prim, 'a workflow with the old ref');
+  git(prim, 'push', '--quiet', 'origin', 'main');
+  process.env.FAKE_GH_RELEASE_VIEW_FAIL = '1';
+  const after = await run({ yes: true }, { to: '0.2.0' });
+  const half = await run({ yes: true });
+  delete process.env.FAKE_GH_RELEASE_VIEW_FAIL;
+  assert.match(after.error ?? '', /^tooling: the release of 0\.2\.0 could not be read: HTTP 502/m, after.error);
+  assert.match(after.error ?? '', /retry/);
+  assert.doesNotMatch(after.error ?? '', /delete the tag|git -C|has no GitHub release/);
+  assert.match(half.error ?? '', /^ {2}tooling: the release of 0\.2\.0 could not be read: HTTP 502/m, half.error);
+  assert.match(half.error ?? '', /nothing is known of whether 0\.2\.0 was finished; retry/);
+  assert.doesNotMatch(half.error ?? '', /half cut|--to/);
+  assert.ok(noneTagged('0.3.0'));
 });
 
 test('a commit with an old ref on main after the tag refuses the re-run; matching it by hand lets the re-run finish', async () => {

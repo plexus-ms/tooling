@@ -156,9 +156,10 @@ test('preflightFinished says a release that could not be read could not be read,
   await assert.rejects(
     preflightFinished(unreadable.ctx, await readVersioned(unreadable.ctx, '/ws/plexus-ms'), '0.2.0'),
     (error) => {
-      assert.match((error as Error).message, /tooling: 0\.1\.0 is half cut: its release could not be read: HTTP 502/);
-      assert.doesNotMatch((error as Error).message, /has no GitHub release/);
-      assert.match((error as Error).message, /re-run with --to 0\.1\.0 to finish it/);
+      const message = (error as Error).message;
+      assert.match(message, /tooling: the release of 0\.1\.0 could not be read: HTTP 502/);
+      assert.match(message, /nothing is known of whether 0\.1\.0 was finished; retry/);
+      assert.doesNotMatch(message, /half cut|--to/, 'a version is not called half cut on that evidence');
       return true;
     },
   );
