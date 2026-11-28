@@ -395,7 +395,7 @@ export async function lintRepo(ctx: Context, dir: string, options: RepoOptions =
     if (text === undefined || text.includes('\0')) continue; // deleted in the worktree, a submodule, or binary
     if (kind === 'compendium' && /\.mdx?$/.test(file)) result.violations.push(...lintDateOrVersion(text, file));
     result.violations.push(...lintCitations(text, file, citable, own.get(file)));
-    if (TEMPLATE_FILES.test(file)) result.violations.push(...lintTemplateHeader(text, file));
+    if (kind === 'template' && TEMPLATE_FILES.test(file)) result.violations.push(...lintTemplateHeader(text, file));
     result.violations.push(...lintIssueIds(text, file));
   }
   return result;

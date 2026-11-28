@@ -2,6 +2,7 @@
 // directory and the facets it carries. A facet is present exactly when its
 // marker file is. What a directory *is* (an app, the operations repo, a repo)
 // is derived from where it sits and what it carries, never stored.
+import { basename } from 'node:path';
 import { type Declaration, MARKER_FILE, type MarkerConfig } from './marker.ts';
 
 export interface Directory {
@@ -10,7 +11,7 @@ export interface Directory {
   /** `.git` is here: a directory for a checkout, a file for a linked worktree or a submodule. Read even when the git facet is not. */
   gitRoot?: true;
   git?: GitFacet;
-  /** A tracked answers file sits at its root: the repo has not crossed over to the markers, and `plx update` refuses it. */
+  /** Git tracks an answers file in this repo, at any depth (`crossedOver`): it has not crossed over to the markers, and `plx update` refuses it. Read with the git facets, on a git root only. */
   uncrossed?: true;
   declaration?: Declaration;
   /** The marker as configuration (`version`, `templates`, answers); absent when it cannot be read as such, which `findSites` (sites.ts) reports. */
@@ -59,6 +60,10 @@ const OPERATIONS_TEMPLATE = 'repo-operations';
 
 /** The file of the answers a repo kept before its markers did; one still tracked at a repo's root means it has not crossed over. */
 export const ANSWERS_FILE = '.copier-answers.yml';
+
+/** Whether a repo has crossed over to the markers: git tracks no answers file in it, at any depth. The one definition, doctor's and overview's. */
+export const crossedOver = (tracked: readonly string[] = []): boolean =>
+  !tracked.some((path) => basename(path) === ANSWERS_FILE);
 
 /** Whether the directory carries a marker, readable or not. */
 export const hasMarker = (dir: Directory): boolean =>

@@ -1,11 +1,12 @@
 // overview: the map of a folder of repos (the toolbox's overview.sh, moved).
 //
 // Walk a directory, note for every directory whether it is a git repo, a repo
-// that has not crossed over to the markers (a tracked answers file at its root),
-// or a declared Plexus unit, and return the tree of directories that carry such
-// a facet, with the ancestors needed to reach them. A unit's version and
-// templates are read from its markers; nothing needs a checkout of a template.
-// Reads only: there is nothing to plan or apply.
+// that has not crossed over to the markers (git tracks an answers file in it,
+// at any depth, as doctor judges it), or a declared Plexus unit, and return the
+// tree of directories that carry such a facet, with the ancestors needed to
+// reach them. A unit's version and templates are read from its markers;
+// nothing needs a checkout of a template. Reads only: there is nothing to plan
+// or apply.
 //
 //   plx overview            # map the current directory
 //   plx overview ~/dev      # map somewhere else
@@ -14,7 +15,16 @@ import { join } from 'node:path';
 import type { Context } from './context.ts';
 import type { DirEntry } from './io.ts';
 import { MARKER_FILE, parseMarker, parseMarkerConfig } from './marker.ts';
-import { ANSWERS_FILE, APPS_DIR, type Directory, type GitFacet, holdsApp, isNotable, shortRemote } from './model.ts';
+import {
+  ANSWERS_FILE,
+  APPS_DIR,
+  crossedOver,
+  type Directory,
+  type GitFacet,
+  holdsApp,
+  isNotable,
+  shortRemote,
+} from './model.ts';
 import { plxPinOf } from './version.ts';
 
 /** Heavy or generated directories never descended into. `.git` is the repo marker and is handled apart. */
@@ -49,7 +59,7 @@ export const PRUNED = new Set([
 export const descends = (name: string, app: boolean): boolean => name !== '.git' && (app || !PRUNED.has(name));
 
 export interface ScanOptions {
-  /** Read the git facets (four git calls per repo); off for verbs that only need markers. */
+  /** Read the git facets (five git calls per repo); off for verbs that only need markers. */
   git?: boolean;
   /** Fetch every repo's remotes, then count commits ahead of and behind the upstream; slow, so opt-in. */
   fetch?: boolean;
@@ -225,9 +235,11 @@ async function facetsOf(
   // `.git` is a directory for a checkout and a file for a linked worktree or submodule.
   if (names.has('.git')) {
     dir.gitRoot = true;
-    if (options.git) dir.git = await gitFacet(ctx, path);
+    if (options.git) {
+      dir.git = await gitFacet(ctx, path);
+      if (!crossedOver(await trackedAnswers(ctx, path))) dir.uncrossed = true;
+    }
   }
-  if (files.has(ANSWERS_FILE)) dir.uncrossed = true;
   if (files.has(MARKER_FILE)) {
     await facet(ctx, dir, MARKER_FILE, (text) => {
       dir.declaration = parseMarker(text);
@@ -263,6 +275,12 @@ async function git(ctx: Context, cwd: string, args: string[]): Promise<string | 
   } catch {
     return undefined;
   }
+}
+
+/** The answers files git tracks in a repo, at any depth: what `crossedOver` judges by, as doctor reads the tracked files of a repo. */
+async function trackedAnswers(ctx: Context, cwd: string): Promise<string[]> {
+  const listed = await ctx.read('git', ['ls-files', '-z', '--', `:(glob)**/${ANSWERS_FILE}`], { cwd }).catch(() => '');
+  return listed.split('\0').filter(Boolean);
 }
 
 async function gitFacet(ctx: Context, cwd: string): Promise<GitFacet> {

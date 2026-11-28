@@ -122,6 +122,7 @@ export {
 } from './marker.ts';
 export {
   ANSWERS_FILE,
+  crossedOver,
   type Directory,
   type GitFacet,
   isNotable,

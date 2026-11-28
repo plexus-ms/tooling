@@ -92,11 +92,10 @@ import { basename, join } from 'node:path';
 import { CROSSOVER_RUNBOOK } from './apply.ts';
 import { type Consumer, findRepos } from './consumers.ts';
 import type { Context } from './context.ts';
-import { crossedOver } from './doctor.ts';
 import { run } from './effects.ts';
 import { detailOf, ExecError } from './io.ts';
 import { MARKER_FILE } from './marker.ts';
-import { ANSWERS_FILE } from './model.ts';
+import { ANSWERS_FILE, crossedOver } from './model.ts';
 import { maxAgeOf, type Need, needOf, type Release } from './need.ts';
 import { overview } from './overview.ts';
 import {
@@ -409,7 +408,11 @@ export async function renderSites(
       .filter((e) => e.outcome === 'conflicted' && !dropped.includes(e.path))
       .map((e) => inRepo(e.path));
     const conflicted = conflicts.length + kept.length > 0;
-    ctx.say(conflicted ? `  ✗ CONFLICTS at ${rel}, committed with their markers` : `  ✓ merged clean: ${rel}`);
+    ctx.say(
+      conflicted
+        ? `  ✗ CONFLICTS at ${rel}, ${ctx.dryRun ? 'to be committed' : 'committed'} with their markers`
+        : `  ✓ merged clean: ${rel}`,
+    );
     for (const path of kept) ctx.say(`    kept although ${versions.to} drops it, since it was edited here: ${path}`);
     return { rel, dir: s.dir, outcome: conflicted ? 'conflicted' : 'clean', conflicts, kept };
   });

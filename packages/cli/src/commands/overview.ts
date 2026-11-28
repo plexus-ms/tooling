@@ -5,8 +5,9 @@
 //
 //   [<branch><* if dirty> <tag> → <remote>]   git: tag = latest on the default branch;
 //                                             --sync fetches first and adds ↓<behind> ↑<ahead>
-//   [not crossed over]                        a repo that still tracks an answers file at its
-//                                             root, which `plx update` refuses
+//   [not crossed over, pins plx <version>]    a repo in which git tracks an answers file, at any
+//                                             depth, which `plx update` refuses; its kind is not
+//                                             shown, since its markers do not say it yet
 //   [repo <plexus version>]                   a Plexus repo (a git root with PLEXUS.md or an
 //   [operations <plexus version>]             app), on the version its root marker names, else
 //                                             the one its plx pin names; the operations repo
@@ -67,8 +68,8 @@ function annotation(dir: Directory, kind: Kind | undefined, s: Style): string {
     const rest = `${tag ? ` ${tag}` : ''}${remote ? ` → ${remote}` : ''}]`;
     tags.push(`${s.ok(`[${branch}`)}${dirty ? s.warn('*') : ''}${drift ? s.warn(drift) : ''}${s.ok(rest)}`);
   }
-  if (dir.uncrossed) tags.push(s.info('[not crossed over]'));
-  if (kind) {
+  if (dir.uncrossed) tags.push(s.info(`[not crossed over${dir.pin ? `, pins plx ${dir.pin}` : ''}]`));
+  else if (kind) {
     const detail = kind === 'app' ? dir.declaration?.profile : (dir.config?.version ?? dir.pin);
     tags.push(s.bold(`[${kind}${detail ? ` ${detail}` : ''}]`));
   }
