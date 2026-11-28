@@ -149,52 +149,14 @@ sed -i.bak "s/^_commit: .*/_commit: $ref/" .copier-answers.yml && rm -f .copier-
 `,
 );
 // Fake mise: logs, and runs the pinned copier (`mise exec copier@X -- copier …`)
-// as the fake copier above. `mise run verify` in a template is its newborn
-// test: two newborn repos (shapes `one` and `two`) rendered as copier
-// would, each a git repo with a marker, under a directory made in TMPDIR,
-// named by `kept: <dir>` under KEEP=1 as the real tests do, with each step
-// announced as `→ <shape>: <step>`; it logs the environment ship gives it.
-// `mise tasks ls --json` in a newborn lists the contract verbs from its own
-// mise.toml. Knobs:
-//   FAKE_NEWBORN_CHECK_FAIL=<template>   its newborn's check fails, in shape two
-//   FAKE_NEWBORN_DOCTOR_FAIL=<template>  its newborn one has no `verify` task
-//   FAKE_NEWBORN_KEPT=<template>=<path>  it says it kept them at <path> instead,
-//                                        a literal $TMPDIR in it expanded
+// as the fake copier above. Knobs:
 //   FAKE_PNPM_FAIL=1                     \`mise exec -- pnpm install\` fails
-//   FAKE_NEWBORN_HANG=<template>         it hangs in shape one's check, in a
-//                                        background sleep whose pid goes to
-//                                        FAKE_NEWBORN_HANG_PID
 // Anything else it only logs.
 script(
   'mise',
   `echo "mise $* ignored=\${MISE_IGNORED_CONFIG_PATHS:-}" >> "$FAKE_LOG"
 if [ "$1" = exec ] && [[ "$2" == copier@* ]] && [ "$3" = -- ]; then shift 3; exec "$@"; fi
 case "$*" in "exec -- pnpm install"*) [ -z "\${FAKE_PNPM_FAIL:-}" ] || { echo "ERR_PNPM_FETCH_404 on purpose" >&2; exit 1; } ;; esac
-if [ "$1 $2" = "run verify" ]; then
-  t="$(basename "$PWD")"
-  echo "verify[$t] KEEP=\${KEEP:-} TURBO_TEMPLATE=\${TURBO_TEMPLATE:-} TURBO_REF=\${TURBO_REF:-} TMPDIR=\${TMPDIR:-}" >> "$FAKE_LOG"
-  tmp="$(mktemp -d "\${TMPDIR:-/tmp}/newborn.XXXXXX")"
-  kept="$tmp"
-  case "\${FAKE_NEWBORN_KEPT:-}" in "$t="*) kept="\${FAKE_NEWBORN_KEPT#*=}"; kept="\${kept/'$TMPDIR'/$TMPDIR}" ;; esac
-  [ -z "\${KEEP:-}" ] || trap 'echo "kept: $kept"' EXIT
-  for shape in one two; do
-    echo "→ $shape: render"
-    git init --quiet "$tmp/$shape"
-    printf -- '---\\n---\\n\\n- A newborn.\\n' > "$tmp/$shape/PLEXUS.md"
-    tasks="dev build verify lint check test"
-    [ "\${FAKE_NEWBORN_DOCTOR_FAIL:-}" != "$t" ] || [ "$shape" != one ] || tasks="dev build lint check test"
-    echo "$tasks" > "$tmp/$shape/mise.toml"
-    echo "→ $shape: check"
-    if [ "\${FAKE_NEWBORN_HANG:-}" = "$t" ]; then
-      echo "waiting for a server that never answers"; sleep 60 & echo $! > "$FAKE_NEWBORN_HANG_PID"; wait
-    fi
-    if [ "\${FAKE_NEWBORN_CHECK_FAIL:-}" = "$t" ] && [ "$shape" = two ]; then
-      echo "Error: the newborn's check fails on purpose" >&2; echo "[check] ERROR task failed" >&2; exit 1
-    fi
-    echo "✓ $shape"
-  done
-  exit 0
-fi
 if [ "$1 $2" = "tasks ls" ]; then
   src="$(pwd -P)/mise.toml"; sep=; printf '['
   for task in $(cat mise.toml); do printf '%s{"name":"%s","source":"%s"}' "$sep" "$task" "$src"; sep=,; done
@@ -657,19 +619,6 @@ const consumersUntouched = () => {
   }
 };
 
-/** The newborn tests ship ran, in order: `<template> KEEP=… TURBO_TEMPLATE=… TURBO_REF=… TMPDIR=…`. */
-const verifies = () =>
-  fakeLog()
-    .filter((l) => l.startsWith('verify['))
-    .map((l) => l.replace(/^verify\[([^\]]+)\]/, '$1'));
-/** Every newborn test's scratch directory is gone. */
-const newbornsRemoved = () => {
-  for (const v of verifies()) {
-    const dir = /TMPDIR=(\S+)$/.exec(v)?.[1] ?? '';
-    assert.ok(dir && !existsSync(dir), `scratch of ${v} removed`);
-  }
-};
-
 // ── scenarios ────────────────────────────────────────────────────────────────
 test('dry run previews both phases and the consumers in scratch clones, and changes nothing', async () => {
   fixture('dry', 'copier');
@@ -737,17 +686,6 @@ test('dry run previews both phases and the consumers in scratch clones, and chan
   );
   assert.ok(!has(out, 'marker:'), 'the marker carries no version, so nothing syncs it');
   assert.ok(has(out, 'acme/platform: apps.yml workflow refs → @0.2.0'), 'preview lists the ref bumps');
-  assert.deepEqual(
-    verifies().map((v) => v.replace(/ TMPDIR=.*/, '')),
-    [
-      'template-repo-turbo KEEP=1 TURBO_TEMPLATE= TURBO_REF=',
-      `template-app-nextjs KEEP=1 TURBO_TEMPLATE=${up('template-repo-turbo')} TURBO_REF=HEAD`,
-      'template-repo-operations KEEP=1 TURBO_TEMPLATE= TURBO_REF=',
-    ],
-    'the dry run tries every template as a newborn, the app around the Turborepo template being cut',
-  );
-  assert.ok(has(out, '✓ template-app-nextjs: one, two'), 'and the doctor over each newborn');
-  newbornsRemoved();
   assert.ok(has(out, '(preview) acme/web: would commit, push plexus/0.2.0 and open a pull request against develop'));
   assert.ok(has(out, '(preview) acme/platform: would commit, push plexus/0.2.0 and open a pull request against main'));
   assert.ok(!fakeLog().some((l) => has(l, 'pr create')), 'no pull request opened');
@@ -774,9 +712,6 @@ test('happy path: tooling first, the npm wait, the rest, and no pull request in 
   assert.equal(error, undefined, out);
   assert.ok(allTagged('0.2.0'), 'all five repos tagged 0.2.0 locally and on origin');
   assert.ok(allReleased('0.2.0'), 'a release on every versioned repo');
-  assert.equal(verifies().length, 3, 'every template passed as a newborn first');
-  assert.ok(out.indexOf('✓ template-repo-operations: one, two') < out.indexOf('→ phase: tooling'), 'before phase one');
-  newbornsRemoved();
 
   // Phase one: tooling's bookkeeping, tag, release.
   const prim = up('tooling');
@@ -1187,159 +1122,6 @@ test('a versioned repo that fails plx requirements stops the version before anyt
   assert.match(dry.error ?? '', /plx requirements fails in 2 versioned repos/);
 });
 
-test('a template whose newborn test fails stops the version before anything is written or tagged', async () => {
-  fixture('newborn-check');
-  process.env.FAKE_NEWBORN_CHECK_FAIL = 'template-repo-operations';
-  const refused = await run({ yes: true });
-  const dry = await run({ dryRun: true });
-  delete process.env.FAKE_NEWBORN_CHECK_FAIL;
-  assert.match(refused.error ?? '', /^1 template fails as a newborn repo:$/m);
-  assert.match(refused.error ?? '', /^ {2}template-repo-operations:\n {4}✗ its newborn test fails at two: check$/m);
-  assert.ok(has(refused.error ?? '', "      │ Error: the newborn's check fails on purpose\n"), refused.error);
-  assert.ok(!has(refused.error ?? '', '[check] ERROR task failed'), "mise's chain of failed tasks is not quoted");
-  assert.ok(has(refused.error ?? '', '    ✓ plx doctor passes one, two'), 'what the test left is examined too');
-  assert.ok(
-    has(refused.error ?? '', `    to reproduce: (cd ${up('template-repo-operations')} && KEEP=1 mise run verify)`),
-    refused.error,
-  );
-  assert.ok(!has(refused.error ?? '', 'template-repo-turbo:'), 'the passing templates are not named');
-  assert.ok(has(refused.out, '✓ template-repo-turbo: one, two'));
-  assert.ok(noneTagged('0.2.0'), 'nothing tagged');
-  assert.equal(git(up('tooling'), 'log', '-1', '--format=%s'), 'initial', 'no bookkeeping');
-  assert.ok(!fakeLog().some((l) => has(l, 'release create')), 'no release');
-  newbornsRemoved();
-  // The dry run refuses the same way: it is meant to show everything that would stop the real run.
-  assert.match(dry.error ?? '', /template-repo-operations:\n {4}✗ its newborn test fails at two: check/);
-});
-
-test('a newborn that fails a doctor check stops the version and names the requirement', async () => {
-  fixture('newborn-doctor');
-  process.env.FAKE_NEWBORN_DOCTOR_FAIL = 'template-repo-turbo';
-  const { error } = await run({ yes: true });
-  delete process.env.FAKE_NEWBORN_DOCTOR_FAIL;
-  assert.match(error ?? '', /^1 template fails as a newborn repo:$/m);
-  assert.ok(
-    has(
-      error ?? '',
-      [
-        '  template-repo-turbo:',
-        '    ✗ newborn one fails plx doctor: 2 findings',
-        '      ✗ PLX-Repo/Verbs: no root mise task `verify`',
-        '      ✗ PLX-Repo/SubVerbs: no root mise task `verify`',
-        '    ✓ plx doctor passes two',
-      ].join('\n'),
-    ),
-    error,
-  );
-  assert.ok(!has(error ?? '', 'its newborn test fails'), 'the test itself passed');
-  assert.ok(noneTagged('0.2.0'));
-  assert.equal(git(up('tooling'), 'log', '-1', '--format=%s'), 'initial', 'no bookkeeping');
-  newbornsRemoved();
-});
-
-test('under -vv the newborn tests get a scratch directory, and write nothing into a template checkout', async () => {
-  fixture('newborn-debug');
-  const { error, out } = await run({ dryRun: true, yes: true, verbose: 2 });
-  assert.equal(error, undefined, out);
-  assert.equal(verifies().length, 3);
-  for (const v of verifies()) assert.match(v, /TMPDIR=\/\S+$/, `${v}: an absolute scratch path, not ''`);
-  for (const t of ['template-repo-turbo', 'template-app-nextjs', 'template-repo-operations'])
-    assert.ok(!existsSync(join(up(t), 'verify.log')), `no log written into ${t}`);
-  newbornsRemoved();
-});
-
-test("a `kept:` path outside the test's scratch is named, examined by nothing, and left alone", async () => {
-  fixture('newborn-kept-outside');
-  // In the system's temporary directory, spelled as it names itself, as anything else there would be.
-  const elsewhere = mkdtempSync(join(tmpdir(), 'not-made-by-this-run-'));
-  put(join(elsewhere, 'precious.txt'), 'keep me\n');
-  process.env.FAKE_NEWBORN_KEPT = `template-repo-operations=${elsewhere}`;
-  const { error } = await run({ yes: true });
-  delete process.env.FAKE_NEWBORN_KEPT;
-  assert.ok(existsSync(join(elsewhere, 'precious.txt')), 'nothing outside the scratch is deleted');
-  assert.ok(existsSync(WS), 'nor the directory around it');
-  assert.ok(
-    has(
-      error ?? '',
-      `    ✗ plx doctor examined no newborn: the newborn test left them outside its scratch directory, in ${elsewhere}, which is left alone`,
-    ),
-    error,
-  );
-  assert.ok(noneTagged('0.2.0'));
-  newbornsRemoved();
-  rmSync(elsewhere, { recursive: true, force: true });
-});
-
-test("a `kept:` path that is not there is resolved in the template's checkout and named; the other templates are still examined", async () => {
-  fixture('newborn-kept-missing');
-  process.env.FAKE_NEWBORN_KEPT = 'template-repo-turbo=gone';
-  const { error, out } = await run({ yes: true });
-  delete process.env.FAKE_NEWBORN_KEPT;
-  assert.match(error ?? '', /^1 template fails as a newborn repo:$/m);
-  // Relative, it is read from the template's checkout, which is not the scratch.
-  assert.ok(
-    has(
-      error ?? '',
-      `    ✗ plx doctor examined no newborn: the newborn test left them outside its scratch directory, in ${join(up('template-repo-turbo'), 'gone')}, which is left alone`,
-    ),
-    error,
-  );
-  assert.ok(!has(error ?? '', 'ENOENT'), error);
-  assert.ok(has(out, '✓ template-app-nextjs: one, two') && has(out, '✓ template-repo-operations: one, two'), out);
-  newbornsRemoved();
-});
-
-test('a `kept:` path inside the scratch that is no directory is named; the template is not examined', async () => {
-  fixture('newborn-kept-file');
-  process.env.FAKE_NEWBORN_KEPT = 'template-repo-operations=$TMPDIR/verify.log';
-  const { error } = await run({ yes: true });
-  delete process.env.FAKE_NEWBORN_KEPT;
-  assert.match(
-    error ?? '',
-    /✗ plx doctor examined no newborn: the newborn test named \/\S+\/verify\.log, which is not a directory that can be read/,
-  );
-  newbornsRemoved();
-});
-
-test('a newborn test that hangs is killed after the time limit, with all it started, and refused with its last lines', async () => {
-  fixture('newborn-hang');
-  const pidFile = join(WS, 'hang.pid');
-  process.env.FAKE_NEWBORN_HANG = 'template-repo-operations';
-  process.env.FAKE_NEWBORN_HANG_PID = pidFile;
-  const started = Date.now();
-  const { error, out } = await run({ yes: true }, { newbornLimit: 1500 });
-  delete process.env.FAKE_NEWBORN_HANG;
-  delete process.env.FAKE_NEWBORN_HANG_PID;
-  assert.ok(Date.now() - started < 30_000, 'ship did not wait for the hung test');
-  assert.match(out, /^ {4}its output, while it runs: \/\S+\/verify\.log$/m, 'where the log is, while it runs');
-  assert.ok(
-    has(
-      error ?? '',
-      [
-        '  template-repo-operations:',
-        '    ✗ its newborn test did not finish within 1.5 seconds and was killed at one: check; the last lines of its output:',
-        '      │ → one: render',
-        '      │ → one: check',
-        '      │ waiting for a server that never answers',
-      ].join('\n'),
-    ),
-    error,
-  );
-  const sleeper = Number(read(pidFile));
-  let alive = true;
-  for (let i = 0; i < 40 && alive; i++) {
-    try {
-      process.kill(sleeper, 0);
-      await new Promise((r) => setTimeout(r, 50));
-    } catch {
-      alive = false;
-    }
-  }
-  assert.ok(!alive, 'what the test started is killed with it');
-  assert.ok(noneTagged('0.2.0'));
-  newbornsRemoved();
-});
-
 test("a run that stops at the compendium's release leaves the version unseen by any repo; the re-run releases it", async () => {
   fixture('last-release');
   process.env.FAKE_GH_CREATE_FAIL = 'compendium';
@@ -1348,7 +1130,7 @@ test("a run that stops at the compendium's release leaves the version unseen by 
   assert.match(first.error ?? '', /release create failed on purpose/);
   assert.match(first.error ?? '', /re-run with --to 0\.2\.0/);
   assert.ok(remoteTagged('compendium', '0.2.0') && !released('compendium', '0.2.0'));
-  assert.ok(released('template-repo-operations', '0.2.0'), 'every other repo is released');
+  assert.ok(released('tooling', '0.2.0'), 'every other repo is released');
   // To a repo the version is not cut yet.
   const early = await runUpdate({ yes: true }, { repo: join(WS, 'acme/platform') });
   assert.match(early.error ?? '', /no release of plexus-ms\/compendium found/);
@@ -1361,10 +1143,8 @@ test("a run that stops at the compendium's release leaves the version unseen by 
   git(comp, 'push', '--quiet', 'origin', 'main');
 
   // The re-run comes a few days later: the map keeps the date it was stamped with.
-  const tried = verifies().length;
   const second = await run({ yes: true }, { to: '0.2.0', today: '2026-01-05' });
   assert.equal(second.error, undefined, second.out);
-  assert.equal(verifies().length, tried, 'a template tagged with the version is not tried again');
   assert.match(read(join(comp, 'essentials/standard.md')), /^timestamp: 2026-01-02$/m);
   assert.equal(git(comp, 'log', '--format=%s', '0.2.0..main'), 'beta sharpens its requirement', 'no commit of its own');
   assert.ok(has(second.out, '• compendium: already tagged 0.2.0'));

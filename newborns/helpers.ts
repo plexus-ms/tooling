@@ -86,10 +86,17 @@ export function born(dir: string, templates: string[], answers: Record<string, s
 /** The newborn's own `mise run <task>`; extra arguments follow the task. */
 export const mise = (dir: string, ...args: string[]) => tryRun('mise', ['run', ...args], dir);
 
-/** `mise run verify` in the newborn, which must pass. */
+/**
+ * `mise run verify` in the newborn, which must pass, and the doctor of this
+ * checkout's build over it: the newborn's own verify runs the doctor its
+ * `mise.toml` pins, the version before this one, so what is about to be cut is
+ * judged here.
+ */
 export function verify(dir: string, name: string, env: NodeJS.ProcessEnv = {}): void {
   const ran = tryRun('mise', ['run', 'verify'], dir, env);
   if (!ran.ok) throw new Error(`the newborn ${name} fails its own verify:\n${ran.output}`);
+  const doctor = tryRun('node', [PLX, 'doctor'], dir, env);
+  if (!doctor.ok) throw new Error(`the newborn ${name} fails the doctor of this checkout:\n${doctor.output}`);
 }
 
 /** Writes files below `root`, creating directories; a value that is no string is written as formatted JSON. */

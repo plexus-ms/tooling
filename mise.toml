@@ -60,8 +60,8 @@ description = "Perform all steps that verify code quality"
 # The upstream's verb (§ 1.5 PLX)
 
 [tasks.ship]
-depends = ["build"]
-description = "Cut the version from this checkout's own build: plx-dev ship over the workspace this checkout sits in (plexus-ms/tooling under it)"
+depends = ["build", "newborn"]
+description = "Cut the version from this checkout's own build, after every template has passed as a newborn: plx-dev ship over the workspace this checkout sits in (plexus-ms/tooling under it)"
 # Never a published package: the tool that releases the version is the code at
 # main, built here, so it cannot lag behind the release it cuts. Flags follow
 # `--`: `mise ship -- -n` previews, `mise ship -- -y` runs unattended.
