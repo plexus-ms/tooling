@@ -12,7 +12,7 @@ test('renderTree draws the tree with one annotation per facet, the version from 
     git: { branch: 'develop', dirty: true, remote: 'gh:t/web' },
     declaration: { deviations: [], body: '' },
     config: { version: '0.64.0', templates: ['repo-turbo'], deviations: [], answers: {} },
-    pin: '0.64.0',
+    pin: '0.63.0',
     apps: ['/ws/web/apps/shop', '/ws/web/apps/site'],
     children: [
       {
@@ -47,6 +47,15 @@ test('renderTree draws the tree with one annotation per facet, the version from 
         pin: '0.62.0',
         children: [],
       },
+      // Lists no template: nothing to show of them.
+      {
+        name: 'bare',
+        path: '/ws/bare',
+        gitRoot: true,
+        declaration: { deviations: [], body: '' },
+        config: { templates: [], deviations: [], answers: {} },
+        children: [],
+      },
     ],
   };
   assert.equal(
@@ -60,7 +69,8 @@ test('renderTree draws the tree with one annotation per facet, the version from 
       '│     ├─ site/ [app] [! PLEXUS.md: no frontmatter]',
       '│     └─ z/ [symbolic link, not followed]',
       '├─ locked/ [! cannot be read: EACCES]',
-      '└─ old/ [not crossed over] [repo 0.62.0]',
+      '├─ old/ [not crossed over, pins plx 0.62.0]',
+      '└─ bare/ [repo]',
     ].join('\n'),
   );
 });

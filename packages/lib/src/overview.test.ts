@@ -23,6 +23,7 @@ const workspace: Tree = {
     },
   },
   old: { '.git': {}, 'PLEXUS.md': marker(), '.copier-answers.yml': answers('gh:plexus-ms/template-repo-turbo') },
+  stray: { '.git': {}, 'PLEXUS.md': marker(), '.copier-answers.yml': answers('gh:plexus-ms/template-repo-turbo') },
   broken: { 'PLEXUS.md': 'no frontmatter here' },
   empty: {},
 };
@@ -36,6 +37,8 @@ const gitOf = (cwd: string, args: string[]): string | undefined => {
     if (a === 'symbolic-ref --short -q refs/remotes/origin/HEAD') return 'origin/main\n';
     if (a === 'describe --tags --abbrev=0 origin/main') return undefined;
   }
+  // Only what git tracks counts: the answers file of `old` is tracked, that of `stray` is not.
+  if (a.startsWith('ls-files -z')) return cwd === '/ws/old' ? '.copier-answers.yml\0' : '';
   if (cwd === '/ws/old') {
     if (a === 'symbolic-ref --short -q HEAD') return 'main\n';
     if (a === 'status --porcelain') return '';
@@ -52,12 +55,13 @@ test('overview maps the facets of a workspace and prunes what carries none', asy
   assert.equal(tree.name, 'ws');
   assert.deepEqual(
     tree.children.map((c) => c.name),
-    ['broken', 'old', 'tenant'],
+    ['broken', 'old', 'stray', 'tenant'],
   );
-  const [broken, old, tenant] = tree.children;
+  const [broken, old, stray, tenant] = tree.children;
   assert.match(broken?.problems?.[0] ?? '', /PLEXUS.md: no frontmatter/);
   assert.deepEqual(old?.git, { branch: 'main', dirty: false, tag: '0.62.0', remote: 'gh:acme/old' });
-  assert.equal(old?.uncrossed, true, 'a repo that tracks an answers file at its root has not crossed over');
+  assert.equal(old?.uncrossed, true, 'a repo that tracks an answers file has not crossed over');
+  assert.equal(stray?.uncrossed, undefined, 'a file that git does not track is no answers file');
 
   const web = tenant?.children[0];
   assert.equal(web?.name, 'web');
@@ -90,11 +94,11 @@ test('overview --sync fetches every repo and counts the drift from its upstream'
   };
   const ctx = new Context({}, fakeIo({ ws: workspace }, synced));
   const tree = await overview(ctx, '/ws', { fetch: true });
-  assert.deepEqual(fetched.sort(), ['/ws/old', '/ws/tenant/web']);
-  const [, old, tenant] = tree.children;
+  assert.deepEqual(fetched.sort(), ['/ws/old', '/ws/stray', '/ws/tenant/web']);
+  const [, old] = tree.children;
   assert.equal(old?.git?.ahead, 1);
   assert.equal(old?.git?.behind, 3);
-  const web = tenant?.children[0];
+  const web = tree.children[3]?.children[0];
   assert.equal(web?.git?.behind, undefined);
   assert.match(web?.problems?.[0] ?? '', /^git fetch: /);
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { type Directory, holdsApp, unitsOf } from './model.ts';
+import { crossedOver, type Directory, holdsApp, isNotable, unitsOf } from './model.ts';
 
 const dir = (path: string, facets: Partial<Directory> = {}, children: Directory[] = []): Directory => ({
   name: path.split('/').pop() ?? path,
@@ -90,4 +90,17 @@ test('an app holds something besides dotfiles, and no checkout of its own', () =
   assert.equal(holdsApp(entries()), false, 'empty');
   assert.equal(holdsApp(entries('.gitkeep')), false, 'only a dotfile');
   assert.equal(holdsApp(entries('.git', 'PLEXUS.md')), false, 'a checkout of its own');
+});
+
+test('a repo has crossed over when git tracks no answers file in it, at any depth, and only a tracked file counts', () => {
+  assert.equal(crossedOver(['PLEXUS.md', 'apps/a/PLEXUS.md']), true);
+  assert.equal(crossedOver(), true, 'outside a checkout there is nothing tracked');
+  assert.equal(crossedOver(['PLEXUS.md', '.copier-answers.yml']), false);
+  assert.equal(crossedOver(['apps/a/.copier-answers.yml']), false);
+  assert.equal(crossedOver(['docs/.copier-answers.yml.md']), true, 'a file of another name');
+});
+
+test('a directory that has not crossed over is notable', () => {
+  assert.equal(isNotable(dir('/ws/x', { uncrossed: true })), true);
+  assert.equal(isNotable(dir('/ws/x')), false);
 });

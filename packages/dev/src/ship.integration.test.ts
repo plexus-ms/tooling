@@ -60,6 +60,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -166,7 +167,10 @@ prs() { for f in "$dir"/pr-*; do case "$f" in *.body|*.base|*.draft|*.reviewers|
 named="$(arg -R "$@")"; [ -z "$named" ] || { repo="\${named##*/}"; dir="$FAKE_FORGE/$repo"; mkdir -p "$dir"; }
 case "$1 $2" in
   "auth status") [ -z "\${FAKE_GH_LOGGED_OUT:-}" ] || { echo "not logged in" >&2; exit 1; }; echo "logged in" ;;
-  "release view") [ -f "$dir/release-$3" ] || { echo "release not found" >&2; exit 1; }; cat "$dir/release-$3" ;;
+  "release view")
+    # The fixture's epoch version, 0.1.0, is released, though the forge lists no release of it.
+    [ "$3" != 0.1.0 ] || { echo true; exit 0; }
+    [ -f "$dir/release-$3" ] || { echo "release not found" >&2; exit 1; }; cat "$dir/release-$3" ;;
   "release create")
     [ "\${FAKE_GH_CREATE_FAIL:-}" != "$repo" ] || { echo "release create failed on purpose" >&2; exit 1; }
     git ls-remote --exit-code --tags origin "refs/tags/$3" >/dev/null || { echo "tag $3 not on origin" >&2; exit 1; }
@@ -1189,7 +1193,7 @@ test('a commit with an old ref on main after the tag refuses the re-run; matchin
   );
 });
 
-test('a push failure mid-release names the recovery, and the re-run finishes the version', async () => {
+test('a push failure of tooling mid-release names the recovery, and the re-run finishes the version', async () => {
   fixture('midway');
   // origin keeps answering fetches but rejects every push, like a lost permission would.
   const hook = join(remote('tooling'), 'hooks/pre-receive');
@@ -1212,6 +1216,82 @@ test('a push failure mid-release names the recovery, and the re-run finishes the
   assert.ok(has(third.out, '• tooling: already tagged 0.2.0'));
   consumersUntouched();
   assert.ok(!fakeLog().some((l) => has(l, 'pr create')), 'no pull request, before or after');
+});
+
+// ── a version half cut: what a re-run does ──────────────────────────────────
+// A re-run that names no version must never cut the next one over a half-cut version: the latest tag of a repo that is
+// missing on origin or has no release is finished first, by naming it (`--to`), which keeps working.
+const refusesToLeave = (error: string | undefined, repo: string, why: string) => {
+  assert.match(error ?? '', new RegExp(`^ {2}${repo}: 0\\.2\\.0 is half cut: ${why}$`, 'm'), error);
+  assert.match(error ?? '', /re-run with --to 0\.2\.0 to finish it/, error);
+};
+
+test('half cut, tooling released and the packages not on npm: a version-less re-run is refused as skew, --to finishes it', async () => {
+  fixture('half-a');
+  process.env.FAKE_NPM_NEVER = '1';
+  const first = await run({ yes: true });
+  delete process.env.FAKE_NPM_NEVER;
+  assert.match(first.error ?? '', /ship stopped during the release; re-run with --to 0\.2\.0/);
+  const bare = await run({ yes: true });
+  assert.match(bare.error ?? '', /latest tags disagree/);
+  assert.ok(noneTagged('0.3.0'));
+  const done = await run({ yes: true }, { to: '0.2.0' });
+  assert.equal(done.error, undefined, done.out);
+  assert.ok(allTagged('0.2.0') && allReleased('0.2.0'));
+});
+
+test('half cut, the compendium committed and not tagged: a version-less re-run is refused as skew, --to finishes it', async () => {
+  fixture('half-b');
+  process.env.FAKE_GH_CREATE_FAIL = 'compendium';
+  await run({ yes: true });
+  delete process.env.FAKE_GH_CREATE_FAIL;
+  // What a run killed between the commit and the tag leaves: the bookkeeping commit, no tag.
+  git(up('compendium'), 'tag', '-d', '0.2.0');
+  git(remote('compendium'), 'tag', '-d', '0.2.0');
+  const bare = await run({ yes: true });
+  assert.match(bare.error ?? '', /latest tags disagree/);
+  assert.ok(noneTagged('0.3.0'));
+  const done = await run({ yes: true }, { to: '0.2.0' });
+  assert.equal(done.error, undefined, done.out);
+  assert.ok(allTagged('0.2.0') && allReleased('0.2.0'));
+  assert.equal(git(up('compendium'), 'log', '--format=%s', '--grep', 'bookkeeping').split('\n').length, 1);
+});
+
+test('half cut, the compendium tagged and its push refused: a version-less re-run is refused, --to finishes it', async () => {
+  fixture('half-c');
+  const hook = join(remote('compendium'), 'hooks/pre-receive');
+  writeFileSync(hook, '#!/bin/sh\necho "rejected by the test" >&2\nexit 1\n');
+  chmodSync(hook, 0o755);
+  const first = await run({ yes: true });
+  assert.match(first.error ?? '', /ship stopped during the release; re-run with --to 0\.2\.0/);
+  assert.ok(tagged('compendium', '0.2.0') && !remoteTagged('compendium', '0.2.0'), 'local tag only');
+  assert.ok(released('tooling', '0.2.0') && !released('compendium', '0.2.0'));
+  rmSync(hook);
+  for (const options of [{ yes: true }, { dryRun: true }]) {
+    const bare = await run(options);
+    refusesToLeave(bare.error, 'compendium', 'its tag is not on origin');
+    assert.ok(noneTagged('0.3.0'), 'no next version cut');
+  }
+  const done = await run({ yes: true }, { to: '0.2.0' });
+  assert.equal(done.error, undefined, done.out);
+  assert.ok(allTagged('0.2.0') && allReleased('0.2.0'));
+});
+
+test('half cut, the compendium tag pushed and its release missing: a version-less re-run is refused, --to finishes it', async () => {
+  fixture('half-d');
+  process.env.FAKE_GH_CREATE_FAIL = 'compendium';
+  const first = await run({ yes: true });
+  delete process.env.FAKE_GH_CREATE_FAIL;
+  assert.match(first.error ?? '', /re-run with --to 0\.2\.0/);
+  assert.ok(remoteTagged('compendium', '0.2.0') && !released('compendium', '0.2.0'), 'a tag that can still move');
+  const bare = await run({ yes: true });
+  refusesToLeave(bare.error, 'compendium', 'its tag has no GitHub release');
+  assert.ok(noneTagged('0.3.0'), 'no next version cut');
+  const named = await run({ yes: true }, { to: '0.3.0' });
+  refusesToLeave(named.error, 'compendium', 'its tag has no GitHub release');
+  const done = await run({ yes: true }, { to: '0.2.0' });
+  assert.equal(done.error, undefined, done.out);
+  assert.ok(allTagged('0.2.0') && allReleased('0.2.0'));
 });
 
 test('update --recursive: a repo whose templates refuse to render fails, pushes nothing, and the others go on', async () => {
@@ -1756,6 +1836,55 @@ test('update: the dry run previews in the worktree and pushes nothing', async ()
   assert.equal(git(web, 'worktree', 'list').split('\n').length, 1, 'worktree removed');
   assert.deepEqual(result?.clean, ['web', 'web/apps/site']);
   assert.equal(result?.preview, true);
+});
+
+test('update: the dry run says a conflict would be committed with its markers, not that it was', async () => {
+  fixture('update-dry-conflict');
+  versionCut('0.2.0');
+  const web = join(WS, 'acme/web');
+  put(join(web, 'apps/site/template-owned.txt'), 'edited by hand\n');
+  commit(web, 'an edit the template meets');
+  git(web, 'push', '--quiet', 'origin', 'develop');
+  const { result, error, out } = await runUpdate({ dryRun: true, yes: true }, { repo: web });
+  assert.equal(error, undefined, out);
+  assert.deepEqual(result?.conflicted, ['web/apps/site']);
+  assert.ok(has(out, '✗ CONFLICTS at web/apps/site, to be committed with their markers'), out);
+  assert.ok(!has(out, 'CONFLICTS at web/apps/site, committed'), 'nothing is committed in a dry run');
+});
+
+test('the preview reports a consumer without an origin, one that cannot be cloned and one that has not crossed over, and removes its scratch', async () => {
+  fixture('dry-others');
+  const tmp = join(WS, 'tmp');
+  mkdirSync(tmp);
+  const repoOf = (name: string, extra: (path: string) => void) => {
+    const path = join(WS, 'acme', name);
+    git(WS, 'init', '--quiet', path);
+    put(join(path, 'PLEXUS.md'), marker('version: 0.1.0\ntemplates: [repo-operations]\n'));
+    extra(path);
+    commit(path, 'initial');
+    return path;
+  };
+  repoOf('noorigin', () => {});
+  repoOf('gone', (path) => git(path, 'remote', 'add', 'origin', join(WS, 'remotes', 'not-there.git')));
+  const legacy = repoOf('legacy', (path) => {
+    put(join(path, 'PLEXUS.md'), MARKER);
+    put(join(path, '.copier-answers.yml'), '_commit: 0.1.0\n_src_path: gh:plexus-ms/template-repo-turbo\n');
+  });
+  withOrigin(legacy, 'acme-legacy');
+  const outer = process.env.TMPDIR;
+  process.env.TMPDIR = tmp;
+  const { result, error, out } = await run({ dryRun: true, yes: true }).finally(() => {
+    if (outer === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = outer;
+  });
+  assert.equal(error, undefined, out);
+  assert.deepEqual(result?.skipped, ['acme/noorigin']);
+  assert.ok(has(out, '⚠ acme/noorigin: no origin remote — not previewed'), out);
+  assert.deepEqual([...(result?.failed ?? [])].sort(), ['acme/gone', 'acme/legacy']);
+  assert.ok(has(out, '✗ FAILED — clone'), 'the clone that failed is named');
+  assert.ok(has(out, 'acme/legacy: ') && has(out, 'still tracks a .copier-answers.yml'), out);
+  assert.deepEqual(result?.clean, ['acme/platform', 'acme/web', 'acme/web/apps/site'], 'the others are previewed');
+  assert.deepEqual(readdirSync(tmp), [], 'the scratch is removed');
 });
 
 test("update: after a recursive run opened the version's pull request, the repo's own run finds it", async () => {

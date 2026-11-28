@@ -715,6 +715,26 @@ test('doctor over a workspace checks every Plexus repo beneath, apps by their re
   );
 });
 
+test('a repo that has not crossed over is judged by the plx it pins: what needs its kind or its templates does not run, and a hint says so', async () => {
+  const tree = ws();
+  // Its markers say nothing yet, so this plx cannot tell the operations repo from another, and its app is third-party or built.
+  (tree.ops as Tree)['PLEXUS.md'] = '---\n---\n\n- Third-party apps.\n';
+  const report = await doctorOver(tree, '/ws/ops', VERBS, { '/ws/ops': ['PLEXUS.md', '.copier-answers.yml'] });
+  const [repo, app] = report.units;
+  assert.deepEqual(
+    app?.findings.map((f) => f.requirement),
+    ['PLX-App/Stateful/MigrateService'],
+    'no PLX-App/ImageRef or PLX-App/Dockerfile: the app may be third-party',
+  );
+  assert.match(repo?.hints?.join('\n') ?? '', /has not crossed over.*judged by the plx it pins/);
+  const crossed = await doctorOver(tree, '/ws/ops', VERBS, { '/ws/ops': ['PLEXUS.md'] });
+  assert.ok(
+    crossed.units[1]?.findings.some((f) => f.requirement === 'PLX-App/ImageRef'),
+    'a crossed-over repo is judged',
+  );
+  assert.equal(crossed.units[0]?.hints, undefined);
+});
+
 test('a repo without a marker, run in, fails PLX-Repo/Marker and still has its apps checked', async () => {
   const tree = ws();
   delete (tree.web as Tree)['PLEXUS.md'];
