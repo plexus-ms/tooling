@@ -193,5 +193,5 @@ test('planSync names the paths a version drops that the user edited, which are k
     { path: 'list.txt', outcome: 'conflicted' },
     { path: 'old.txt', outcome: 'conflicted' },
   ]);
-  assert.deepEqual(plan.sites[0]?.dropped, ['old.txt'], 'the edited file the version drops, not the text conflict');
+  assert.deepEqual(plan.dropped, { '.': ['old.txt'] }, 'the edited file the version drops, not the text conflict');
 });

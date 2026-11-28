@@ -45,7 +45,9 @@
 // Performing a plan writes the merges, each site's in turn, then the markers.
 // A conflicted path is left in the file between the engine's markers, or kept
 // as it is where the template removed a file the user edited; either way the
-// report says `conflicted` and the caller makes the verb fail on it.
+// report says `conflicted` and the caller makes the verb fail on it. The plan
+// names the second kind apart (`dropped`), since no marker in the file shows
+// it.
 //
 // A key that the root's marker would receive as a default and that the template
 // of any nested site of the repo declares, planned or not, or that a nested
@@ -123,6 +125,12 @@ export interface SyncPlan {
   sites: SiteMerge[];
   /** The paths reported `conflicted`, over all sites. */
   conflicted: number;
+  /**
+   * By site, the paths reported `conflicted` that the new render does not
+   * hold: files the version drops that the user edited, kept as they are, with
+   * no marker in them.
+   */
+  dropped: Readonly<Record<string, readonly string[]>>;
   /** Writes the merges and the markers; narrated, and skipped under --dry-run. */
   perform(): Promise<void>;
 }
@@ -231,6 +239,7 @@ export async function planSync(
   const merges: { dir: string; plan: MergePlan }[] = [];
   const markers: Plan = [];
   const planned: SiteMerge[] = [];
+  const dropped: Record<string, string[]> = {};
   if (options.version !== undefined && !rootEntry)
     throw new Error('the version goes into the root marker, and the root is not among the sites');
   for (const entry of rendered) {
@@ -245,10 +254,14 @@ export async function planSync(
     const plan = await planMerge(join(repo, dir), entry.old, entry.new);
     merges.push({ dir, plan });
     planned.push({ dir, report: plan.report, defaults });
+    dropped[dir] = plan.report
+      .filter((e) => e.outcome === 'conflicted' && !entry.new.tree.has(e.path))
+      .map((e) => e.path);
   }
   return {
     sites: planned,
     conflicted: planned.flatMap((s) => s.report).filter((e) => e.outcome === 'conflicted').length,
+    dropped,
     async perform() {
       for (const { dir, plan } of merges) {
         for (const { path, outcome } of plan.report)
