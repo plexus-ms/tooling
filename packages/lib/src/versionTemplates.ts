@@ -4,7 +4,9 @@
 // brought to with those of the version it takes (Decisions § 6 of the template
 // composition). A version's templates are only ever rendered by that version's
 // own plx-template, so that an engine change can never pass for a template
-// change.
+// change. A render of no template at all, which a marker without templates
+// asks for, is the one exception: it is empty for every engine, and the
+// command refuses it, so this plx's engine gives it.
 //
 // The running version is the plx that runs: its templates are the ones it
 // bundles (`templatesRoot()`), rendered by its own engine in this process, and
@@ -82,6 +84,13 @@ export async function templatesOf(ctx: Context, version: string, options: Versio
 function renderBy(ctx: Context, version: string, fetched: Fetched, renders: string): RenderTemplates {
   let count = 0;
   return async (names, answers) => {
+    // Nothing to render (a marker without templates gives its answers only): any engine renders it alike, and the
+    // command wants a template, so this plx's engine does it.
+    if (names.length === 0) {
+      const { render } = await engine();
+      const empty = render([], answers);
+      return { rendered: { tree: empty.tree, policies: empty.files, answers: empty.answers }, errors: [] };
+    }
     const out = join(renders, String(count++));
     const args = [
       fetched.plxTemplate,
