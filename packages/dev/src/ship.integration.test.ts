@@ -59,7 +59,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -363,12 +362,15 @@ const PLX_TEMPLATE = join(import.meta.dirname, '..', '..', 'cli-template', 'src'
 
 /** The versions the fake fetch was asked for, in order. */
 let FETCHED: string[] = [];
+/** Where the fake fetch was asked to put each version: `<scratch of the run>/versions/<version>`. */
+let FETCHED_INTO: string[] = [];
 /** The fake fetch fails, as an unreachable registry would. */
 let FETCH_FAILS = false;
 
 /** Another version's templates and plx-template, from the fixture instead of the registry. */
 const fakeFetch: FetchVersion = async (_ctx, version, into) => {
   FETCHED.push(version);
+  FETCHED_INTO.push(into);
   if (FETCH_FAILS) throw new Error(`npm error 404 Not Found - @plexus-ms/cli@${version}`);
   return { plxTemplate: PLX_TEMPLATE, templates: templatesFor(version, join(into, 'templates')) };
 };
@@ -396,6 +398,7 @@ function fixture(name: string, kind: 'engine' | 'copier' = 'engine'): void {
   WS = join(TMP, `ws-${name}`);
   REQUIRING = undefined;
   FETCHED = [];
+  FETCHED_INTO = [];
   FETCH_FAILS = false;
   rmSync(WS, { recursive: true, force: true });
   mkdirSync(join(WS, 'plexus-ms'), { recursive: true });
@@ -1736,24 +1739,18 @@ test("update: the version a repo is on is its root marker's on origin's branch, 
 test('update: the scratch directory is removed, after a version taken and after a failure', async () => {
   fixture('update-scratch');
   versionCut('0.2.0');
-  const tmp = join(WS, 'tmp');
-  mkdirSync(tmp);
-  const scratches = () => readdirSync(tmp).filter((name) => name.startsWith('tmp.'));
-  const before = process.env.TMPDIR;
-  process.env.TMPDIR = tmp;
-  try {
-    const taken = await runUpdate({ yes: true }, { repo: join(WS, 'acme/web') });
-    assert.equal(taken.error, undefined, taken.out);
-    assert.deepEqual(taken.result?.pulls, ['https://forge/acme-web/pull/1']);
-    assert.deepEqual(scratches(), [], 'removed after the version was taken');
-    FETCH_FAILS = true;
-    const failed = await runUpdate({ yes: true }, { repo: join(WS, 'acme/platform') });
-    assert.deepEqual(failed.result?.failed, ['platform'], failed.out);
-    assert.deepEqual(scratches(), [], 'and after a failure');
-  } finally {
-    if (before === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = before;
-  }
+  // The run's scratch, from where it had the fake fetch put the version (`mktemp -d` on macOS ignores TMPDIR).
+  const scratchOfLastRun = () => join(FETCHED_INTO.at(-1) ?? '', '..', '..');
+  const taken = await runUpdate({ yes: true }, { repo: join(WS, 'acme/web') });
+  assert.equal(taken.error, undefined, taken.out);
+  assert.deepEqual(taken.result?.pulls, ['https://forge/acme-web/pull/1']);
+  assert.equal(FETCHED_INTO.length, 1);
+  assert.equal(existsSync(scratchOfLastRun()), false, 'removed after the version was taken');
+  FETCH_FAILS = true;
+  const failed = await runUpdate({ yes: true }, { repo: join(WS, 'acme/platform') });
+  assert.deepEqual(failed.result?.failed, ['platform'], failed.out);
+  assert.equal(FETCHED_INTO.length, 2);
+  assert.equal(existsSync(scratchOfLastRun()), false, 'and after a failure');
 });
 
 test('update: a pin line that does not merge keeps the pull request waiting until the root mise.toml pins the version', async () => {
