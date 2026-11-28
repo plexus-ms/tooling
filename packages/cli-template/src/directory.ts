@@ -29,11 +29,12 @@
 // paths it is given, an entry to write or nothing to delete, and touches
 // nothing else. It never writes or deletes through a symlink: a path whose
 // directory above it is a symlink or a file, or that is itself a symlink, is
-// skipped. No test reaches these guards, since the core already answers `kept`
-// where a directory above a path is a symlink or the path is one (rules 1 and 4
-// of merge.ts) and never hands this such a path; they are a second line of
-// defence for a caller that hands it something else. A file is written only where its bytes differ from what is there. A
-// file that exists keeps its permissions but for its executable bits, which
+// skipped. The core answers `kept` where a directory above a path is a
+// symlink or the path is one (rules 1 and 4 of merge.ts), but it still reports
+// such a path, and a reported path that the merged tree lacks reaches this as a
+// deletion. These guards are what keeps a `kept` or `conflicted` path
+// untouched. A file is written only where its bytes differ from what is there.
+// A file that exists keeps its permissions but for its executable bits, which
 // follow the entry's, and never widen beyond that: where the entry is
 // executable, a mode gains the owner's execute bit and the group's and others'
 // only where they may read (0o600 becomes 0o700, 0o644 becomes 0o755); where it
@@ -46,10 +47,40 @@
 // from it and no further than the directory itself: copier removes directories
 // that end empty, and `merge` never deletes one. A directory that was empty
 // before, or the render still holds as an empty directory (`keep`), stays.
+//
+// What a caller of the library uses, beside `readTree`: `readManifest` reads
+// the manifest of a template directory, and `readTemplateDirectory` that
+// manifest with the tree `render` takes, both throwing one error that lists
+// every problem of the manifest. `readRender` reads a render directory that
+// `plx-template render` wrote, with the policies file beside it (cli.ts says
+// how the two travel), into the side `planMerge` takes, so that a caller can
+// merge a render another version of the command made; each way the directory
+// or its policies file is wrong is an input error naming the path, the first
+// symlink in the render among them. `planMerge` reads what `merge` looks at in a
+// directory, merges two renders given as trees with their policies, and
+// returns the report with `apply`, which makes the directory hold the result.
+// Nothing is written before `apply`, so a caller can show the report first; the
+// merge of the command `plx-template merge` is the same plan applied at once.
 import { chmod, lstat, mkdir, readdir, readFile, readlink, rmdir, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { InputError, messageOf } from './errors.ts';
-import { DIRECTORY, type Entry, isExecutable, MODE_TYPE, REGULAR, SYMLINK, type Tree } from './types.ts';
+import { gitMergeFile } from './git-merge-file.ts';
+import { readTemplate } from './manifest.ts';
+import { merge } from './merge.ts';
+import {
+  DIRECTORY,
+  type Entry,
+  isExecutable,
+  type Manifest,
+  type MergeEntry,
+  MODE_TYPE,
+  type Policies,
+  type Policy,
+  REGULAR,
+  type RenderError,
+  SYMLINK,
+  type Tree,
+} from './types.ts';
 
 /** An entry for a directory that holds nothing. */
 const EMPTY_DIRECTORY: Entry = { bytes: new Uint8Array(), mode: DIRECTORY | 0o755 };
@@ -223,4 +254,128 @@ export async function requireEmpty(path: string): Promise<void> {
   if (st.isSymbolicLink()) throw new InputError(SYMLINK_ARGUMENT, path);
   if (!st.isDirectory()) throw new InputError('exists and is not a directory', path);
   if ((await readdir(path)).length > 0) throw new InputError('is not empty', path);
+}
+
+/** A template directory read: its manifest, and its tree for `render`. */
+export interface TemplateDirectory {
+  readonly manifest: Manifest;
+  readonly tree: Tree;
+}
+
+/** The template directory `root`, read once; the error lists every problem that keeps its manifest from being read. */
+export async function readTemplateDirectory(root: string): Promise<TemplateDirectory> {
+  const errors: RenderError[] = [];
+  const tree = await readTree(root);
+  const template = readTemplate(tree, 1, errors);
+  if (template === undefined) {
+    const lines = errors.map((e) => `${e.path ?? root}: ${e.message}${e.question ? ` (question ${e.question})` : ''}`);
+    throw new Error(`${root} is no template:\n${lines.join('\n')}`);
+  }
+  return { manifest: template.manifest, tree };
+}
+
+/** The manifest of the template directory `root`; the error is `readTemplateDirectory`'s. */
+export async function readManifest(root: string): Promise<Manifest> {
+  return (await readTemplateDirectory(root)).manifest;
+}
+
+/** One side of a merge: a render's tree, and the policies of its paths. */
+export interface RenderedSide {
+  readonly tree: Tree;
+  readonly policies: Policies;
+}
+
+/** Where `render` writes the policies of the render in `dir`: beside it, so that no file of the render is one it did not render. */
+export const policiesOf = (dir: string): string => `${resolve(dir)}.plx-template.json`;
+
+/** The version of the policies file `render` writes and `readRender` reads. */
+export const POLICIES_VERSION = 1;
+
+const POLICIES: readonly string[] = ['merge', 'born-once'] satisfies Policy[];
+
+/** Whether `value` is a JSON object: not null, not a list. */
+export function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The JSON of `path`, read by `read`; what goes wrong is an input error about `what`, with `hint` after a failed read. */
+export async function readJson(read: () => Promise<string>, path: string, what: string, hint = ''): Promise<unknown> {
+  let text: string;
+  try {
+    text = await read();
+  } catch (error) {
+    throw new InputError(`cannot read the ${what}: ${messageOf(error)}${hint}`, path);
+  }
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new InputError(`the ${what} is no JSON: ${messageOf(error)}`, path);
+  }
+}
+
+/** The policies `render` wrote beside the render in `dir`, which holds `tree`; each way it can be wrong is an input error. */
+async function readPolicies(dir: string, tree: Tree): Promise<Policies> {
+  const file = policiesOf(dir);
+  const fail = (what: string): never => {
+    throw new InputError(`the policies file ${what}`, file);
+  };
+  const parsed = await readJson(
+    () => readFile(file, 'utf8'),
+    file,
+    'policies file',
+    '; `render` writes one beside the render it writes',
+  );
+  if (!isObject(parsed)) return fail('is not a JSON object with a version and files');
+  if (parsed.version === undefined) return fail('has no version');
+  if (parsed.version !== POLICIES_VERSION)
+    return fail(
+      `is version ${String(parsed.version)}, and this plx-template reads version ${POLICIES_VERSION} only; was it written by a later plx-template?`,
+    );
+  if (!isObject(parsed.files)) return fail('has no files: a map of path to { template, policy }');
+  const files = Object.entries(parsed.files);
+  const bad = files.filter(([, v]) => !isObject(v) || !POLICIES.includes(v.policy as string)).map(([path]) => path);
+  if (bad.length > 0) return fail(`gives no policy, merge or born-once, to ${bad.join(', ')}`);
+  const lacking = [...tree.keys()].filter((path) => !(path in (parsed.files as object)));
+  if (lacking.length > 0) return fail(`lacks ${lacking.join(', ')}, which its render holds`);
+  const extra = files.map(([path]) => path).filter((path) => !tree.has(path));
+  if (extra.length > 0) return fail(`names ${extra.join(', ')}, which its render does not hold`);
+  return new Map(files as [string, { policy: Policy }][]);
+}
+
+/** The render directory `dir` as a side of a merge, with the policies file beside it, as the header says. */
+export async function readRender(dir: string): Promise<RenderedSide> {
+  const tree = await readTree(dir);
+  const links = [...tree].filter(([, e]) => (e.mode & MODE_TYPE) === SYMLINK).map(([path]) => join(dir, path));
+  const [link, ...more] = links;
+  if (link !== undefined)
+    throw new InputError(
+      `is a symlink, and a render holds none${more.length > 0 ? ` (nor ${more.join(', ')})` : ''}`,
+      link,
+    );
+  return { tree, policies: await readPolicies(dir, tree) };
+}
+
+/** A merge decided, not yet applied. */
+export interface MergePlan {
+  readonly report: readonly MergeEntry[];
+  /** Makes the directory hold the merge; touches only the paths of the report. */
+  apply(): Promise<void>;
+}
+
+/** The merge of `old` and `next` into the directory `target`, as the header says. */
+export async function planMerge(target: string, old: RenderedSide, next: RenderedSide): Promise<MergePlan> {
+  const current = await readCurrent(target, new Set([...old.tree.keys(), ...next.tree.keys()]));
+  const { tree, report } = await merge(
+    { old: old.tree, new: next.tree, current, files: { old: old.policies, new: next.policies } },
+    gitMergeFile,
+  );
+  const changes = new Map<string, Entry | undefined>();
+  for (const { path, outcome } of report) {
+    if (outcome === 'deleted') changes.set(path, undefined);
+    else changes.set(path, tree.get(path));
+  }
+  const directories = new Set(
+    [...next.tree].filter(([, e]) => (e.mode & MODE_TYPE) === DIRECTORY).map(([path]) => path),
+  );
+  return { report, apply: () => applyChanges(target, changes, directories) };
 }

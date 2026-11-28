@@ -8,11 +8,11 @@
 //   plx overview            # map the current directory
 //   plx overview ~/dev      # map somewhere else
 //   plx overview --sync     # fetch every repo first, to show what is behind
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import type { Context } from './context.ts';
 import { ANSWERS_FILE, parseAnswers, TEMPLATE_FILES } from './copier.ts';
 import type { DirEntry } from './io.ts';
-import { MARKER_FILE, parseMarker } from './marker.ts';
+import { MARKER_FILE, parseMarker, parseMarkerConfig } from './marker.ts';
 import {
   APPS_DIR,
   type Directory,
@@ -55,34 +55,6 @@ export const PRUNED = new Set([
  */
 export const descends = (name: string, app: boolean): boolean => name !== '.git' && (app || !PRUNED.has(name));
 
-/**
- * The directories of a repo's tree that the walk reaches and that hold an
- * answers file outside any template directory: where its sites can be, by
- * the walk's own rule, from the paths of its tracked files relative to its
- * root (`.` for the root), in the tree's order. A tree read from git (a
- * branch's tip) has no checkout to walk; this is the walk over its paths.
- */
-export function answersDirs(files: readonly string[]): string[] {
-  const present = new Set(files);
-  const holdsTemplate = (dir: string) => TEMPLATE_FILES.some((f) => present.has(dir === '.' ? f : `${dir}/${f}`));
-  const namesIn = (dir: string) =>
-    files.filter((f) => f.startsWith(`${dir}/`)).map((f) => ({ name: f.slice(dir.length + 1).split('/')[0] ?? '' }));
-  const dirs: string[] = [];
-  for (const file of files) {
-    if (file !== ANSWERS_FILE && !file.endsWith(`/${ANSWERS_FILE}`)) continue;
-    const dir = dirname(file);
-    const parts = dir === '.' ? [] : dir.split('/');
-    let reached = !holdsTemplate('.');
-    for (let i = 0; reached && i < parts.length; i++) {
-      const at = parts.slice(0, i + 1).join('/');
-      const app = i === 1 && parts[0] === APPS_DIR && holdsApp(namesIn(at));
-      reached = descends(parts[i] ?? '', app) && !holdsTemplate(at);
-    }
-    if (reached) dirs.push(dir);
-  }
-  return dirs;
-}
-
 export interface ScanOptions {
   /** Read the git facets (four git calls per repo); off for verbs that only need markers. */
   git?: boolean;
@@ -91,7 +63,7 @@ export interface ScanOptions {
 }
 
 /** Where a repo pins plx, which names the version it is on. */
-const MISE_FILE = 'mise.toml';
+export const MISE_FILE = 'mise.toml';
 
 /** Fetches in flight at once: enough to hide network latency, few enough not to trip a host's rate limit. */
 const FETCHES = 8;
@@ -138,7 +110,7 @@ export const whyUnreadable = (error: unknown): string =>
   (error as NodeJS.ErrnoException).code ?? (error instanceof Error ? error.message : String(error));
 
 /** A read that failed because nothing is there, as opposed to something that cannot be read. */
-const isMissing = (error: unknown): boolean =>
+export const isMissing = (error: unknown): boolean =>
   ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
 
 /** What `appsOf` found in a repo's `apps/`. */
@@ -271,6 +243,10 @@ async function facetsOf(
   if (files.has(MARKER_FILE)) {
     await facet(ctx, dir, MARKER_FILE, (text) => {
       dir.declaration = parseMarker(text);
+      // A marker that does not read as configuration has no config here, and this scan says nothing of it; `plx doctor` names it, in a repo that has crossed over from copier.
+      try {
+        dir.config = parseMarkerConfig(text);
+      } catch {}
     });
   }
   if (files.has(MISE_FILE)) {

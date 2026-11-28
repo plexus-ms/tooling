@@ -22,10 +22,36 @@
 // one per file, whatever the marker lists; it names no requirement, and
 // nothing excludes a file from it.
 //
+// Also of no requirement, and no deviation silences them: the checks of the
+// markers as configuration (sites.ts, `markerConfig` below). The root marker's
+// `version` equals the repo's `plx` pin (and is set where any marker lists
+// `templates`), no nested marker carries `version`, no key is answered in two
+// markers, and a marker that cannot be read as configuration is named. They
+// bind a repo that has crossed over from copier: one in which git tracks no
+// `.copier-answers.yml` at any depth (`crossedOver`), as the crossover deletes
+// every answers file. Until then they are skipped: a repo still on copier
+// keeps its answers in the answers files, so its markers are not yet its
+// configuration; its markers are not read for them either. A tracked marker
+// that cannot be read as a file is a finding of its repo, not a failed run.
+// A repo that lists no `templates` needs no `version`.
+//
+// Given the templates this plx bundles (`RepoFacts.templates`), the same
+// guard adds the checks of the markers against them (siteTemplates.ts): every
+// name in `templates` is bundled, every key is reserved or a question or read
+// of a listed template, and every answer is valid for its question. Where no
+// templates are given, those three are skipped. `readRepo` gives them, with
+// the root marker's answers resolved (sync.ts), for a repo in which a marker
+// lists a template: every directory of `templatesRoot()`, read once per run.
+// They are the running plx's templates, so they are given only where the root
+// marker's `version` is the running plx's, the condition under which `plx
+// apply` renders; otherwise the three are skipped and a hint says why (the
+// version against the pin is reported beside, as before).
+//
 //   plx doctor          # this repo and its apps, from anywhere inside it
 //   plx doctor ~/dev    # every Plexus repo beneath, and its apps
-import { realpath } from 'node:fs/promises';
-import { dirname, join, relative, resolve } from 'node:path';
+import { readdir, realpath } from 'node:fs/promises';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import { readTemplate } from './bundled.ts';
 import {
   APP_SERVICE,
   type Compose,
@@ -40,12 +66,18 @@ import {
 } from './compose.ts';
 import { filesWithConflictMarkers } from './conflicts.ts';
 import type { Context } from './context.ts';
+import { ANSWERS_FILE } from './copier.ts';
+import { engine } from './engine.ts';
 import { ExecError } from './io.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
 import { type Declaration, MARKER_FILE, reasonGiven } from './marker.ts';
 import { type Directory, hasMarker, isOperations, type Kind } from './model.ts';
 import { appsOf, directoryAt, overview } from './overview.ts';
+import { findSites, type MarkerSite, siteAnswers } from './sites.ts';
+import { type Bundled, templateFindings } from './siteTemplates.ts';
 import { bundledIndex } from './standardIndex.ts';
+import { resolvedAnswers } from './sync.ts';
+import { templatesRoot } from './templatesRoot.ts';
 
 export type Profile = 'stateless' | 'stateful';
 
@@ -70,6 +102,18 @@ export interface RepoFacts {
   conflicted?: string[];
   /** Its apps' directories, relative to the repo (`apps/<name>`). */
   apps: string[];
+  /** The `plx` pin of its `mise.toml`: the Plexus version it is on. */
+  pin?: string;
+  /** Every tracked marker read as configuration, the root first; undefined outside a git checkout. */
+  sites?: MarkerSite[];
+  /** Why the sites could not be listed or read, when they could not. */
+  sitesProblem?: string;
+  /** The templates this plx bundles, by name; undefined where they are not given, and the checks against them are skipped. */
+  templates?: Bundled;
+  /** The root marker's answers with the defaults of its templates, which a nested site's render is given beneath its own. */
+  rootAnswers?: Record<string, unknown>;
+  /** Why the checks against the templates were skipped, where this plx is not the version the root marker names. */
+  templatesSkipped?: string;
 }
 
 /** What doctor read of an app. */
@@ -331,6 +375,64 @@ export const CHECKS: Readonly<Record<string, RepoCheck | AppCheck | UnitCheck>> 
   'PLX-App/Stateful/Seed': { binds: 'app', profile: 'stateful', check: seed },
 };
 
+/** Whether a repo has left copier behind: git tracks no answers file in it, at any depth. */
+export const crossedOver = (tracked: readonly string[] = []): boolean =>
+  !tracked.some((path) => basename(path) === ANSWERS_FILE);
+
+/**
+ * What the markers as configuration must meet (sites.ts): the root's `version`
+ * is the `plx` pin's, no other marker has one, and no key is answered in two
+ * markers. A marker that cannot be read as configuration is named, except the
+ * root one when PLX-Repo/Marker reports it already. Each line is a finding of
+ * no requirement.
+ */
+function markerConfig(repo: RepoFacts): string[] {
+  if (!crossedOver(repo.tracked)) return [];
+  if (repo.sitesProblem) return [`the tracked ${MARKER_FILE} files could not be read: ${repo.sitesProblem}`];
+  const sites = repo.sites ?? [];
+  // A root marker PLX-Repo/Marker reports (the repo's marker read as a declaration) is not named a second time.
+  const problems = sites
+    .filter((s) => s.problem !== undefined && !(s.dir === '.' && repo.marker?.problem))
+    .map((s) => `${join(s.dir, MARKER_FILE)}: ${s.problem}`);
+  // A nested marker's answers are the root's plus its own, so they can only be compared when the root reads.
+  const rootRead = sites.some((s) => s.dir === '.' && s.config);
+  for (const { dir, config } of sites)
+    if (rootRead && dir !== '.' && config)
+      try {
+        siteAnswers(sites, dir);
+      } catch (error) {
+        problems.push((error as Error).message);
+      }
+  return [
+    ...versionOfRoot(repo),
+    ...problems,
+    ...(repo.templates ? templateFindings(sites, repo.templates, repo.rootAnswers) : []),
+  ];
+}
+
+function versionOfRoot(repo: RepoFacts): string[] {
+  const sites = repo.sites ?? [];
+  const root = sites.find((s) => s.dir === '.')?.config;
+  if (!root) return [];
+  if (root.version === undefined) {
+    const listing = sites.filter((s) => s.config?.templates !== undefined).map((s) => join(s.dir, MARKER_FILE));
+    if (listing.length === 0) return [];
+    const where =
+      listing.length === 1 && listing[0] === MARKER_FILE
+        ? 'it lists'
+        : `${listing.join(', ')} ${listing.length === 1 ? 'lists' : 'list'}`;
+    const set = repo.pin
+      ? `set \`version: ${repo.pin}\` in the root marker, the version mise.toml pins plx at`
+      : 'set `version` in the root marker to the Plexus version the repo is on, and pin plx at it in mise.toml';
+    return [`${MARKER_FILE} sets no \`version\`, though ${where} \`templates\`; ${set}`];
+  }
+  const at = `\`version\` in ${MARKER_FILE} is ${root.version}, but mise.toml pins`;
+  if (repo.pin === undefined) return [`${at} no plx; pin plx at ${root.version}, as \`plx update\` does`];
+  return repo.pin === root.version
+    ? []
+    : [`${at} plx ${repo.pin}; \`plx update\` moves both together, so undo whichever was edited by hand`];
+}
+
 // --- the diagnosis --------------------------------------------------------------
 
 export interface Finding {
@@ -387,12 +489,15 @@ function diagnoseUnit(unit: Facts, known: Set<string>): UnitReport {
     if (deviations.includes(name)) continue;
     for (const problem of run(c, unit, profile)) findings.push({ requirement: name, problem });
   }
-  if (unit.kind !== 'app')
+  if (unit.kind !== 'app') {
     for (const file of unit.conflicted ?? []) findings.push({ problem: `\`${file}\` holds a conflict marker` });
+    for (const problem of markerConfig(unit)) findings.push({ problem });
+  }
   const obsolete = (declaration?.obsolete ?? []).map((k) => `\`${k}\``).join(' and ');
   const hints: string[] = [];
   if (obsolete)
     hints.push(`the marker's ${obsolete} ${obsolete.includes(' and ') ? 'are' : 'is'} no longer read and can go`);
+  if (unit.kind !== 'app' && unit.templatesSkipped) hints.push(unit.templatesSkipped);
   if (unit.kind === 'app' && unit.compose?.includes)
     hints.push(
       'docker/compose.yaml uses `include`: the compose checks read what the file itself declares, not the files it includes',
@@ -447,7 +552,7 @@ export interface Examination {
  * cannot be read, and a symbolic link to an app or a repo, are named, never
  * fatal.
  */
-export async function examine(ctx: Context, dir: string): Promise<Examination> {
+export async function examine(ctx: Context, dir: string, plxVersion?: string): Promise<Examination> {
   const given = resolve(dir);
   const own = await ctx.readDir(given).catch(() => []);
   let top = own.some((e) => e.name === '.git') ? given : undefined;
@@ -460,7 +565,7 @@ export async function examine(ctx: Context, dir: string): Promise<Examination> {
     return {
       root: top,
       inRepo: true,
-      facts: await readUnits(ctx, repo, found.apps, top),
+      facts: await readUnits(ctx, repo, found.apps, top, plxVersion),
       skipped: [],
       links: found.links.map(rel),
       unreadable: found.unreadable.map(({ path, why }) => ({ path: rel(path), why })),
@@ -473,7 +578,8 @@ export async function examine(ctx: Context, dir: string): Promise<Examination> {
     if (d.symlink) examination.links.push(rel(d.path));
     if (d.gitRoot) {
       const apps = d.apps ?? [];
-      if (hasMarker(d) || apps.length > 0) examination.facts.push(...(await readUnits(ctx, d, apps, given)));
+      if (hasMarker(d) || apps.length > 0)
+        examination.facts.push(...(await readUnits(ctx, d, apps, given, plxVersion)));
       else examination.skipped.push(rel(d.path));
     }
     for (const child of d.children) await visit(child);
@@ -495,8 +601,20 @@ async function enclosingGitRoot(ctx: Context, dir: string): Promise<string | und
 }
 
 /** A repo and its apps, with paths relative to `base`. */
-async function readUnits(ctx: Context, dir: Directory, apps: string[], base: string): Promise<Facts[]> {
-  const repo = await readRepo(ctx, dir, relative(base, dir.path) || '.', isOperations(dir) ? 'operations' : 'repo');
+async function readUnits(
+  ctx: Context,
+  dir: Directory,
+  apps: string[],
+  base: string,
+  plxVersion?: string,
+): Promise<Facts[]> {
+  const repo = await readRepo(
+    ctx,
+    dir,
+    relative(base, dir.path) || '.',
+    isOperations(dir) ? 'operations' : 'repo',
+    plxVersion,
+  );
   repo.apps = apps.map((path) => relative(dir.path, path));
   const facts: Facts[] = [repo];
   for (const path of apps)
@@ -510,7 +628,13 @@ function markerOf(dir: Directory): MarkerRead | undefined {
   return problem ? { problem } : undefined;
 }
 
-async function readRepo(ctx: Context, dir: Directory, path: string, kind: RepoFacts['kind']): Promise<RepoFacts> {
+async function readRepo(
+  ctx: Context,
+  dir: Directory,
+  path: string,
+  kind: RepoFacts['kind'],
+  plxVersion?: string,
+): Promise<RepoFacts> {
   const marker = markerOf(dir);
   const tracked = await ctx
     .read('git', ['ls-files', '-z'], { cwd: dir.path })
@@ -520,6 +644,7 @@ async function readRepo(ctx: Context, dir: Directory, path: string, kind: RepoFa
       throw error;
     });
   const conflicted = tracked === undefined ? undefined : await filesWithConflictMarkers(ctx, dir.path);
+  const sites = tracked !== undefined && crossedOver(tracked) ? await readSites(ctx, dir.path) : undefined;
   return {
     kind,
     path,
@@ -528,7 +653,63 @@ async function readRepo(ctx: Context, dir: Directory, path: string, kind: RepoFa
     tracked,
     ...(conflicted?.length ? { conflicted } : {}),
     apps: [],
+    ...(dir.pin ? { pin: dir.pin } : {}),
+    ...sites,
+    ...(sites?.sites ? await templateFacts(sites.sites, plxVersion) : {}),
   };
+}
+
+/** What the checks against the templates need, where a marker lists a template and this plx is the version the root marker names. */
+async function templateFacts(
+  sites: readonly MarkerSite[],
+  plxVersion: string | undefined,
+): Promise<Pick<RepoFacts, 'templates' | 'rootAnswers' | 'templatesSkipped'>> {
+  if (!sites.some((s) => (s.config?.templates?.length ?? 0) > 0)) return {};
+  const root = sites.find((s) => s.dir === '.')?.config;
+  if (plxVersion !== undefined && root?.version !== plxVersion) {
+    const skipped = 'the markers are not checked against the templates: this plx is';
+    return {
+      templatesSkipped:
+        root?.version === undefined
+          ? `${skipped} ${plxVersion}, the root marker names no version, so there is nothing to check this plx against`
+          : `${skipped} ${plxVersion}, the root marker names version ${root.version}; run the plx that version pins`,
+    };
+  }
+  return {
+    templates: await bundledTemplates(),
+    ...(root
+      ? {
+          rootAnswers: await resolvedAnswers(templatesRoot(), {
+            templates: root.templates ?? [],
+            answers: root.answers,
+          }),
+        }
+      : {}),
+  };
+}
+
+let bundled: Promise<Bundled> | undefined;
+
+/** The templates this plx bundles, each read from `templatesRoot()`, once per run. */
+function bundledTemplates(): Promise<Bundled> {
+  bundled ??= (async () => {
+    const root = templatesRoot();
+    const names = (await readdir(root, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
+    const trees = await Promise.all(
+      names.sort().map(async (name) => [name, (await readTemplate(root, name)).tree] as const),
+    );
+    return { trees: new Map(trees), render: (await engine()).render };
+  })();
+  return bundled;
+}
+
+/** The repo's sites, or why they cannot be read: a marker git tracks that is not a readable file is a finding, never a failed run. */
+async function readSites(ctx: Context, repo: string): Promise<Pick<RepoFacts, 'sites' | 'sitesProblem'>> {
+  try {
+    return { sites: await findSites(ctx, repo) };
+  } catch (error) {
+    return { sitesProblem: (error as Error).message };
+  }
 }
 
 /**

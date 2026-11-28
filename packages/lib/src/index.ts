@@ -10,8 +10,11 @@
 // package is an adapter that maps argv onto this. The parsers of Plexus's own
 // file shapes (marker.ts, copier.ts) live here, once, for every verb.
 // Conventions: compendium/miscellaneous/cli-design.md.
+
+export { type Applied, type ApplyOptions, apply, CROSSOVER_RUNBOOK } from './apply.ts';
 export { BASELINE_FILE, type Compared, compareBaseline, parseBaseline, renderBaseline } from './baseline.ts';
 export { bumpWorkflowRefs, WORKFLOW_REF } from './bookkeeping.ts';
+export { loadTemplate, templateDirectory } from './bundled.ts';
 export {
   CHANGESET_DIR,
   type Changeset,
@@ -33,7 +36,7 @@ export {
   parseCompose,
 } from './compose.ts';
 export { filesWithConflictMarkers, hasConflictMarkers, hasUnmergedEntries } from './conflicts.ts';
-export { type Consumer, expectedBranch, findConsumers, type Site } from './consumers.ts';
+export { type Consumer, expectedBranch, findConsumers, findRepos, type Site } from './consumers.ts';
 export { Context, type Options } from './context.ts';
 export {
   ANSWERS_FILE,
@@ -115,7 +118,17 @@ export {
   renderViolation,
   type Violation,
 } from './lints.ts';
-export { type Declaration, MARKER_FILE, parseMarker, reasonGiven, splitFrontmatter } from './marker.ts';
+export {
+  type Declaration,
+  MARKER_FILE,
+  type MarkerConfig,
+  parseMarker,
+  parseMarkerConfig,
+  RESERVED_KEYS,
+  reasonGiven,
+  setMarkerKeys,
+  splitFrontmatter,
+} from './marker.ts';
 export {
   type Directory,
   type GitFacet,
@@ -137,15 +150,18 @@ export {
   parseMaxAge,
   type Release,
 } from './need.ts';
+export { type Created, type NewOptions, newSite } from './newSite.ts';
 export { overview, PRUNED, type ScanOptions } from './overview.ts';
 export {
   askForReviews,
   needsAHand,
   type OpenedLate,
   openLate,
+  type PinGap,
   type Pull,
   type PullState,
   parseReviewers,
+  pinGap,
   pullBody,
   pullOf,
   REVIEWERS_ANSWER,
@@ -179,6 +195,7 @@ export {
   type Scan,
   scanPage,
 } from './requirements.ts';
+export { findSites, type MarkerSite, siteAnswers } from './sites.ts';
 export {
   bundledIndex,
   parseStandardIndex,
@@ -188,15 +205,19 @@ export {
 } from './standardIndex.ts';
 export { isClean, mergeLine, renderSummary, type Summary, summarize } from './summary.ts';
 export {
-  copierIn,
-  type SiteResult,
-  type SiteUpdate,
-  scratchCommit,
-  type Take,
-  type Taken,
-  takeVersion,
-} from './take.ts';
+  planSync,
+  type Rendered,
+  type RenderTemplates,
+  type SiteMerge,
+  type SiteSides,
+  type Source,
+  type SyncPlan,
+  type TemplateSides,
+  type Templates,
+} from './sync.ts';
+export { type SiteResult, type SitesStep, type Take, type Taken, takeVersion } from './take.ts';
 export { RENAMED_TEMPLATES, TEMPLATES, templateOf, templateSource } from './templates.ts';
+export { templatesRoot } from './templatesRoot.ts';
 export {
   type Link,
   linksOf,
@@ -224,3 +245,10 @@ export {
   UsageError,
   VERSIONED_REPOS,
 } from './version.ts';
+export {
+  type Fetched,
+  type FetchVersion,
+  fromRegistry,
+  templatesOf,
+  type VersionOptions,
+} from './versionTemplates.ts';
