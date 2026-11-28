@@ -34,6 +34,7 @@
 // the site and the side.
 import { join } from 'node:path';
 import type { Answers } from '@plexus-ms/cli-template';
+import { CROSSOVER_RUNBOOK } from './apply.ts';
 import type { Context } from './context.ts';
 import { run } from './effects.ts';
 import { engine } from './engine.ts';
@@ -162,7 +163,9 @@ export const fromRegistry: FetchVersion = async (ctx, version, into) => {
   const modules = join(into, 'node_modules');
   const templates = join(modules, CLI, 'dist', 'templates');
   if (!isDirectory(templates))
-    throw new Error(`${spec} bundles no templates: ${version} predates plx-template, and is taken with copier`);
+    throw new Error(
+      `${spec} bundles no templates: ${version} predates plx-template, and this plx renders only versions that bundle them; a repo on a version before the engine gets onto one by ${CROSSOVER_RUNBOOK}`,
+    );
   let bin: unknown;
   try {
     bin = (JSON.parse(await ctx.readFile(join(modules, ENGINE, 'package.json'))) as { bin?: Record<string, unknown> })
