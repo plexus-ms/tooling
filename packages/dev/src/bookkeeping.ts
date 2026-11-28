@@ -22,6 +22,15 @@ export const bumpGalaxyVersion = (text: string, version: string): string =>
 /** The git source of the `plexus.*` collections, as an operations repo's requirements name it. */
 export const COLLECTION_SOURCE = 'plexus-ms/tooling.git';
 
+/**
+ * The files carrying those pins, by repo: the operations template's repo, and
+ * `tooling`, where the same template is bundled into `@plexus-ms/cli`.
+ */
+export const COLLECTION_PIN_FILES: readonly { repo: string; rel: string }[] = [
+  { repo: 'tooling', rel: 'templates/repo-operations/files/requirements.yml' },
+  { repo: 'template-repo-operations', rel: 'template/requirements.yml' },
+];
+
 /** The `plexus.*` collections' pins in an operations repo's requirements, every entry from `tooling`; a collection from elsewhere in the same file stays. */
 export function bumpCollectionPin(text: string, version: string): string {
   const lines = text.split('\n');

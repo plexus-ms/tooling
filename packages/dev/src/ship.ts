@@ -9,7 +9,8 @@
 //   every template being cut passing its newborn test, and every newborn it
 //   renders passing the doctor as this source checks it, newborn.ts)
 //   → phase one: tooling's bookkeeping (galaxy versions, the Plexus-versioned
-//     packages' manifests, its own workflow refs, the citable index read from
+//     packages' manifests, its own workflow refs and plx pins, the collection
+//     pins of the operations template it bundles, the citable index read from
 //     the compendium), commit, tag, push, GitHub
 //     release — which locks the tag and runs tooling's release workflow
 //   → wait until the three packages are on npm at the Plexus version
@@ -75,6 +76,7 @@ import {
   bumpManifestVersion,
   bumpPlxPin,
   bumpRunnerImagePin,
+  COLLECTION_PIN_FILES,
   COLLECTIONS,
   galaxyFile,
   RUNNER_IMAGE_PIN_FILE,
@@ -455,11 +457,10 @@ async function planBookkeeping(
     }
   }
   // Only the pins of the plexus.* collections: a collection from elsewhere in the same file stays untouched.
-  const operationsTemplate = repo('template-repo-operations');
-  if (operationsTemplate)
-    await edit(operationsTemplate, 'template/requirements.yml', `plexus.* pins → ${next}`, (t) =>
-      bumpCollectionPin(t, next),
-    );
+  for (const { repo: name, rel } of COLLECTION_PIN_FILES) {
+    const r = repo(name);
+    if (r) await edit(r, rel, `plexus.* pins → ${next}`, (t) => bumpCollectionPin(t, next));
+  }
   for (const r of repos) {
     for (const f of await grep(r, WORKFLOW_REF, ['*.yml', '*.yaml', '*.jinja']))
       await edit(r, f, `workflow refs → @${next}`, (t) => bumpWorkflowRefs(t, next));
