@@ -14,7 +14,6 @@ const render = (answers: Record<string, unknown> = {}) => renderBundled(['repo-t
 const COMMON = [
   '.github/workflows/on_pr.yml',
   '.github/workflows/on_push.yml',
-  '.github/workflows/plx-update.yml',
   '.gitignore',
   'PLEXUS.md',
   'biome.json',
@@ -23,7 +22,6 @@ const COMMON = [
   'package.json',
   'packages/.gitkeep',
   'pnpm-workspace.yaml',
-  'renovate.json',
   'turbo.json',
 ];
 
@@ -68,8 +66,6 @@ test('the answers of a plain app repo are the questions’ defaults', async () =
     ci_registry: 'ghcr',
     ci_overlay: 'none',
     display_versions: false,
-    pr_reviewers: '',
-    update_max_age: 7,
   });
 });
 
@@ -103,12 +99,6 @@ test('a private packages scope is empty or like @acme', async () => {
 test('a scope with a trailing newline is refused', async () => {
   const { errors } = await render({ private_packages_scope: '@acme\n' });
   assert.equal(errors[0]?.question, 'private_packages_scope');
-});
-
-test('the days before a minor version is taken are zero or more', async () => {
-  assert.deepEqual((await render({ update_max_age: 0 })).errors, []);
-  const { errors } = await render({ update_max_age: -1 });
-  assert.equal(errors[0]?.question, 'update_max_age');
 });
 
 test('the major of a display version is 1 or higher', async () => {

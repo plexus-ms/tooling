@@ -16,7 +16,6 @@ const COMMON = [
   '.github/workflows/deploy.yml',
   '.github/workflows/on_commit.yml',
   '.github/workflows/on_pr.yml',
-  '.github/workflows/plx-update.yml',
   '.gitignore',
   'PLEXUS.md',
   'ansible-playbookw',
@@ -28,7 +27,6 @@ const COMMON = [
   'inventory/hosts.yml',
   'mise.toml',
   'platform.yml',
-  'renovate.json',
   'requirements.yml',
   'secrets.env',
 ];
@@ -66,8 +64,6 @@ test('the answers are the questions’ defaults, and the org follows the tenant'
     ci_strategy: 'github',
     ci_registry: 'ghcr',
     ci_overlay: 'none',
-    pr_reviewers: '',
-    update_max_age: 7,
   });
   const hybrid = await render({ ci_strategy: 'hybrid', github_org: 'acme-gh', alerts_email: 'ops@acme.example' });
   assert.equal(hybrid.answers.github_org, 'acme-gh');
@@ -83,11 +79,6 @@ test('the tenant is required, and the error carries its help', async () => {
     ['tenant', 'github_org'],
   );
   assert.match(result.errors[0]?.message ?? '', /Tenant slug/);
-});
-
-test('the days before a minor version is taken are zero or more', async () => {
-  assert.deepEqual((await render({ update_max_age: 0 })).errors, []);
-  assert.equal((await render({ update_max_age: -1 })).errors[0]?.question, 'update_max_age');
 });
 
 test('only a choice of the question is an answer', async () => {

@@ -65,26 +65,32 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, test } from 'node:test';
 import {
+  apply,
   Context,
   type FetchVersion,
   isClean,
+  newSite,
   type Options,
   type RecursiveOptions,
   realIo,
   type Summary,
+  setMarkerKeys,
   summarize,
+  templatesRoot,
   type UpdateOptions,
   update,
   updateRecursive,
   VERSIONED_REPOS,
 } from '@plexus-ms/lib';
+import { CURRENT, templatesBefore } from '../../lib/src/testing/before.ts';
 import { type ShipOptions, type ShipResult, ship } from './ship.ts';
 
 const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'plx-ship-')));
@@ -147,7 +153,7 @@ script(
   'mise',
   `echo "mise $* ignored=\${MISE_IGNORED_CONFIG_PATHS:-}" >> "$FAKE_LOG"
 case "$*" in "exec -- pnpm install"*) [ -z "\${FAKE_PNPM_FAIL:-}" ] || { echo "ERR_PNPM_FETCH_404 on purpose" >&2; exit 1; } ;; esac
-if [ "$1 $2" = "tasks ls" ]; then
+if [ "$1 \${2:-}" = "tasks ls" ]; then
   src="$(pwd -P)/mise.toml"; sep=; printf '['
   for task in $(cat mise.toml); do printf '%s{"name":"%s","source":"%s"}' "$sep" "$task" "$src"; sep=,; done
   echo ']'
@@ -772,6 +778,30 @@ test('happy path: tooling first, the npm wait, the rest, and no pull request in 
     opening: [],
     released: true,
   });
+});
+
+test('every pin of the templates this checkout bundles is stamped where the template lies, the updates workflow among them', async () => {
+  fixture('bundled-pins');
+  // Each file of the real templates that carries the version, at its own path below the fixture's
+  // templates, at the fixture's last version; its citations neutralised, since the fixture's
+  // compendium holds none of the modules they name and ship's preflight checks them.
+  const real = templatesRoot();
+  const carrying = readdirSync(real, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(real, join(entry.parentPath, entry.name)))
+    .filter((rel) => read(join(real, rel)).includes(CURRENT))
+    .sort();
+  assert.ok(carrying.includes('updates/files/.github/workflows/plx-update.yml.jinja'), carrying.join('\n'));
+  const at = (rel: string, version: string) =>
+    read(join(real, rel)).replaceAll(CURRENT, version).replaceAll('§', 'section').replaceAll('PLX-', 'PLX_');
+  const prim = up('tooling');
+  for (const rel of carrying) put(join(prim, 'templates', rel), at(rel, '0.1.0'));
+  commit(prim, 'the templates as this checkout holds them');
+  git(prim, 'push', '--quiet', 'origin', 'main');
+
+  const { error, out } = await run({ yes: true });
+  assert.equal(error, undefined, out);
+  for (const rel of carrying) assert.equal(read(join(prim, 'templates', rel)), at(rel, '0.2.0'), rel);
 });
 
 // ── the operator's loop over update: --recursive ────────────────────────────
@@ -1749,6 +1779,148 @@ test('update: a born-once file the old render holds and a site lacks stays missi
     () => onVersion('acme-web', '0.2.0', 'apps/site/layout.txt'),
     'both sides render it from the markers on the branch, so it is no birth',
   );
+});
+
+// ── a version that moves files from one template to another ────────────────
+// The real templates on both sides: a repo born from the repo templates of
+// 0.132.0 (lib's testing/before.ts, "fetched" as the made-up version 0.1.0)
+// takes the version this checkout bundles, which moved the files of
+// PLX-Updates into `updates`, and then adds `updates` on the update's branch
+// with `plx apply`, as whoever takes such a version does (Decisions § 6 of the
+// template composition).
+
+const BEFORE_MOVE = '0.1.0';
+const MOVED = ['.github/workflows/plx-update.yml', 'renovate.json'];
+
+/** The repo templates of 0.132.0, with their pins at this checkout's version, as the version the repo is on. */
+const fetchBefore: FetchVersion = async (_ctx, version, into) => {
+  FETCHED.push(version);
+  mkdirSync(into, { recursive: true });
+  return { plxTemplate: PLX_TEMPLATE, templates: templatesBefore(into) };
+};
+
+/** Every file of a checkout but git's own, by path: its text and whether it is executable. */
+function snapshot(dir: string): Record<string, { text: string; executable: boolean }> {
+  const files = git(dir, 'ls-files', '--cached', '--others', '--exclude-standard').split('\n').filter(Boolean);
+  return Object.fromEntries(
+    files.map((path) => [
+      path,
+      { text: read(join(dir, path)), executable: (statSync(join(dir, path)).mode & 0o111) !== 0 },
+    ]),
+  );
+}
+
+/**
+ * A repo born at 0.1.0 from the repo template `template` with `answers`, its
+ * `edits` committed on top, on main with an origin: its directory, and what it
+ * holds.
+ */
+async function bornBefore(template: string, answers: Record<string, unknown>, edits: (dir: string) => void) {
+  const name = `acme-${template}`;
+  const dir = join(WS, 'acme', template);
+  const root = templatesBefore(mkdtempSync(join(WS, 'before-')));
+  await newSite(new Context({ yes: true }, { ...realIo(), stderr: new PassThrough() }), {
+    dir,
+    templates: [template],
+    answers: { tenant: 'acme', pr_reviewers: 'alice', ...answers },
+    plxVersion: BEFORE_MOVE,
+    root,
+  });
+  git(dir, 'checkout', '--quiet', '-B', 'main');
+  commit(dir, 'born');
+  edits(dir);
+  commit(dir, 'local edits');
+  withOrigin(dir, name);
+  return { dir, name, start: snapshot(dir) };
+}
+
+/** On a clone of the update's branch: `updates` added to the root marker's templates, then `plx apply`. */
+async function addUpdates(name: string, template: string) {
+  const human = join(WS, `human-${name}`);
+  git(WS, 'clone', '--quiet', '--branch', `plexus/${CURRENT}`, remote(name), human);
+  put(join(human, 'PLEXUS.md'), setMarkerKeys(read(join(human, 'PLEXUS.md')), { templates: [template, 'updates'] }));
+  const ctx = new Context({ yes: true }, { ...realIo(), stderr: new PassThrough() });
+  return { human, applied: await apply(ctx, { repo: human, plxVersion: CURRENT }) };
+}
+
+for (const [template, answers, edits] of [
+  [
+    'repo-turbo',
+    { publishes_packages: true },
+    (dir: string) => {
+      const onPr = join(dir, '.github/workflows/on_pr.yml');
+      put(onPr, read(onPr).replace('  pull_request:\n', '  pull_request:\n    types: [opened, synchronize]\n'));
+      put(join(dir, 'mise.toml'), `${read(join(dir, 'mise.toml'))}\n[tasks.mine]\nrun = "echo mine"\n`);
+    },
+  ],
+  [
+    'repo-operations',
+    {},
+    (dir: string) => {
+      put(join(dir, 'inventory/hosts.yml'), `${read(join(dir, 'inventory/hosts.yml'))}# our hosts\n`);
+    },
+  ],
+] as const)
+  test(`update: ${template} loses the files updates now holds, and adding updates on the branch gives back the repo as it was`, async () => {
+    fixture(`move-${template}`);
+    const { dir, name, start } = await bornBefore(template, answers, edits);
+    for (const path of MOVED) assert.ok(path in start, `born with ${path}`);
+
+    const { result, error, out } = await runUpdate(
+      { yes: true },
+      { repo: dir, plxVersion: CURRENT, templates: templatesRoot(), fetch: fetchBefore, to: CURRENT },
+    );
+    assert.equal(error, undefined, out);
+    assert.deepEqual(FETCHED, [BEFORE_MOVE], 'the old side is the version the repo is on');
+    assert.deepEqual(result?.conflicted, [], out);
+    for (const path of MOVED) assert.throws(() => onVersion(name, CURRENT, path), `${path} deleted on the branch`);
+    const marker = onVersion(name, CURRENT, 'PLEXUS.md');
+    assert.match(marker, new RegExp(`^---\\nversion: ${CURRENT}\\ntemplates: \\[${template}\\]\\n`));
+    assert.match(marker, /\npr_reviewers: alice\n/, 'the answers stay in the marker');
+    assert.equal(pull(name, CURRENT, '.reviewers'), 'alice', 'and are read');
+    if (template === 'repo-turbo') {
+      const onPr = onVersion(name, CURRENT, '.github/workflows/on_pr.yml');
+      assert.doesNotMatch(onPr, /^ {2}changeset:$/m, "no job writes the bot's changesets without updates");
+      assert.match(onPr, /types: \[opened, synchronize\]/, 'the local edit merged');
+    }
+
+    const { human, applied } = await addUpdates(name, template);
+    assert.equal(applied.conflicted, 0);
+    const end = snapshot(human);
+    const expected = { ...start };
+    expected['PLEXUS.md'] = {
+      text: setMarkerKeys(start['PLEXUS.md']?.text ?? '', { version: CURRENT, templates: [template, 'updates'] }),
+      executable: false,
+    };
+    const workflow = start[MOVED[0] ?? ''];
+    expected[MOVED[0] ?? ''] = {
+      executable: false,
+      text: (workflow?.text ?? '').replace(`templates/${template}: edit`, 'templates/updates: edit'),
+    };
+    assert.deepEqual(end, expected);
+  });
+
+test('update: a moved file the repo edited is kept by the update, and meets the template again as a conflict when updates is added', async () => {
+  fixture('move-edited');
+  const { dir, name } = await bornBefore('repo-turbo', { publishes_packages: true }, (dir) => {
+    put(join(dir, 'renovate.json'), read(join(dir, 'renovate.json')).replace('\n}', ',\n  "labels": ["deps"]\n}'));
+  });
+  const { result, error, out } = await runUpdate(
+    { yes: true },
+    { repo: dir, plxVersion: CURRENT, templates: templatesRoot(), fetch: fetchBefore, to: CURRENT },
+  );
+  assert.equal(error, undefined, out);
+  assert.deepEqual(result?.conflicted, ['repo-turbo']);
+  assert.match(onVersion(name, CURRENT, 'renovate.json'), /"labels": \["deps"\]/, 'kept as edited, no marker');
+  assert.throws(() => onVersion(name, CURRENT, MOVED[0] ?? ''), 'the unedited one is deleted');
+  assert.match(pull(name, CURRENT, '.body'), /^- At the root: `renovate\.json`\.$/m, 'and named as kept');
+
+  // Both sides now add it: merged against an empty base, the edit and the template's lines between markers.
+  const { human, applied } = await addUpdates(name, 'repo-turbo');
+  assert.equal(applied.conflicted, 1);
+  const merged = read(join(human, 'renovate.json'));
+  assert.match(merged, /^<<<<<<< current\n[\s\S]*"labels": \["deps"\][\s\S]*>>>>>>> new render$/m);
+  assert.ok(existsSync(join(human, MOVED[0] ?? '')), 'the unedited one is back');
 });
 
 test('update: a repo that still tracks an answers file is refused, pointing to the crossover runbook', async () => {

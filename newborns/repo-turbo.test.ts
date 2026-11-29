@@ -1,7 +1,7 @@
-// A newborn repo of the Turborepo template passes its own `verify`, in each
-// shape that changes what is generated: an app repo, a package repo, each also
-// with the tenant's private packages, and an app repo also with display
-// versions. In an app repo a verb scopes to an app or a package by name, with
+// A newborn repo of the Turborepo template, born as a repo is with updates
+// beside its template, passes its own `verify`, in each shape that changes
+// what is generated: an app repo, a package repo, each also with the tenant's
+// private packages, and an app repo also with display versions. In an app repo a verb scopes to an app or a package by name, with
 // what it depends on, and refuses an unknown one. A package repo also has what
 // a release needs: a workspace package with a pending changeset passes
 // `verify`, scoped to it by name, and `changeset version` takes the changeset
@@ -22,7 +22,7 @@ before(async () => {
 after(close);
 
 const newborn = (name: string, answers: Record<string, string> = {}) =>
-  born(join(here, name), ['repo-turbo'], { tenant: 'acme', ...answers });
+  born(join(here, name), ['repo-turbo', 'updates'], { tenant: 'acme', ...answers });
 
 const read = (dir: string, file: string) => readFileSync(join(dir, file), 'utf8');
 

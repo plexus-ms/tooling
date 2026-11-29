@@ -8,9 +8,9 @@
 // otherwise the repo rests and says why. The pull request asks the users the
 // root marker's answer pr_reviewers names for a review, or those --reviewer names
 // instead (repeatable or comma-separated; an empty one asks nobody), once,
-// when it is opened. Mounted by the templates'
-// plx-update.yml on a schedule in the tenant's own CI, and run by hand from a
-// checkout otherwise; the checkout itself is never touched.
+// when it is opened. Mounted by the plx-update.yml of the template updates on
+// a schedule in the tenant's own CI, and run by hand from a checkout
+// otherwise; the checkout itself is never touched.
 //
 // -r (--recursive) does the same in every repo generated from the templates
 // under the directory, at any depth, with the same options for each: the

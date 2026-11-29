@@ -6,24 +6,25 @@
 // PLEXUS.md, tracked or not (a repo just born has committed nothing), it is a
 // new app, rendered with the root's answers plus the given ones, and refused
 // where the root lists templates and is on another version than this plx or
-// names none; anywhere else it is a
-// new repo. The templates are the ones this
+// names none; anywhere else it is a new repo. The templates are the ones this
 // plx bundles, named as the directories of `templates/` are (repo-turbo,
-// repo-operations, app-nextjs). Answers come as `-a key=value`, repeatable,
-// and as a JSON object in a file (`--answers`); a flag wins over the file, a
-// value is cast to its question's type. Nothing is ever asked: a missing
-// answer fails the run, listing every missing question with its help. A given
-// answer that no template asks is named and ignored.
+// repo-operations, app-nextjs, updates). A repo is born from its repo
+// template with `updates` beside it, which a repo may also go without.
+// Answers come as `-a key=value`, repeatable, and as a JSON object in a file
+// (`--answers`); a flag wins over the file, a value is cast to its question's
+// type. Nothing is ever asked: a missing answer fails the run, listing every
+// missing question with its help. A given answer that no template asks is
+// named and ignored.
 //
 // The result is `<repo|app> <dir>` and one `+ <path>` line per file written,
 // as data under --json; the birth commands the templates declare run in the
 // directory after the files are written, each printed before it runs. A dry
 // run writes and runs nothing and prints the same. Nothing is committed.
 //
-//   plx new ~/dev/acme/web repo-turbo -a tenant=acme
+//   plx new ~/dev/acme/web repo-turbo updates -a tenant=acme
 //   plx new ~/dev/acme/web/apps/shop app-nextjs -a name=shop -a profile=stateful
-//   plx new ./ops repo-operations --answers ops.json
-//   plx -n new ./web repo-turbo -a tenant=acme      # what it would write and run
+//   plx new ./ops repo-operations updates --answers ops.json
+//   plx -n new ./web repo-turbo updates -a tenant=acme      # what it would write and run
 import { resolve } from 'node:path';
 import { type Context, type Created, newSite, UsageError } from '@plexus-ms/lib';
 import type { Command } from 'commander';

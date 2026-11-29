@@ -310,12 +310,12 @@ test('a directory inside a repo whose root has no marker is a new repo of its ow
 // The two sites the verb exists for, from the bundled templates.
 const bundled = createRequire(import.meta.url)('../package.json') as { version: string };
 
-test('a repo from repo-turbo and an app from app-nextjs in it: the trees and the markers, and the newborn repo passes the doctor', async () => {
+test('a repo from repo-turbo with updates beside it and an app from app-nextjs in it: the trees and the markers, and the newborn repo passes the doctor', async () => {
   const target = scratch.fresh('turbo');
   const { ctx, ran } = recording();
   const repo = await newSite(ctx, {
     dir: target,
-    templates: ['repo-turbo'],
+    templates: ['repo-turbo', 'updates'],
     answers: { tenant: 'acme' },
     plxVersion: bundled.version,
     root: templatesRoot(),
@@ -351,8 +351,10 @@ test('a repo from repo-turbo and an app from app-nextjs in it: the trees and the
     ],
   );
   const marker = text(target, 'PLEXUS.md');
-  assert.match(marker, new RegExp(`^---\\nversion: ${bundled.version}\\ntemplates: \\[repo-turbo\\]\\n`));
+  assert.match(marker, new RegExp(`^---\\nversion: ${bundled.version}\\ntemplates: \\[repo-turbo, updates\\]\\n`));
   assert.match(marker, /\nci_strategy: github\n/);
+  assert.match(marker, /\npr_reviewers: ""\n/);
+  assert.match(marker, /\nupdate_max_age: 7\n/);
   assert.match(marker, /\ntenant: acme\n/);
 
   // The birth commands were faked, so the repo is made a git repo here: the app finds its repo by git.

@@ -40,7 +40,7 @@ jobs:
           echo "NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/npmrc" >> "$GITHUB_ENV"{% endraw %}{% endif %}{% raw %}
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec changeset status --since=origin/main
-
+{% endraw %}{% if 'updates' in _templates %}{% raw %}
   changeset:
     if: ${{ startsWith(github.head_ref, 'renovate/') }}
     uses: plexus-ms/tooling/.github/workflows/_changeset.yml@0.132.0
@@ -50,7 +50,7 @@ jobs:
     secrets:
       gh-private-key: ${{ secrets.GH_PRIVATE_KEY }}
       op-service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-{% endraw %}{% else %}{% raw %}name: on_pr
+{% endraw %}{% endif %}{% else %}{% raw %}name: on_pr
 
 # Generated from plexus-ms/tooling, templates/repo-turbo: edit the template, never this file.
 # An app repo's pull-request mount, check then verify (§ 2 PLX-Delivery).

@@ -1,6 +1,6 @@
 {% raw %}name: plx-update
 
-# Generated from plexus-ms/tooling, templates/repo-operations: edit the template, never this file.
+# Generated from plexus-ms/tooling, templates/updates: edit the template, never this file.
 # Mounts the update verb, `plx update` (§ 3 PLX-Updates).
 
 on:
@@ -27,4 +27,5 @@ jobs:
     secrets:
       gh-private-key: ${{ secrets.GH_PRIVATE_KEY }}
       op-service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-{%- endraw %}
+{%- endraw %}{% if 'repo-operations' not in _templates %}
+{% endif %}
