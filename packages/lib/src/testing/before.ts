@@ -13,9 +13,9 @@
 //
 // which makes the same bytes again with the same git; `gunzip -c` of it piped
 // to `git get-tar-commit-id` names the commit. It is an archive and not a tree
-// of files so that nothing reads it for a template of this checkout: ship
-// stamps every pin it finds in a tracked `.jinja` file, Biome would take a
-// `biome.json` for a configuration of its own.
+// of files so that nothing takes it for templates of this checkout: ship
+// stamps the version into every tracked `.jinja`, `.yml` and `.toml` file that
+// holds a pin, and Biome lints every file outside `templates/`.
 //
 // Its version pins are moved, where it is unpacked, to the version the
 // templates of this checkout carry, the version of this workspace's packages,
