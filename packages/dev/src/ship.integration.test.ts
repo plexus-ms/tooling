@@ -68,7 +68,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, test } from 'node:test';
 import {
@@ -80,11 +80,13 @@ import {
   realIo,
   type Summary,
   summarize,
+  templatesRoot,
   type UpdateOptions,
   update,
   updateRecursive,
   VERSIONED_REPOS,
 } from '@plexus-ms/lib';
+import { CURRENT } from '../../lib/src/testing/before.ts';
 import { type ShipOptions, type ShipResult, ship } from './ship.ts';
 
 const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'plx-ship-')));
@@ -772,6 +774,30 @@ test('happy path: tooling first, the npm wait, the rest, and no pull request in 
     opening: [],
     released: true,
   });
+});
+
+test('every pin of the templates this checkout bundles is stamped where the template lies, the updates workflow among them', async () => {
+  fixture('bundled-pins');
+  // Each file of the real templates that carries the version, at its own path below the fixture's
+  // templates, at the fixture's last version; its citations neutralised, since the fixture's
+  // compendium holds none of the modules they name and ship's preflight checks them.
+  const real = templatesRoot();
+  const carrying = readdirSync(real, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(real, join(entry.parentPath, entry.name)))
+    .filter((rel) => read(join(real, rel)).includes(CURRENT))
+    .sort();
+  assert.ok(carrying.includes('updates/files/.github/workflows/plx-update.yml.jinja'), carrying.join('\n'));
+  const at = (rel: string, version: string) =>
+    read(join(real, rel)).replaceAll(CURRENT, version).replaceAll('§', 'section').replaceAll('PLX-', 'PLX_');
+  const prim = up('tooling');
+  for (const rel of carrying) put(join(prim, 'templates', rel), at(rel, '0.1.0'));
+  commit(prim, 'the templates as this checkout holds them');
+  git(prim, 'push', '--quiet', 'origin', 'main');
+
+  const { error, out } = await run({ yes: true });
+  assert.equal(error, undefined, out);
+  for (const rel of carrying) assert.equal(read(join(prim, 'templates', rel)), at(rel, '0.2.0'), rel);
 });
 
 // ── the operator's loop over update: --recursive ────────────────────────────
