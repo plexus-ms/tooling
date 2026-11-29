@@ -353,7 +353,7 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
   const marker = text(target, 'PLEXUS.md');
   assert.match(marker, new RegExp(`^---\\nversion: ${bundled.version}\\ntemplates: \\[repo-turbo, updates\\]\\n`));
   assert.match(marker, /\nci_strategy: github\n/);
-  assert.match(marker, /\npr_reviewers: ''\n/);
+  assert.match(marker, /\npr_reviewers: ""\n/);
   assert.match(marker, /\nupdate_max_age: 7\n/);
   assert.match(marker, /\ntenant: acme\n/);
 
