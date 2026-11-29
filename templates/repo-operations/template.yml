@@ -48,17 +48,6 @@ questions:
     default: ""
     when: "{{ ci_strategy == 'hybrid' }}"
 
-  pr_reviewers:
-    type: str
-    help: "GitHub logins asked to review the pull requests that wait for a human, the update bot's and plx update's alike, comma-separated (empty: none); a pull request the bot merges itself asks nobody unless its checks fail"
-    default: ""
-
-  update_max_age:
-    type: int
-    help: "How old, in days, the oldest Plexus version this repo has not taken must be before it takes a minor one (§ 3 PLX-Updates): a patch is taken at once, a major only when asked; 0 takes every version, and more than 30 is discouraged"
-    default: 7
-    validator: "{% if update_max_age < 0 %}A number of days, zero or more{% endif %}"
-
 policies:
   # The marker is born once: its body is the repo's own prose, which an update would conflict with, and
   # its frontmatter is plx's.
