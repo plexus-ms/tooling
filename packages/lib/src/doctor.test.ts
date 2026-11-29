@@ -1488,6 +1488,16 @@ test("repo-turbo's major is a question of a repo with display versions, and a nu
     ]);
 });
 
+test('the reviewers and the interval are answers of updates: beside repo-turbo alone each is a finding', async () => {
+  const answers = 'pr_reviewers: alice\nupdate_max_age: 3\n';
+  assert.deepEqual(await problemsOf(turboMarker(answers)), [
+    UNKNOWN_ROOT('pr_reviewers'),
+    UNKNOWN_ROOT('update_max_age'),
+  ]);
+  const listed = marked(`---\nversion: 0.130.0\ntemplates: [repo-turbo, updates]\ntenant: plexus\n${answers}---\n`);
+  assert.deepEqual(await problemsOf(listed), []);
+});
+
 // --- the version, the root's resolved answers, who is named, and when the bundle is read ------
 
 const CROSSED = { '/ws/web': ['PLEXUS.md', 'mise.toml', 'apps/site/docker/compose.yaml'] };
