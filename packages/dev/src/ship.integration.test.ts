@@ -1902,7 +1902,7 @@ for (const [template, answers, edits] of [
 
 test('update: a moved file the repo edited is kept by the update, and meets the template again as a conflict when updates is added', async () => {
   fixture('move-edited');
-  const { dir, name } = await bornBefore('repo-turbo', {}, (dir) => {
+  const { dir, name } = await bornBefore('repo-turbo', { publishes_packages: true }, (dir) => {
     put(join(dir, 'renovate.json'), read(join(dir, 'renovate.json')).replace('\n}', ',\n  "labels": ["deps"]\n}'));
   });
   const { result, error, out } = await runUpdate(
@@ -1913,7 +1913,7 @@ test('update: a moved file the repo edited is kept by the update, and meets the 
   assert.deepEqual(result?.conflicted, ['repo-turbo']);
   assert.match(onVersion(name, CURRENT, 'renovate.json'), /"labels": \["deps"\]/, 'kept as edited, no marker');
   assert.throws(() => onVersion(name, CURRENT, MOVED[0] ?? ''), 'the unedited one is deleted');
-  assert.match(pull(name, CURRENT, '.body'), /^- At `\.`: `renovate\.json`\.$/m, 'and named as kept');
+  assert.match(pull(name, CURRENT, '.body'), /^- At the root: `renovate\.json`\.$/m, 'and named as kept');
 
   // Both sides now add it: merged against an empty base, the edit and the template's lines between markers.
   const { human, applied } = await addUpdates(name, 'repo-turbo');
