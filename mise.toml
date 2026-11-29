@@ -54,14 +54,14 @@ description = "Build the packages (the collection and the workflows ship as sour
 run = "turbo run build"
 
 [tasks.verify]
-depends = ["lint", "check", "test", "parity"]
+depends = ["lint", "check", "test", "newborn"]
 description = "Perform all steps that verify code quality"
 
 # The upstream's verb (§ 1.5 PLX)
 
 [tasks.ship]
-depends = ["build"]
-description = "Cut the version from this checkout's own build: plx-dev ship over the workspace this checkout sits in (plexus-ms/tooling under it)"
+depends = ["build", "newborn"]
+description = "Cut the version from this checkout's own build, after every template has passed as a newborn: plx-dev ship over the workspace this checkout sits in (plexus-ms/tooling under it)"
 # Never a published package: the tool that releases the version is the code at
 # main, built here, so it cannot lag behind the release it cuts. Flags follow
 # `--`: `mise ship -- -n` previews, `mise ship -- -y` runs unattended.
@@ -89,13 +89,16 @@ run = "biome check ${usage_write:+--write} --no-errors-on-unmatched $usage_paths
 depends = ["check-js", "check-ops", "check-requirements"]
 description = "Run static checks on the codebase: the packages, the workflows, the collection, the citations"
 
-[tasks.parity]
-depends = ["install"]
-description = "The parity ring: the engine renders and updates the three templates as copier does; scaffolding the cutover deletes with copier (parity/parity.test.ts)"
+[tasks.newborn]
+depends = ["build"]
+description = "Each template as a newborn: created by plx new from this checkout's build, birth commands included, and its own verify run (newborns/)"
 hide = true
-# Never a turbo task, so never cached: what it compares with is the template
-# repos, which are not files of this repo. It clones them on every run.
-run = "node --test parity/*.test.ts"
+# Never a turbo task, so never cached: what it exercises is the network (the
+# tools a newborn installs). The packages of this workspace are packed once and
+# served to the newborns by a registry of the run's own, so a newborn runs the
+# plx being cut, also where its version is not on npm yet (newborns/helpers.ts).
+env = { NEWBORN_TARBALLS = "{{config_root}}/node_modules/.cache/newborn-tarballs" }
+run = ["node newborns/pack.ts", "node --test newborns/*.test.ts"]
 
 [tasks.check-js]
 depends = ["install"]

@@ -92,11 +92,10 @@ import { basename, join } from 'node:path';
 import { CROSSOVER_RUNBOOK } from './apply.ts';
 import { type Consumer, findRepos } from './consumers.ts';
 import type { Context } from './context.ts';
-import { ANSWERS_FILE } from './copier.ts';
-import { crossedOver } from './doctor.ts';
 import { run } from './effects.ts';
 import { detailOf, ExecError } from './io.ts';
 import { MARKER_FILE } from './marker.ts';
+import { ANSWERS_FILE, crossedOver } from './model.ts';
 import { maxAgeOf, type Need, needOf, type Release } from './need.ts';
 import { overview } from './overview.ts';
 import {
@@ -110,7 +109,7 @@ import {
   versionBranch,
 } from './pull.ts';
 import { findSites, type MarkerSite, siteAnswers } from './sites.ts';
-import { planSync, type Source } from './sync.ts';
+import { planSync, type Source, type Templates } from './sync.ts';
 import { type SiteResult, type Taken, takeVersion } from './take.ts';
 import { COMPENDIUM, compareVersions, isPlexusVersion, preflightForge, UsageError } from './version.ts';
 import { type FetchVersion, templatesOf } from './versionTemplates.ts';
@@ -304,13 +303,16 @@ export async function update(ctx: Context, options: UpdateOptions, known?: Known
         opener: '`plx update`',
         why: need.why,
         sites: (ctx, consumer, dir) =>
-          renderSites(
-            ctx,
-            consumer,
-            dir,
-            { from: on.version, to: version, scratch: join(scratch, 'versions') },
-            options,
-          ),
+          renderSites(ctx, consumer, dir, { from: on.version, to: version }, async () => {
+            const of = (v: string) =>
+              templatesOf(ctx, v, {
+                plxVersion: options.plxVersion,
+                scratch: join(scratch, 'versions'),
+                ...(options.templates ? { bundled: options.templates } : {}),
+                ...(options.fetch ? { fetch: options.fetch } : {}),
+              });
+            return { old: await of(on.version), new: await of(version) };
+          }),
         ...(reviewers ? { reviewers } : {}),
       });
       return { repo: name, version, kind: 'taken', taken };
@@ -331,7 +333,7 @@ export async function update(ctx: Context, options: UpdateOptions, known?: Known
  * a copier answers file there, any marker that cannot be read, and a root
  * marker that names no version.
  */
-async function versionOn(
+export async function versionOn(
   ctx: Context,
   consumer: Consumer,
   ref: string,
@@ -361,14 +363,18 @@ async function versionOn(
  * worktree `dir`: every marker that lists at least one template, rendered at
  * `from` and at `to` and merged, the root rendered for its answers whatever it
  * lists, the defaults and the version written into the markers. What became of
- * each site is what the merge reported.
+ * each site is what the merge reported. `templates` yields the two sides; it
+ * is asked once the step has said which versions it takes, so that a fetch
+ * follows the line that names them. The maintainers' preview of an unreleased
+ * version (preview.ts of @plexus-ms/dev) gives the new side as the templates
+ * of its own checkout.
  */
-async function renderSites(
+export async function renderSites(
   ctx: Context,
   consumer: Consumer,
   dir: string,
-  versions: { from: string; to: string; scratch: string },
-  options: UpdateOptions,
+  versions: { from: string; to: string },
+  templates: () => Promise<{ old: Templates; new: Templates }>,
 ): Promise<SiteResult[]> {
   const sites = await findSites(ctx, dir, 'HEAD');
   const sourceOf = (site: MarkerSite): Source => ({
@@ -387,14 +393,7 @@ async function renderSites(
     .filter((s) => s.dir !== '.')
     .map((s) => ({ dir: s.dir, templates: s.config?.templates ?? [], answers: s.config?.answers ?? {} }));
   ctx.say(`→ ${consumer.rel}: the templates of ${versions.from} and ${versions.to}, merged`);
-  const of = (version: string) =>
-    templatesOf(ctx, version, {
-      plxVersion: options.plxVersion,
-      scratch: versions.scratch,
-      ...(options.templates ? { bundled: options.templates } : {}),
-      ...(options.fetch ? { fetch: options.fetch } : {}),
-    });
-  const plan = await planSync(ctx, dir, { old: await of(versions.from), new: await of(versions.to) }, sides, {
+  const plan = await planSync(ctx, dir, await templates(), sides, {
     labels: { old: `the templates of ${versions.from}`, new: `the templates of ${versions.to}` },
     siblings,
     version: versions.to,
@@ -409,7 +408,11 @@ async function renderSites(
       .filter((e) => e.outcome === 'conflicted' && !dropped.includes(e.path))
       .map((e) => inRepo(e.path));
     const conflicted = conflicts.length + kept.length > 0;
-    ctx.say(conflicted ? `  ✗ CONFLICTS at ${rel}, committed with their markers` : `  ✓ merged clean: ${rel}`);
+    ctx.say(
+      conflicted
+        ? `  ✗ CONFLICTS at ${rel}, ${ctx.dryRun ? 'to be committed' : 'committed'} with their markers`
+        : `  ✓ merged clean: ${rel}`,
+    );
     for (const path of kept) ctx.say(`    kept although ${versions.to} drops it, since it was edited here: ${path}`);
     return { rel, dir: s.dir, outcome: conflicted ? 'conflicted' : 'clean', conflicts, kept };
   });

@@ -332,22 +332,47 @@ test('checkRepo holds violations against the baseline, and the baseline against 
   ]);
 });
 
-test('checkRepo checks the file headers of a template, and only under its subdirectory', async () => {
+test('checkRepo checks the file headers of the templates, and only under their files', async () => {
   const header = (n: number) => `${Array.from({ length: n }, (_, i) => `# ${i}`).join('\n')}\nkey: 1\n`;
   const tree: Tree = {
     t: {
-      'copier.yml': '_subdirectory: template\n\ntenant:\n  type: str\n',
       'mise.toml': header(5),
-      template: { 'ok.yml': header(2), 'long.yml.jinja': header(3) },
+      templates: {
+        site: {
+          'template.yml': header(5),
+          files: { 'ok.yml': header(2), 'long.yml.jinja': header(3) },
+        },
+      },
     },
   };
   const check = await checkRepo(new Context({}, checkout(tree, 't')), '/t');
   assert.equal(check.kind, 'template');
   assert.deepEqual(check.defects, [
-    '✗ template/long.yml.jinja: line 1: 3 header comment lines; a template file opens with at most 2, and the rest lives in the compendium',
+    '✗ templates/site/files/long.yml.jinja: line 1: 3 header comment lines; a template file opens with at most 2, and the rest lives in the compendium',
   ]);
-  (tree.t as Tree).template = { 'ok.yml': header(2), 'long.yml.jinja': header(2) };
+  const site = (tree.t as Tree).templates as Tree;
+  (site.site as Tree).files = { 'ok.yml': header(2), 'long.yml.jinja': header(2) };
   assert.deepEqual((await checkRepo(new Context({}, checkout(tree, 't')), '/t')).defects, []);
+});
+
+test('only a manifest directly below templates/ makes a repo a template repo, and only files directly below a template’s files/ are linted', async () => {
+  const long = '# 0\n# 1\n# 2\nkey: 1\n';
+  const check = async (tree: Tree) => checkRepo(new Context({}, checkout({ t: tree }, 't')), '/t');
+  // A manifest deeper down is no template's.
+  const deeper = await check({ templates: { a: { b: { 'template.yml': 'name: b\n', files: { 'long.yml': long } } } } });
+  assert.equal(deeper.kind, 'repo');
+  assert.deepEqual(deeper.defects, []);
+  // `files/` of something that is no template of the repo: not linted, nor a `templates/` below another directory.
+  const stray = await check({
+    templates: { a: { 'template.yml': 'name: a\n', other: { files: { 'long.yml': long } } } },
+    docs: { templates: { a: { files: { 'long.yml': long } } } },
+  });
+  assert.equal(stray.kind, 'template');
+  assert.deepEqual(stray.defects, []);
+  // No manifest, no template: the same file is nobody's header.
+  const none = await check({ templates: { a: { files: { 'long.yml': long } } } });
+  assert.equal(none.kind, 'repo');
+  assert.deepEqual(none.defects, []);
 });
 
 test('checkRepo in a tenant repo, no compendium in reach, resolves citations against the index plx carries', async () => {

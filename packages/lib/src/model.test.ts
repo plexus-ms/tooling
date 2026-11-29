@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { type Directory, holdsApp, unitsOf } from './model.ts';
+import { crossedOver, type Directory, holdsApp, isNotable, unitsOf } from './model.ts';
 
 const dir = (path: string, facets: Partial<Directory> = {}, children: Directory[] = []): Directory => ({
   name: path.split('/').pop() ?? path,
@@ -44,7 +44,7 @@ test('a repo is a git root, an app one of the apps the walk found for its neares
 });
 
 test('what a unit is follows from where it sits, never from what a marker says', () => {
-  const ops = { copier: { src: 'gh:plexus-ms/template-repo-operations', answers: {} } };
+  const ops = { config: { templates: ['repo-operations'], deviations: [], answers: {} } };
   const tree = dir('/ws', {}, [
     dir('/ws/ops', { ...git, ...marker, ...ops, apps: ['/ws/ops/apps/id'] }, [
       dir('/ws/ops/apps', {}, [dir('/ws/ops/apps/id', marker)]),
@@ -68,7 +68,7 @@ test('what a unit is follows from where it sits, never from what a marker says',
   );
 });
 
-test('the operations repo is the one whose answers file or whose marker names the operations template', () => {
+test('the operations repo is the one whose marker names the operations template', () => {
   const crossed = { config: { templates: ['repo-operations'], deviations: [], answers: {} } };
   const other = { config: { templates: ['repo-turbo', 'updates'], deviations: [], answers: {} } };
   const tree = dir('/ws', {}, [
@@ -90,4 +90,17 @@ test('an app holds something besides dotfiles, and no checkout of its own', () =
   assert.equal(holdsApp(entries()), false, 'empty');
   assert.equal(holdsApp(entries('.gitkeep')), false, 'only a dotfile');
   assert.equal(holdsApp(entries('.git', 'PLEXUS.md')), false, 'a checkout of its own');
+});
+
+test('a repo has crossed over when git tracks no answers file in it, at any depth, and only a tracked file counts', () => {
+  assert.equal(crossedOver(['PLEXUS.md', 'apps/a/PLEXUS.md']), true);
+  assert.equal(crossedOver(), true, 'outside a checkout there is nothing tracked');
+  assert.equal(crossedOver(['PLEXUS.md', '.copier-answers.yml']), false);
+  assert.equal(crossedOver(['apps/a/.copier-answers.yml']), false);
+  assert.equal(crossedOver(['docs/.copier-answers.yml.md']), true, 'a file of another name');
+});
+
+test('a directory that has not crossed over is notable', () => {
+  assert.equal(isNotable(dir('/ws/x', { uncrossed: true })), true);
+  assert.equal(isNotable(dir('/ws/x')), false);
 });

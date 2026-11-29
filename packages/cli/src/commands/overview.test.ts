@@ -4,14 +4,14 @@ import type { Directory } from '@plexus-ms/lib';
 import { style } from '../style.ts';
 import { renderTree } from './overview.ts';
 
-test('renderTree draws the tree with one annotation per facet', () => {
+test('renderTree draws the tree with one annotation per facet, the version from the root marker and the templates from the markers', () => {
   const web: Directory = {
     name: 'web',
     path: '/ws/web',
     gitRoot: true,
     git: { branch: 'develop', dirty: true, remote: 'gh:t/web' },
-    copier: { commit: '0.62.0', src: 'https://github.com/plexus-ms/preset-repo-web.git', answers: {} },
     declaration: { deviations: [], body: '' },
+    config: { version: '0.64.0', templates: ['repo-turbo'], deviations: [], answers: {} },
     pin: '0.63.0',
     apps: ['/ws/web/apps/shop', '/ws/web/apps/site'],
     children: [
@@ -23,6 +23,7 @@ test('renderTree draws the tree with one annotation per facet', () => {
             name: 'shop',
             path: '/ws/web/apps/shop',
             declaration: { profile: 'stateful', deviations: [], body: '' },
+            config: { templates: ['app-nextjs'], deviations: [], answers: { profile: 'stateful' } },
             children: [],
           },
           { name: 'site', path: '/ws/web/apps/site', problems: ['PLEXUS.md: no frontmatter'], children: [] },
@@ -37,21 +38,39 @@ test('renderTree draws the tree with one annotation per facet', () => {
     children: [
       web,
       { name: 'locked', path: '/ws/locked', unreadable: 'EACCES', children: [] },
-      { name: 'tpl', path: '/ws/tpl', template: {}, children: [] },
+      {
+        name: 'old',
+        path: '/ws/old',
+        gitRoot: true,
+        uncrossed: true,
+        declaration: { deviations: [], body: '' },
+        pin: '0.62.0',
+        children: [],
+      },
+      // Lists no template: nothing to show of them.
+      {
+        name: 'bare',
+        path: '/ws/bare',
+        gitRoot: true,
+        declaration: { deviations: [], body: '' },
+        config: { templates: [], deviations: [], answers: {} },
+        children: [],
+      },
     ],
   };
   assert.equal(
     renderTree(root, style(false)),
     [
       'ws/',
-      '├─ web/ [develop* → gh:t/web] [copier 0.62.0 ← gh:plexus-ms/preset-repo-web] [repo 0.63.0]',
+      '├─ web/ [develop* → gh:t/web] [repo 0.64.0] [templates repo-turbo]',
       '│  └─ apps/',
-      '│     ├─ shop/ [app stateful]',
+      '│     ├─ shop/ [app stateful] [templates app-nextjs]',
       // An app without a readable marker is an app all the same, as doctor finds it.
       '│     ├─ site/ [app] [! PLEXUS.md: no frontmatter]',
       '│     └─ z/ [symbolic link, not followed]',
       '├─ locked/ [! cannot be read: EACCES]',
-      '└─ tpl/ [template untagged]',
+      '├─ old/ [not crossed over, pins plx 0.62.0]',
+      '└─ bare/ [repo]',
     ].join('\n'),
   );
 });

@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { pathsOf, renderBundled, textOf } from './testing/bundled.ts';
+import { generatedFrom, pathsOf, renderBundled, textOf } from './testing/bundled.ts';
+
+/** The tools a `mise.toml` pins, by key, in order. */
+const toolsOf = (mise: string): string[] =>
+  (/^\[tools\]\n([^[]*)/m.exec(mise)?.[1] ?? '')
+    .split('\n')
+    .map((line) => /^("[^"]+"|[\w-]+) = /.exec(line)?.[1] ?? '')
+    .filter(Boolean);
 
 const render = (answers: Record<string, unknown> = {}) =>
   renderBundled(['repo-operations'], { tenant: 'acme', ...answers });
@@ -102,7 +109,7 @@ test('the marker is written once, and without frontmatter, which plx writes', as
 });
 
 test('no answers file is rendered', async () => {
-  assert.ok(![...(await render()).files.keys()].some((path) => path.includes('copier')));
+  assert.ok(![...(await render()).files.keys()].some((path) => path.includes('answers')));
 });
 
 test('a new repo is born with git and mise', async () => {
@@ -114,4 +121,29 @@ test('a new repo is born with git and mise', async () => {
       ['mise', 'install'],
     ],
   );
+});
+
+test('the repo keeps Python and uv, which Ansible is built through', async () => {
+  const mise = textOf(await render(), 'mise.toml');
+  assert.deepEqual(toolsOf(mise), ['node', 'hk', 'python', 'uv', 'ansible', '"npm:@plexus-ms/cli"']);
+});
+
+test('the marker says the version is its own, and the pin follows it', async () => {
+  const marker = textOf(await render(), 'PLEXUS.md');
+  assert.match(
+    marker,
+    /The Plexus version the repo is on is the `version` of this marker, and its `plx` pin in `mise.toml` follows it, the collections/,
+  );
+  assert.doesNotMatch(marker, /is its `plx` pin/);
+});
+
+test('a generated file says its template lives in tooling', async () => {
+  const lines = generatedFrom(await render({ infrastructure: true, ci_strategy: 'hybrid' }));
+  assert.ok(lines.length > 0);
+  for (const [path, line] of lines)
+    assert.match(
+      line,
+      /^# Generated from plexus-ms\/tooling, templates\/repo-operations(\.|: edit the template, never this file\.)$/,
+      path,
+    );
 });

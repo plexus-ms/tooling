@@ -1,5 +1,3 @@
-# Until the version that cuts over from copier is out, this template and
-# template-repo-turbo are one: a change to either is made in both.
 name: repo-turbo
 
 questions:
@@ -25,7 +23,7 @@ questions:
     type: str
     help: "The npm scope of the tenant's private packages this repo installs from the forge's package registry (§ 5 PLX-Delivery), as in @acme-corp; empty when it installs none"
     default: ""
-    # copier's regex_search is not in the engine: this is ^@[a-z0-9][a-z0-9._-]*$ as string tests.
+    # The pattern ^@[a-z0-9][a-z0-9._-]*$ as string tests: the engine has no regex.
     validator: >-
       {% if private_packages_scope %}{% set bad %}{% for c in private_packages_scope[1:] %}{% if c not in
       'abcdefghijklmnopqrstuvwxyz0123456789._-' %}x{% endif %}{% endfor %}{% endset %}{% if not

@@ -4,16 +4,24 @@
 // next version; `ship` acts on it. The versioned repos, the version shape and the
 // forge's preflight are @plexus-ms/lib's, shared with the repos that take it.
 import { join } from 'node:path';
-import { type Context, compareVersions, isPlexusVersion, UsageError, VERSIONED_REPOS } from '@plexus-ms/lib';
+import {
+  type Context,
+  compareVersions,
+  detailOf,
+  ExecError,
+  isPlexusVersion,
+  UsageError,
+  VERSIONED_REPOS,
+} from '@plexus-ms/lib';
 
 /** The repo whose tag publishes the Plexus-versioned packages; it is released first. */
 export const TOOLING = 'tooling';
 
 /**
  * The version is cut in two phases: `tooling` alone, whose release publishes
- * the Plexus-versioned packages, then every other repo once those packages are
- * on npm, because the templates and the compendium pin them at the Plexus version
- * and their commit hooks install the pin.
+ * the Plexus-versioned packages, then the compendium once those packages are on
+ * npm, because it pins them at the Plexus version and its commit hook installs
+ * the pin.
  */
 export const PHASES: readonly (readonly string[])[] = [[TOOLING], VERSIONED_REPOS.filter((r) => r !== TOOLING)];
 
@@ -133,4 +141,67 @@ export function resolveVersion(versioned: Versioned, explicit: string | undefine
     );
   }
   return versioned.last ? nextMinor(versioned.last) : '0.1.0';
+}
+
+/**
+ * A version half cut is finished before another is cut. A repo whose latest
+ * version tag is missing on origin, or has no GitHub release (a tag that can
+ * still move), was left so by a run that stopped, and the version being cut
+ * must be that version, named (`--to`): a version derived or named above it
+ * would leave the half-cut one with a tag no release locks, and below the
+ * latest, so that it could never be finished. Skew between the repos' tags
+ * is `resolveVersion`'s, which asks first.
+ */
+export async function preflightFinished(ctx: Context, versioned: Versioned, next: string): Promise<void> {
+  const half: { line: string; version: string }[] = [];
+  const unreadable: { line: string; version: string }[] = [];
+  for (const repo of versioned.repos) {
+    if (!repo.tag || repo.latest === next) continue;
+    const onOrigin = await ctx
+      .read('git', ['ls-remote', '--exit-code', '--tags', 'origin', `refs/tags/${repo.tag}`], { cwd: repo.path })
+      .then(
+        () => true,
+        (error) => {
+          // 2: origin does not have the tag; any other failure is a failure to ask.
+          if (error instanceof ExecError && error.code === 2) return false;
+          throw error;
+        },
+      );
+    const version = repo.latest ?? next;
+    if (!onOrigin) {
+      half.push({ line: `${repo.name}: ${version} is half cut: its tag is not on origin`, version });
+      continue;
+    }
+    const released = await releaseOf(ctx, repo);
+    if (released === 'missing')
+      half.push({ line: `${repo.name}: ${version} is half cut: its tag has no GitHub release`, version });
+    else if (released !== 'found')
+      unreadable.push({
+        line: `${repo.name}: the release of ${version} could not be read: ${released.unreadable}`,
+        version,
+      });
+  }
+  const lines = [...half, ...unreadable].map((h) => `  ${h.line}`).join('\n');
+  const unfinished = half[0]?.version;
+  if (unfinished)
+    throw new UsageError(
+      `${lines}\n${unfinished} was not finished, and cutting ${next} over it would leave it so: re-run with --to ${unfinished} to finish it`,
+    );
+  // A release that cannot be read is no evidence that a version was left half cut: nothing is advised but to ask again.
+  if (unreadable.length > 0)
+    throw new UsageError(`${lines}\nnothing is known of whether ${unreadable[0]?.version} was finished; retry`);
+}
+
+/** Whether a repo's latest tag has a GitHub release: found, missing, or unreadable with gh's own words. */
+export async function releaseOf(
+  ctx: Context,
+  repo: VersionedRepo,
+): Promise<'found' | 'missing' | { unreadable: string }> {
+  try {
+    await ctx.read('gh', ['release', 'view', repo.tag ?? ''], { cwd: repo.path });
+    return 'found';
+  } catch (error) {
+    if (!(error instanceof ExecError)) throw error;
+    return /release not found/i.test(error.stderr) ? 'missing' : { unreadable: detailOf(error) };
+  }
 }

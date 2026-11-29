@@ -14,7 +14,7 @@
   "minimumReleaseAge": "3 days",
   "gitIgnoredAuthors": ["plx-bot@users.noreply.github.com"],
   "copier": {
-    "description": "The hosted bot cannot run `copier update`; a repo's own `plx update` owns template propagation.",
+    "description": "The hosted bot must keep off the .copier-answers.yml files of the repos that have not crossed over, which every consumer reaches through this preset, unpinned; this entry goes when the refusal of plx update on a tracked answers file goes.",
     "enabled": false
   },
   "packageRules": [
@@ -93,7 +93,7 @@
       "enabled": false
     },
     {
-      "description": "python in mise.toml is the runtime of the tools mise builds through uv (ansible, copier): their environments link mise's Python by its minor, and mise does not rebuild them when the pin moves, so once the old interpreter is pruned they cannot start. The pin is moved by hand, with the tools reinstalled (`mise install -f <tool>`); the bot never proposes it.",
+      "description": "python in mise.toml is the runtime of the tools mise builds through uv (ansible): their environments link mise's Python by its minor, and mise does not rebuild them when the pin moves, so once the old interpreter is pruned they cannot start. The pin is moved by hand, with the tools reinstalled (`mise install -f <tool>`); the bot never proposes it.",
       "matchManagers": ["mise"],
       "matchDepNames": ["python"],
       "enabled": false

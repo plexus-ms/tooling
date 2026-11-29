@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Generated from plexus-ms/template-app-nextjs.
+# Generated from plexus-ms/tooling, templates/app-nextjs.
 # The image build of a Next.js standalone app in the monorepo, from its root or a pruned context (PLX-App/Dockerfile).
 FROM node:24-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS builder
 ARG APP

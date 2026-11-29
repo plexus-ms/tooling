@@ -35,6 +35,15 @@
 // that cannot be read as a file is a finding of its repo, not a failed run.
 // A repo that lists no `templates` needs no `version`.
 //
+// A repo that has not crossed over is judged by the plx it pins, and a hint
+// says so (`RepoFacts.uncrossed`). What this plx cannot know of it is its kind,
+// since the operations repo is the one whose marker lists its template: whether
+// an app is third-party depends on that, so PLX-App/ImageRef and
+// PLX-App/Dockerfile, which bind built apps only, do not run on its apps. What
+// depends on its templates, the checks of the markers, is skipped as above.
+// What needs neither stays: the other requirements, and a tracked file that
+// holds a conflict marker.
+//
 // Given the templates this plx bundles (`RepoFacts.templates`), the same
 // guard adds the checks of the markers against them (siteTemplates.ts): every
 // name in `templates` is bundled, every key is reserved or a question or read
@@ -66,12 +75,11 @@ import {
 } from './compose.ts';
 import { filesWithConflictMarkers } from './conflicts.ts';
 import type { Context } from './context.ts';
-import { ANSWERS_FILE } from './copier.ts';
 import { engine } from './engine.ts';
 import { ExecError } from './io.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
 import { type Declaration, MARKER_FILE, reasonGiven } from './marker.ts';
-import { type Directory, hasMarker, isOperations, type Kind } from './model.ts';
+import { crossedOver, type Directory, hasMarker, isOperations, type Kind } from './model.ts';
 import { appsOf, directoryAt, overview } from './overview.ts';
 import { findSites, type MarkerSite, siteAnswers } from './sites.ts';
 import { type Bundled, templateFindings } from './siteTemplates.ts';
@@ -108,6 +116,8 @@ export interface RepoFacts {
   sites?: MarkerSite[];
   /** Why the sites could not be listed or read, when they could not. */
   sitesProblem?: string;
+  /** Git tracks an answers file in the repo: it has not crossed over, and is judged by the plx it pins (`crossedOver`). */
+  uncrossed?: true;
   /** The templates this plx bundles, by name; undefined where they are not given, and the checks against them are skipped. */
   templates?: Bundled;
   /** The root marker's answers with the defaults of its templates, which a nested site's render is given beneath its own. */
@@ -375,10 +385,6 @@ export const CHECKS: Readonly<Record<string, RepoCheck | AppCheck | UnitCheck>> 
   'PLX-App/Stateful/Seed': { binds: 'app', profile: 'stateful', check: seed },
 };
 
-/** Whether a repo has left copier behind: git tracks no answers file in it, at any depth. */
-export const crossedOver = (tracked: readonly string[] = []): boolean =>
-  !tracked.some((path) => basename(path) === ANSWERS_FILE);
-
 /**
  * What the markers as configuration must meet (sites.ts): the root's `version`
  * is the `plx` pin's, no other marker has one, and no key is answered in two
@@ -497,6 +503,10 @@ function diagnoseUnit(unit: Facts, known: Set<string>): UnitReport {
   const hints: string[] = [];
   if (obsolete)
     hints.push(`the marker's ${obsolete} ${obsolete.includes(' and ') ? 'are' : 'is'} no longer read and can go`);
+  if (unit.kind !== 'app' && unit.uncrossed)
+    hints.push(
+      'the repo has not crossed over to the markers and is judged by the plx it pins: the checks that depend on its kind or its templates (PLX-App/ImageRef and PLX-App/Dockerfile, the markers against the templates) are not run',
+    );
   if (unit.kind !== 'app' && unit.templatesSkipped) hints.push(unit.templatesSkipped);
   if (unit.kind === 'app' && unit.compose?.includes)
     hints.push(
@@ -518,7 +528,9 @@ function run(c: RepoCheck | AppCheck | UnitCheck, unit: Facts, profile: Profile 
   if (c.binds === 'repo') return unit.kind === 'app' ? [] : c.check(unit);
   if (unit.kind !== 'app') return [];
   if (c.profile && c.profile !== profile) return [];
-  if (c.built && unit.thirdParty) return [];
+  // Whether an app is third-party follows from the repo being the operations repo, which its markers say, and an
+  // uncrossed repo's say nothing yet: no check that depends on it runs.
+  if (c.built && (unit.thirdParty || unit.repo.uncrossed)) return [];
   return c.check(unit);
 }
 
@@ -647,6 +659,7 @@ async function readRepo(
   const sites = tracked !== undefined && crossedOver(tracked) ? await readSites(ctx, dir.path) : undefined;
   return {
     kind,
+    ...(tracked !== undefined && !crossedOver(tracked) ? { uncrossed: true as const } : {}),
     path,
     ...(marker ? { marker } : {}),
     tasks: await rootTasks(ctx, dir.path),

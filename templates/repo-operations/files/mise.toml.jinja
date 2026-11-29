@@ -1,4 +1,4 @@
-# Generated from plexus-ms/template-repo-operations.
+# Generated from plexus-ms/tooling, templates/repo-operations.
 # The verbs of the operations repo (PLX-Tenancy/OperationsRepo): one per layer's playbook, and the contract verbs.
 
 # `mise :verb` needs the root marker, though the repo has no sub-projects (§ 2 PLX-Repo).
@@ -13,7 +13,6 @@ hk = "latest"
 python = "3.14"
 uv = "latest"
 ansible = { version = "latest", uvx = true }
-copier = { version = "latest", uvx = true }
 # The plx pins are written with each Plexus version, never by the update bot (§ 1 PLX-Updates);
 # allow_low_downloads only waives npm's young-package heuristics.
 "npm:@plexus-ms/cli" = { version = "0.131.0", allow_low_downloads = true }

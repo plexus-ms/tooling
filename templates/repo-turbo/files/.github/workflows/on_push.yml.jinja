@@ -1,6 +1,6 @@
 {% if publishes_packages %}{% raw %}name: on_push
 
-# Generated from plexus-ms/template-repo-turbo: edit the template, never this file.
+# Generated from plexus-ms/tooling, templates/repo-turbo: edit the template, never this file.
 # A package repo's trunk mount, check then publish; started by hand on a branch, snapshot versions of it (§ 5 PLX-Delivery).
 
 on:
@@ -42,7 +42,7 @@ jobs:
       snapshot: ${{ inputs.snapshot }}
 {% endraw %}{% else %}{% raw %}name: on_push
 
-# Generated from plexus-ms/template-repo-turbo: edit the template, never this file.
+# Generated from plexus-ms/tooling, templates/repo-turbo: edit the template, never this file.
 # An app repo's environment-branch mount, check, verify, release (§§ 2 and 3 PLX-Delivery).
 
 on:

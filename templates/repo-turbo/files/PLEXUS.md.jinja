@@ -8,4 +8,4 @@
 - Display versions (PLX-Releases): a production release that changes an app cuts the version tag `<major>.<minor>` with a GitHub Release, and the apps show their display version.
   `major` above is the major the next version takes; raise it in the pull request that warrants it, and the minor counts up by itself.
 {% endif -%}
-- The Plexus version the repo is on is its `plx` pin in `mise.toml`; `plx update` takes in the template's changes.
+- The Plexus version the repo is on is the `version` of this marker, and its `plx` pin in `mise.toml` follows it; `plx update` takes in the template's changes.

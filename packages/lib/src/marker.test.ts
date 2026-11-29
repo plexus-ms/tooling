@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseAnswers } from './copier.ts';
 import { parseMarker, reasonGiven } from './marker.ts';
 import { shortRemote } from './model.ts';
 
@@ -74,17 +73,6 @@ test('reasonGiven wants the name to open the item, whole, outside fenced code', 
     `- \`${name}\`:\n- \`PLX-App/Dockerfile\`: the next item's reason.`,
   ])
     assert.equal(reasonGiven(body, name), false, body);
-});
-
-test('parseAnswers separates copier bookkeeping from the answers', () => {
-  const a = parseAnswers(
-    '# Maintained by Copier\n_commit: 0.62.0\n_src_path: gh:plexus-ms/template-app-nextjs\nname: web\nprofile: stateless-app\n',
-  );
-  assert.deepEqual(a, {
-    commit: '0.62.0',
-    src: 'gh:plexus-ms/template-app-nextjs',
-    answers: { name: 'web', profile: 'stateless-app' },
-  });
 });
 
 test('shortRemote shortens GitHub remotes in every spelling', () => {

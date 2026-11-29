@@ -111,8 +111,8 @@ test('a pin moved in shipped source owes a patch; tests, other packages and devD
       { path: 'packages/fresh/package.json', after: { name: '@x/fresh' } },
     ]),
     files: [
-      'packages/lib/src/copier.ts',
-      'packages/lib/src/copier.test.ts',
+      'packages/lib/src/pinned.ts',
+      'packages/lib/src/pinned.test.ts',
       'packages/lib/src/testing/fakeIo.ts',
       'packages/lib/README.md',
       'packages/fresh/src/index.ts',
@@ -120,8 +120,8 @@ test('a pin moved in shipped source owes a patch; tests, other packages and devD
     ],
   });
   assert.deepEqual(cs.releases, { '@x/lib': 'patch' });
-  assert.deepEqual(cs.sources, [{ package: '@x/lib', file: 'packages/lib/src/copier.ts' }]);
-  assert.equal(cs.content, "---\n'@x/lib': patch\n---\n\nUpdate the version pinned in `packages/lib/src/copier.ts`\n");
+  assert.deepEqual(cs.sources, [{ package: '@x/lib', file: 'packages/lib/src/pinned.ts' }]);
+  assert.equal(cs.content, "---\n'@x/lib': patch\n---\n\nUpdate the version pinned in `packages/lib/src/pinned.ts`\n");
 
   const both = planChangeset({
     ...input([{ path: 'packages/std/package.json', before: std({ a: '^1' }), after: std({ a: '^2' }) }]),

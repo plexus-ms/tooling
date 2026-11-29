@@ -1,6 +1,6 @@
 // plx new <dir> <template>...: create a repo or an app from templates and
-// answers, the verb that replaces `copier copy`. The procedure is in lib's
-// newSite.ts; this file maps the arguments and prints the result.
+// answers. The procedure is in lib's newSite.ts; this file maps the arguments
+// and prints the result.
 //
 // The directory must be empty or absent. In a git repo whose root holds a
 // PLEXUS.md, tracked or not (a repo just born has committed nothing), it is a

@@ -615,7 +615,6 @@ const COMPOSE = `services:
     labels: { plexus.tenant: t }
     healthcheck: { test: [CMD, "true"] }
 `;
-const OPS_ANSWERS = '_commit: 0.1.0\n_src_path: gh:plexus-ms/template-repo-operations\n';
 
 /** `mise tasks ls --json --hidden` in a repo: its own tasks, a parent's, a sub-project's. */
 const miseTasks =
@@ -648,8 +647,8 @@ const ws = (): Tree => ({
   ops: {
     '.git': {},
     'PLEXUS.md':
-      '---\ndeviations: [PLX-Repo/SubVerbs]\n---\n\n- `PLX-Repo/SubVerbs`: the playbooks are checked by `check`.\n',
-    '.copier-answers.yml': OPS_ANSWERS,
+      '---\nversion: 0.1.0\ntemplates: [repo-operations]\ntenant: acme\ndeviations: [PLX-Repo/SubVerbs]\n---\n\n- `PLX-Repo/SubVerbs`: the playbooks are checked by `check`.\n',
+    'mise.toml': '[tools]\n"npm:@plexus-ms/cli" = "0.1.0"\n',
     apps: {
       id: {
         'PLEXUS.md': '---\nprofile: stateful\n---\n',
@@ -714,6 +713,26 @@ test('doctor over a workspace checks every Plexus repo beneath, apps by their re
       ['web/apps/site', 'app', 'stateless', [], []],
     ],
   );
+});
+
+test('a repo that has not crossed over is judged by the plx it pins: what needs its kind or its templates does not run, and a hint says so', async () => {
+  const tree = ws();
+  // Its markers say nothing yet, so this plx cannot tell the operations repo from another, and its app is third-party or built.
+  (tree.ops as Tree)['PLEXUS.md'] = '---\n---\n\n- Third-party apps.\n';
+  const report = await doctorOver(tree, '/ws/ops', VERBS, { '/ws/ops': ['PLEXUS.md', '.copier-answers.yml'] });
+  const [repo, app] = report.units;
+  assert.deepEqual(
+    app?.findings.map((f) => f.requirement),
+    ['PLX-App/Stateful/MigrateService'],
+    'no PLX-App/ImageRef or PLX-App/Dockerfile: the app may be third-party',
+  );
+  assert.match(repo?.hints?.join('\n') ?? '', /has not crossed over.*judged by the plx it pins/);
+  const crossed = await doctorOver(tree, '/ws/ops', VERBS, { '/ws/ops': ['PLEXUS.md'] });
+  assert.ok(
+    crossed.units[1]?.findings.some((f) => f.requirement === 'PLX-App/ImageRef'),
+    'a crossed-over repo is judged',
+  );
+  assert.equal(crossed.units[0]?.hints, undefined);
 });
 
 test('a repo without a marker, run in, fails PLX-Repo/Marker and still has its apps checked', async () => {

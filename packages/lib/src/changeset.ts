@@ -19,9 +19,9 @@
 // where it is published.
 //
 // A second rule covers the pins the bot moves outside a manifest, through a
-// Renovate regex manager (the copier version in lib's copier.ts): a change to
-// a package's shipped source, its `src/` minus tests, owes a patch too. On a
-// bot branch nothing else edits source, so the rule stays that narrow.
+// Renovate regex manager over a `// renovate:` line in a source file: a change
+// to a package's shipped source, its `src/` minus tests, owes a patch too. On
+// a bot branch nothing else edits source, so the rule stays that narrow.
 //
 //   plx changeset                             # on a bot branch, in the repo's root
 //   plx changeset --base origin/main -n .     # what it would write

@@ -35,9 +35,6 @@ config_roots = [{% if not publishes_packages %}"apps/*", {% endif %}"packages/*"
 [tools]
 node = "24"
 hk = "latest"
-python = "3.14"
-uv = "latest"
-copier = { version = "latest", uvx = true }
 # The plx pins are written with each Plexus version, never by the update bot (§ 1 PLX-Updates);
 # allow_low_downloads only waives npm's young-package heuristics.
 "npm:@plexus-ms/cli" = { version = "0.131.0", allow_low_downloads = true }

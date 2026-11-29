@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Context, UsageError, VERSIONED_REPOS } from '@plexus-ms/lib';
+import { Context, ExecError, UsageError, VERSIONED_REPOS } from '@plexus-ms/lib';
 import { fakeIo } from './testing/fakeIo.ts';
-import { latestTag, nextMinor, PHASES, phasesOf, preflightRelease, readVersioned, resolveVersion } from './version.ts';
+import {
+  latestTag,
+  nextMinor,
+  PHASES,
+  phasesOf,
+  preflightFinished,
+  preflightRelease,
+  readVersioned,
+  resolveVersion,
+} from './version.ts';
 
 test('latestTag compares across both tag eras', () => {
   assert.equal(latestTag(['v0.21', '0.22.0', 'v0.9', '0.10.0']), '0.22.0');
@@ -41,8 +50,8 @@ test('readVersioned reads tags and pending commits and detects skew', async () =
   assert.deepEqual(version.repos.find((r) => r.name === 'compendium')?.pending, ['abc fix: thing']);
   assert.deepEqual(
     phasesOf(version).map((phase) => phase.map((r) => r.name)),
-    [['tooling'], ['template-repo-turbo', 'template-app-nextjs', 'template-repo-operations', 'compendium']],
-    'tooling alone first, then the rest',
+    [['tooling'], ['compendium']],
+    'tooling alone first, then the compendium',
   );
   assert.deepEqual(PHASES.flat(), [...VERSIONED_REPOS]);
   assert.equal(resolveVersion(version, undefined), '0.2.0');
@@ -53,7 +62,7 @@ test('readVersioned reads tags and pending commits and detects skew', async () =
   assert.equal(skewed.last, '0.2.0');
   assert.throws(
     () => resolveVersion(skewed, undefined),
-    /latest tags disagree:\n {2}tooling: 0.2.0\n {2}template-repo-turbo: 0.1.0[\s\S]*--to 0.2.0/,
+    /latest tags disagree:\n {2}tooling: 0.2.0\n {2}compendium: 0.1.0[\s\S]*--to 0.2.0/,
   );
   assert.equal(resolveVersion(skewed, '0.2.0'), '0.2.0');
   // Below the latest is refused, the step from it being what tells a repo how urgent a version is.
@@ -80,4 +89,87 @@ test('preflightRelease names the first offending repo', async () => {
   await assert.rejects(preflightRelease(ctx, version), /compendium has uncommitted changes/);
   state.branch = 'feature';
   await assert.rejects(preflightRelease(ctx, version), /compendium is on 'feature'/);
+});
+
+/** A fake upstream whose `ls-remote` and `gh release view` answer as given: a string is an answer, an Error is thrown. */
+function finishing(
+  tags: Record<string, string[]>,
+  origin: (cwd: string) => string | Error,
+  gh: (cwd: string) => string | Error,
+) {
+  const asked: string[] = [];
+  const answer = (made: string | Error): string => {
+    if (made instanceof Error) throw made;
+    return made;
+  };
+  const ctx = upstream(
+    tags,
+    (cwd, args) => {
+      if (args[0] !== 'ls-remote') return undefined;
+      asked.push(cwd.split('/').pop() ?? '');
+      return answer(origin(cwd));
+    },
+    { gh: (cwd) => answer(gh(cwd)) },
+  );
+  return { ctx, asked };
+}
+
+test('preflightFinished skips a repo never tagged: a first cut is not blocked', async () => {
+  const { ctx, asked } = finishing(
+    { tooling: [], compendium: ['0.1.0'] },
+    () => 'abc\trefs/tags/0.1.0\n',
+    () => 'true\n',
+  );
+  await preflightFinished(ctx, await readVersioned(ctx, '/ws/plexus-ms'), '0.2.0');
+  assert.deepEqual(asked, ['compendium'], 'origin is asked of the tagged repo only');
+});
+
+test('preflightFinished reads a failure to ask origin as a failure, not as a missing tag', async () => {
+  const { ctx } = finishing(
+    { '*': ['0.1.0'] },
+    () => new ExecError('git ls-remote', 128, 'fatal: unable to access origin'),
+    () => 'true\n',
+  );
+  const versioned = await readVersioned(ctx, '/ws/plexus-ms');
+  await assert.rejects(preflightFinished(ctx, versioned, '0.2.0'), (error) => {
+    assert.ok(error instanceof ExecError, String(error));
+    assert.match(error.message, /unable to access origin/);
+    return true;
+  });
+  const missing = finishing(
+    { '*': ['0.1.0'] },
+    () => new ExecError('git ls-remote', 2, ''),
+    () => 'true\n',
+  );
+  await assert.rejects(
+    preflightFinished(missing.ctx, await readVersioned(missing.ctx, '/ws/plexus-ms'), '0.2.0'),
+    /tooling: 0\.1\.0 is half cut: its tag is not on origin/,
+  );
+});
+
+test('preflightFinished says a release that could not be read could not be read, with the reason, and a missing one is missing', async () => {
+  const unreadable = finishing(
+    { '*': ['0.1.0'] },
+    () => 'abc\trefs/tags/0.1.0\n',
+    () => new ExecError('gh release view', 1, 'HTTP 502: Bad Gateway'),
+  );
+  await assert.rejects(
+    preflightFinished(unreadable.ctx, await readVersioned(unreadable.ctx, '/ws/plexus-ms'), '0.2.0'),
+    (error) => {
+      const message = (error as Error).message;
+      assert.match(message, /tooling: the release of 0\.1\.0 could not be read: HTTP 502/);
+      assert.match(message, /nothing is known of whether 0\.1\.0 was finished; retry/);
+      assert.doesNotMatch(message, /half cut|--to/, 'a version is not called half cut on that evidence');
+      return true;
+    },
+  );
+  const missing = finishing(
+    { '*': ['0.1.0'] },
+    () => 'abc\trefs/tags/0.1.0\n',
+    () => new ExecError('gh release view', 1, 'release not found'),
+  );
+  await assert.rejects(
+    preflightFinished(missing.ctx, await readVersioned(missing.ctx, '/ws/plexus-ms'), '0.2.0'),
+    /tooling: 0\.1\.0 is half cut: its tag has no GitHub release/,
+  );
 });

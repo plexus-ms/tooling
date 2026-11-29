@@ -11,7 +11,7 @@
 // that a verb can say they can go.
 //
 // The configuration (`parseMarkerConfig`) is the frontmatter as the
-// templates' answers, which replaces copier's answers files: the frontmatter
+// templates' answers: the frontmatter
 // is flat, `version`, `templates` and `deviations` are reserved, and every
 // other key is an answer, `profile` and `major` among them. `version` is the
 // Plexus version the repo's sites were last rendered at and belongs in the
