@@ -152,3 +152,9 @@ test("a package repo's pull requests write the update bot's changesets only wher
     assert.doesNotMatch(await onPr(['repo-turbo']), job, private_packages_scope);
   }
 });
+
+test("a package repo's pull-request workflow without updates does not mention the changeset job", async () => {
+  const answers = { tenant: 'acme', publishes_packages: true };
+  const onPr = textOf(await renderBundled(['repo-turbo'], answers), '.github/workflows/on_pr.yml');
+  assert.doesNotMatch(onPr, /changeset job/);
+});
