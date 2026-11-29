@@ -1,6 +1,7 @@
 // A newborn app of the Next.js template passes its repo's own `verify`: the
-// repo is a newborn of the Turborepo template, an app of each profile is
-// created inside it by `plx new`, taking the tenant from the repo's marker.
+// repo is a newborn of the Turborepo template with updates beside it, an app
+// of each profile is created inside it by `plx new`, taking the tenant from
+// the repo's marker.
 // An app created where no repo's marker gives a tenant is refused. Each app's
 // compose file refuses an unset loopback port and publishes a set one
 // (PLX-App/LoopbackPort), which needs docker compose.
@@ -16,7 +17,7 @@ const PROFILES = ['stateless', 'stateful'];
 
 before(async () => {
   here = await open('app-nextjs');
-  repo = await born(join(here, 'acme'), ['repo-turbo'], { tenant: 'acme' });
+  repo = await born(join(here, 'acme'), ['repo-turbo', 'updates'], { tenant: 'acme' });
   for (const profile of PROFILES)
     await born(join(repo, 'apps', profile), ['app-nextjs'], { name: `@acme/${profile}`, profile });
 });
