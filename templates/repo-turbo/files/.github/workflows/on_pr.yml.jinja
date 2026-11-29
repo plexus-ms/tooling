@@ -23,9 +23,11 @@ jobs:
       private-packages: true{% endif %}{% raw %}
 
   changeset-status:
-    # `changeset version` consumed the release branch's changesets, and the bot's branches get theirs from the
+{% endraw %}{% if 'updates' in _templates %}{% raw %}    # `changeset version` consumed the release branch's changesets, and the bot's branches get theirs from the
     # changeset job: the guard counts any file under a package, so a devDependency bump would trip it.
-    if: ${{ !startsWith(github.head_ref, 'changeset-release/') && !startsWith(github.head_ref, 'renovate/') }}
+{% endraw %}{% else %}{% raw %}    # `changeset version` consumed the release branch's changesets, and the guard counts any file under a
+    # package, so a devDependency bump would trip it.
+{% endraw %}{% endif %}{% raw %}    if: ${{ !startsWith(github.head_ref, 'changeset-release/') && !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-small' }}
     steps:
       - uses: actions/checkout@v7
