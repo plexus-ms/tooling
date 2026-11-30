@@ -50,6 +50,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { PUBLISHED, pack } from './pack.ts';
@@ -335,10 +336,71 @@ export async function verify(dir: string, name: string, env: NodeJS.ProcessEnv =
   if (!ran.ok) throw new Error(`the newborn ${name} fails its own verify:\n${ran.output}`);
 }
 
-/** Writes files below `root`, creating directories; a value that is no string is written as formatted JSON. */
+/** Writes files below `root`, creating directories; a value that is neither a string nor bytes is written as formatted JSON. */
 export function put(root: string, files: Record<string, unknown>): void {
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), typeof content === 'string' ? content : `${JSON.stringify(content, null, 2)}\n`);
+    const raw = typeof content === 'string' || content instanceof Uint8Array;
+    writeFileSync(join(root, path), raw ? content : `${JSON.stringify(content, null, 2)}\n`);
   }
+}
+
+/** A TCP port on loopback that nothing listens on at the time of asking. */
+export function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      server.close(() =>
+        address && typeof address === 'object' ? resolve(address.port) : reject(new Error('no port')),
+      );
+    });
+  });
+}
+
+/** A server a test started, and its stop. */
+export interface Started {
+  stop(): Promise<void>;
+}
+
+/**
+ * Starts a long-running command, a server, leading a process group of its
+ * own, and resolves once `ready` answers true; rejects with what the command
+ * printed when it exits first or LIMIT passes. `stop` kills the whole group.
+ */
+export async function start(
+  command: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  ready: () => Promise<boolean>,
+): Promise<Started> {
+  const child = spawn(command, args, { cwd, env: cleanEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  let output = '';
+  const collect = (chunk: Buffer) => {
+    output += chunk;
+  };
+  child.stdout.on('data', collect);
+  child.stderr.on('data', collect);
+  let gone = false;
+  const exited = new Promise<void>((resolve) =>
+    child.on('close', () => {
+      gone = true;
+      resolve();
+    }),
+  );
+  const stop = async () => {
+    try {
+      if (child.pid) process.kill(-child.pid, 'SIGKILL');
+    } catch {}
+    await exited;
+  };
+  const until = Date.now() + LIMIT;
+  while (!gone && Date.now() < until) {
+    if (await ready().catch(() => false)) return { stop };
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  await stop();
+  throw new Error(`${command} ${args.join(' ')} ${gone ? 'exited' : 'never became ready'} in ${cwd}:\n${output}`);
 }

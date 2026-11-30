@@ -5,21 +5,44 @@
 // An app created where no repo's marker gives a tenant is refused. Each app's
 // compose file refuses an unset loopback port and publishes a set one
 // (PLX-App/LoopbackPort), which needs docker compose.
+// An app's `build`, run by the repo's verb, leaves one directory that serves
+// the whole app wherever it lies, started as the standalone server.
 import assert from 'node:assert/strict';
+import { cpSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { born, close, open, plxNew, sh, tryRun, verify } from './helpers.ts';
+import { born, close, freePort, open, plxNew, put, sh, start, tryRun, verify } from './helpers.ts';
 
 let here = '';
 let repo = '';
 const PROFILES = ['stateless', 'stateful'];
+
+/**
+ * The platform as mise's `{{ os() }}-{{ arch() }}` gives it, for a build's
+ * environment: the repo template's `mise.toml` does not set it yet, so the
+ * tests do, with the value it will set.
+ */
+const PLATFORM = { PLX_PLATFORM: `${process.platform === 'darwin' ? 'macos' : process.platform}-${process.arch}` };
+
+/** A one-pixel PNG, for the app's public/ and its image optimiser. */
+const PIXEL = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+/** The directory an app's build leaves. */
+const output = (app: string) => join(repo, 'apps', app, '.next', 'standalone');
 
 before(async () => {
   here = await open('app-nextjs');
   repo = await born(join(here, 'acme'), ['repo-turbo', 'updates'], { tenant: 'acme' });
   for (const profile of PROFILES)
     await born(join(repo, 'apps', profile), ['app-nextjs'], { name: `@acme/${profile}`, profile });
+  put(join(repo, 'apps', 'stateless'), { 'public/pixel.png': PIXEL });
+  await sh('mise', ['exec', '--', 'pnpm', 'install'], repo);
+  // Tracked, as in a checkout: Turbo hashes what git tracks, and an untracked app's build output with it.
+  await sh('git', ['add', '-A'], repo);
 });
 after(close);
 
@@ -44,8 +67,39 @@ for (const profile of PROFILES) {
   });
 }
 
+test('an app builds into one directory that serves all of it, its static files and public/ included, wherever it lies', async () => {
+  await sh('mise', ['run', 'build', 'stateless'], repo, PLATFORM);
+  const moved = join(here, 'moved');
+  cpSync(output('stateless'), moved, { recursive: true, verbatimSymlinks: true });
+  const port = await freePort();
+  const url = (path: string) => `http://127.0.0.1:${port}${path}`;
+  const server = await start(
+    process.execPath,
+    [join(moved, 'apps', 'stateless', 'server.js')],
+    here,
+    { PORT: String(port), HOSTNAME: '127.0.0.1' },
+    async () => (await fetch(url('/healthz'))).ok,
+  );
+  try {
+    const page = await fetch(url('/'));
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.match(html, /<h1>@acme\/stateless<\/h1>/);
+    const asset = /\/_next\/static\/[^"]+\.js/.exec(html)?.[0];
+    assert.ok(asset, html);
+    assert.equal((await fetch(url(asset))).status, 200, asset);
+    assert.equal((await fetch(url('/pixel.png'))).status, 200);
+    const image = await fetch(url('/_next/image?url=%2Fpixel.png&w=64&q=75'), { headers: { accept: 'image/webp' } });
+    assert.equal(image.status, 200);
+    assert.equal(image.headers.get('content-type'), 'image/webp');
+  } finally {
+    await server.stop();
+    rmSync(moved, { recursive: true, force: true });
+  }
+});
+
 test('the repo around the apps passes its own verify', async () => {
   // The lockfile predates the apps, and under CI=true the check's frozen install refuses it.
   await sh('mise', ['exec', '--', 'pnpm', 'install', '--lockfile-only'], repo);
-  await verify(repo, 'acme');
+  await verify(repo, 'acme', PLATFORM);
 });
