@@ -15,13 +15,16 @@ name: _publish-deploy
 #   tag-display-version  small   the cut version's tag and GitHub Release, once every deploy is green
 #
 # That a published image was tested is the order of the jobs, and nothing
-# records it: this workflow runs only once the run's test job and every e2e
-# job have passed, so an app's image is published from content whose test and
-# e2e passed in the same run, and a failed e2e of one app publishes nothing.
+# records it. The gate is the caller's: on_push.yml of repo-turbo calls this
+# workflow with `needs: [test, e2e]`, so it runs only once the run's test job
+# and every e2e job have passed, an app's image is published from content
+# whose test and e2e passed in the same run, and a failed e2e of one app
+# publishes nothing. This workflow has no job that waits on them itself.
 # A publish that builds reaches the trusted cache alone, from a fresh checkout,
 # where the app's e2e job left the build output, and builds the image through
-# the runner's Docker under github and the runner host's BuildKit service
-# under on-prem and hybrid (plx-ci publish says how). One whose image exists,
+# the runner host's BuildKit service where the slot has BUILDKIT_HOST (on-prem
+# and hybrid), else through the runner's Docker (github; plx-ci publish says
+# how). One whose image exists,
 # a promotion's or a change to tests alone, builds nothing, adds the commit's
 # tag, and its deploy leaves the app running where the host serves that image.
 #
@@ -227,8 +230,9 @@ jobs:
         env:
           APP: ${{ matrix.app }}
           HASH: ${{ matrix.hash }}
+          CONTEXT: ${{ matrix.context }}
           NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${{ steps.key.outputs.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY }}
-        run: plx-ci publish "$APP" "$HASH" "$GITHUB_SHA"
+        run: plx-ci publish "$APP" "$HASH" "$GITHUB_SHA" --context "$CONTEXT"
 
   # One deploy per app with a target in the environment; an app without a
   # record there has no deployment there, which the plan said. The nested

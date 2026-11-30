@@ -289,8 +289,9 @@ jobs:
   # of its suite, its suites. The other apps' jobs run on when one fails
   # (fail-fast off), and every publish of the run waits for all of them. The
   # name is fixed: the forge does not evaluate `matrix` for a job it skips.
-  # The plan's mise steps hand PLX_PLATFORM to `plx-ci plan` as this job's
-  # hand it to the build, so that the two compute one hash.
+  # PLX_PLATFORM reaches the build here and `plx-ci plan` in the plan job from
+  # the same place, the repo's mise.toml, through the mise steps of each job,
+  # so that the plan's hash is the build's.
   e2e:
     name: e2e
     needs: plan

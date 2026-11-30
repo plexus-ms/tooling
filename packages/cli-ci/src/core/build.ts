@@ -1,6 +1,7 @@
 // Build one app's image and push it (§ 4 PLX-Delivery), for publish, which
 // builds only an image the forge's registry lacks. An app's image is made in
-// one of two ways, by what its Dockerfile is (plan.ts's imageContextOf):
+// one of two ways, by what its Dockerfile is, the context the plan gives it
+// (plan.ts's imageContextOf):
 //
 //   output   an app from app-nextjs: its Dockerfile only copies the one
 //            directory its build leaves (apps/<app>/.next/standalone), and
@@ -32,12 +33,14 @@
 // and nothing else. No rewrite-timestamp: the runner's Docker of the forge
 // refuses it beside the unpack of its image store, and an image is built once
 // per hash, so no two builds of it are compared. BuildKit's log is the
-// job's, at every verbosity. Where the build runs is the strategy's: under
-// github the runner's own Docker (the default builder), under on-prem and
-// hybrid the BuildKit service of the runner host (actions_runners), on
-// 127.0.0.1:1234 unless BUILDKIT_HOST names another, through a buildx
-// builder of the remote driver, plexus-buildkit, made where the machine has
-// none of the name yet. The push uses the login of the job's
+// job's, at every verbosity. Where the build runs is told apart at this step
+// by BUILDKIT_HOST alone, which knows no strategy: a slot of a runner host,
+// under on-prem and hybrid, is handed the address of the host's BuildKit
+// service there (actions_runners, from the port the service listens on), and
+// the build goes through a buildx builder of the remote driver to it,
+// plexus-buildkit, made where the machine has none of the name yet; without
+// it, as on the forge's runners under github, the runner's own Docker builds
+// (the default builder). The push uses the login of the job's
 // ~/.docker/config.json, which BuildKit is handed through the build's session.
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -45,10 +48,7 @@ import { join } from 'node:path';
 import type { Context, Step } from '@plexus-ms/lib';
 import { run, UsageError } from '@plexus-ms/lib';
 import { type ImageContext, packageName, turboOf } from './plan.ts';
-import type { Strategy } from './strategy.ts';
 
-/** The BuildKit service of a runner host, where actions_runners puts it. */
-export const BUILDKIT = 'tcp://127.0.0.1:1234';
 /** The buildx builder of the remote driver that reaches it. */
 export const BUILDER = 'plexus-buildkit';
 
@@ -64,12 +64,11 @@ export interface BuildOptions {
   context: ImageContext;
   /** The checkout. */
   dir: string;
-  strategy: Strategy;
   /** The app's server-actions key: for a build of the output that misses the cache, or a secret of a Dockerfile of its own. */
   encryptionKey: string;
   /** A user-level npmrc with the token of the tenant's private package registry, a secret of a Dockerfile of its own. */
   npmrc?: string;
-  /** The BuildKit service under on-prem and hybrid; default BUILDKIT. */
+  /** The BuildKit service to build through, `tcp://<address>:<port>` (BUILDKIT_HOST); without it the runner's Docker. */
   buildkit?: string;
 }
 
@@ -132,18 +131,16 @@ export function buildStep(args: string[], env: NodeJS.ProcessEnv): Step {
   return run('docker', args, { env, interactive: true });
 }
 
-/** The builder of the strategy: none under github, the runner's Docker; the remote one of the BuildKit service otherwise, made where missing. */
+/** The builder: the remote one of the BuildKit service where one is given, made where missing; none, the runner's Docker, otherwise. */
 async function builderFor(ctx: Context, options: BuildOptions): Promise<string | undefined> {
-  if (options.strategy === 'github') return undefined;
+  if (!options.buildkit) return undefined;
   if (!ctx.dryRun) {
     try {
       await ctx.read('docker', ['buildx', 'inspect', BUILDER]);
       return BUILDER;
     } catch {}
   }
-  await ctx.apply([
-    run('docker', ['buildx', 'create', '--name', BUILDER, '--driver', 'remote', options.buildkit || BUILDKIT]),
-  ]);
+  await ctx.apply([run('docker', ['buildx', 'create', '--name', BUILDER, '--driver', 'remote', options.buildkit])]);
   return BUILDER;
 }
 

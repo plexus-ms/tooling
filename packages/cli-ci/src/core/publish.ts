@@ -10,9 +10,8 @@
 import type { Context } from '@plexus-ms/lib';
 import { run } from '@plexus-ms/lib';
 import { build } from './build.ts';
-import { imageContextOf } from './plan.ts';
+import type { ImageContext } from './plan.ts';
 import { craneDigest, imageName } from './registry.ts';
-import type { Strategy } from './strategy.ts';
 
 export interface PublishOptions {
   app: string;
@@ -24,12 +23,13 @@ export interface PublishOptions {
   prefix: string;
   /** The checkout. */
   dir: string;
-  strategy: Strategy;
+  /** What the image is made from, as the plan says (plan.ts's imageContextOf). */
+  context: ImageContext;
   /** The app's server-actions key, which a build needs and a tag does not. */
   encryptionKey: string;
   /** A user-level npmrc with the token of the tenant's private package registry. */
   npmrc?: string;
-  /** The BuildKit service under on-prem and hybrid, as `tcp://<address>:<port>`. */
+  /** The BuildKit service to build through, `tcp://<address>:<port>`; without it the runner's Docker. */
   buildkit?: string;
 }
 
@@ -51,10 +51,10 @@ export async function publish(ctx: Context, options: PublishOptions): Promise<Pu
     await ctx.apply([run('crane', ['tag', target, sha])]);
     return { app, image, built: false, tags: [`build-${hash}`, sha] };
   }
-  const context = await imageContextOf(ctx, options.dir, app);
+  const { context } = options;
   ctx.say(
     `publish: ${target} is missing, building it from ${context === 'output' ? 'the build output' : 'a pruned context'}`,
   );
-  const built = await build(ctx, { ...options, image, context });
+  const built = await build(ctx, { ...options, image });
   return { app, image, built: true, tags: built.tags, ...(built.digest ? { digest: built.digest } : {}) };
 }
