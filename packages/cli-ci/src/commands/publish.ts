@@ -1,40 +1,54 @@
-// plx-ci publish <app> <build-hash> <sha> [--test <test-hash>]: put the tested
-// image under its commit in the registry production pulls from: copied from
-// the sidecar, or tagged where it is there already (§ 8 PLX-Delivery). Needs
-// the registry reachable here (`plx-ci registry`) and crane on the PATH,
-// logged in to the forge's registry. From the environment: CI_STRATEGY,
-// CI_REGISTRY; IMAGE_PREFIX, where the images live (default ghcr.io/<owner
-// of GITHUB_REPOSITORY>). Prints the image, and writes image= to
-// GITHUB_OUTPUT when that is set.
+// plx-ci publish <app> <hash> <sha>: put the app's image under its commit in
+// the forge's registry, the one production pulls from (§ 4 PLX-Delivery):
+// tagged where build-<hash> is there already, else built and pushed under
+// both, from the build output restored by the repo's `mise run build <app>`
+// or, for a Dockerfile of the app's own, from a pruned context. Runs in a
+// checkout, in the repo's mise environment, with crane on the PATH and
+// logged in to the forge's registry, and docker's client with buildx. From
+// the environment: CI_STRATEGY, which decides where the image is built (the
+// runner's Docker under github, the runner host's BuildKit service
+// otherwise); BUILDKIT_HOST, that service where it is not on
+// 127.0.0.1:1234; IMAGE_PREFIX, where the images live (default
+// ghcr.io/<owner of GITHUB_REPOSITORY>); NEXT_SERVER_ACTIONS_ENCRYPTION_KEY,
+// the app's key, needed where it builds; NPM_CONFIG_USERCONFIG, a user-level
+// npmrc with the token of the tenant's private package registry, handed to a
+// Dockerfile of the app's own as a secret. Prints the image, and writes
+// image= to GITHUB_OUTPUT when that is set.
 //
 //   plx-ci publish website 0f2a3f35123dfd73 "$GITHUB_SHA"
-//   plx-ci publish my-app d135e9416e1cf4e8 "$GITHUB_SHA" --test 5b052598a4d84145
 import { appendFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { Command } from 'commander';
 import { publish } from '../core/publish.ts';
 import { contextOf } from '../program.ts';
-import { imagePrefix, registryFor, settings, withStrategy } from './shared.ts';
+import { imagePrefix, settings, withStrategy } from './shared.ts';
 
 export function register(program: Command): void {
   withStrategy(program.command('publish'))
-    .description('publish one app’s tested image as <sha> in the forge’s registry, beside build-<hash> and test-<hash>')
-    .argument('<app>', 'the app')
-    .argument('<build>', 'Turbo’s hash of the app’s build task')
+    .description(
+      'publish one app’s image as <sha> in the forge’s registry: tag build-<hash> where it is there, else build it and push it',
+    )
+    .argument('<app>', 'the app, apps/<app> in the checkout')
+    .argument('<hash>', 'Turbo’s hash of the app’s build task')
     .argument('<sha>', 'the commit, the tag a deploy takes')
-    .option('--test <hash>', 'Turbo’s hash of the app’s test task; the image is read from test-<hash>')
+    .option('-C, --dir <dir>', 'the checkout to read', '.')
     .action(
-      async (app: string, build: string, sha: string, opts: { strategy?: string; test?: string }, command: Command) => {
+      async (app: string, hash: string, sha: string, opts: { strategy?: string; dir: string }, command: Command) => {
         const ctx = contextOf(command);
+        const env = process.env;
         const result = await publish(ctx, {
           app,
-          build,
-          test: opts.test || undefined,
+          hash,
           sha,
           prefix: imagePrefix(),
-          registry: registryFor(settings(opts)),
+          dir: resolve(opts.dir),
+          strategy: settings(opts).strategy,
+          encryptionKey: env.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY ?? '',
+          npmrc: env.NPM_CONFIG_USERCONFIG || undefined,
+          buildkit: env.BUILDKIT_HOST || undefined,
         });
-        ctx.result(result, (r) => `${r.image}:${sha}${r.copied ? '' : ' (was there)'}`);
-        if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `image=${result.image}:${sha}\n`);
+        ctx.result(result, (r) => `${r.image}:${sha}${r.built ? ` (built, ${r.digest ?? 'no digest'})` : ' (tagged)'}`);
+        if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `image=${result.image}:${sha}\n`);
       },
     );
 }

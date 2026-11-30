@@ -1,60 +1,60 @@
-// Publish one app's tested image under its commit, to the registry
-// production pulls from (§ 8 PLX-Delivery). With a registry of the tenant's
-// own: copy the manifest, by digest and without an index, from the sidecar to
-// the forge's registry as build-<hash>, then tag it test-<hash> and <sha>; or,
-// when it is there already (a promotion, a re-run), only add the tags. Where
-// the candidates live in the forge's registry itself, nothing is copied: the
-// tested manifest gets the tag <sha>. Either way the tag test-<hash> is the
-// proof the tests passed, and an image without it is not published. crane
-// does the copying and tagging, logged in to the forge's registry by the job.
+// Publish one app's image under its commit in the forge's registry, the one
+// production pulls from (§ 4 PLX-Delivery). Where the registry holds
+// `build-<hash>` already, the image built for the same content by an earlier
+// run, a promotion's among them, gets the commit's tag and nothing is built
+// (crane, logged in to the registry by the job). Where it lacks it, the image
+// is built and pushed under both tags (build.ts says how). The registry is
+// the one place that says whether an image exists; publish records nothing
+// else, and that the image was tested is the order of the jobs: a run's
+// publish of an app follows that run's test and e2e jobs.
 import type { Context } from '@plexus-ms/lib';
 import { run } from '@plexus-ms/lib';
-import { craneDigest, findTag, imageName, type Registry } from './registry.ts';
+import { build } from './build.ts';
+import { imageContextOf } from './plan.ts';
+import { craneDigest, imageName } from './registry.ts';
+import type { Strategy } from './strategy.ts';
 
 export interface PublishOptions {
   app: string;
   /** Turbo's hash of the app's build task. */
-  build: string;
-  /** Turbo's hash of the app's test task when it has one; the tag the image is read from, proof the tests passed. */
-  test?: string;
+  hash: string;
+  /** The commit, the tag a deploy takes. */
   sha: string;
   /** Where the published images live, `ghcr.io/<owner>`; lower-cased, as registries want. */
   prefix: string;
-  /** Where the candidates live. */
-  registry: Registry;
+  /** The checkout. */
+  dir: string;
+  strategy: Strategy;
+  /** The app's server-actions key, which a build needs and a tag does not. */
+  encryptionKey: string;
+  /** A user-level npmrc with the token of the tenant's private package registry. */
+  npmrc?: string;
+  /** The BuildKit service under on-prem and hybrid, as `tcp://<address>:<port>`. */
+  buildkit?: string;
 }
 
 export interface Published {
   app: string;
   image: string;
-  /** Whether the manifest was copied, or found there already. */
-  copied: boolean;
+  /** Whether the image was built here, or found under build-<hash>. */
+  built: boolean;
   tags: string[];
+  digest?: string;
 }
 
 export async function publish(ctx: Context, options: PublishOptions): Promise<Published> {
-  const { app, build, test, sha, registry } = options;
+  const { app, hash, sha } = options;
   const image = imageName(options.prefix, app);
-  const target = `${image}:build-${build}`;
-  const source = test ? `test-${test}` : `build-${build}`;
-  const missing = `${app}:${source} is in no registry here; ${test ? 'the tests did not pass on this build' : 'the build never ran'}`;
-
-  if (registry.kind === 'ghcr') {
-    const ref = `${image}:${source}`;
-    if ((await craneDigest(ctx, ref)) === undefined && !ctx.dryRun) throw new Error(missing);
-    ctx.say(`publish: ${ref} as ${sha}`);
-    await ctx.apply([run('crane', ['tag', ref, sha])]);
-    return { app, image, copied: false, tags: [`build-${build}`, ...(test ? [`test-${test}`] : []), sha] };
+  const target = `${image}:build-${hash}`;
+  if ((await craneDigest(ctx, target)) !== undefined) {
+    ctx.say(`publish: ${target} is there already, tagging it ${sha}`);
+    await ctx.apply([run('crane', ['tag', target, sha])]);
+    return { app, image, built: false, tags: [`build-${hash}`, sha] };
   }
-
-  const copied = (await craneDigest(ctx, target)) === undefined;
-  if (copied) {
-    const from = await findTag(ctx, registry, app, source);
-    if (from === undefined && !ctx.dryRun) throw new Error(missing);
-    ctx.say(`publish: ${app}:${source} -> ${target}`);
-    await ctx.apply([run('crane', ['copy', '--insecure', from ?? `localhost:5000/${app}:${source}`, target])]);
-  } else ctx.say(`publish: ${target} is there already, tagging only`);
-  const tags = [sha, ...(test ? [`test-${test}`] : [])];
-  await ctx.apply(tags.map((t) => run('crane', ['tag', target, t])));
-  return { app, image, copied, tags: [`build-${build}`, ...tags] };
+  const context = await imageContextOf(ctx, options.dir, app);
+  ctx.say(
+    `publish: ${target} is missing, building it from ${context === 'output' ? 'the build output' : 'a pruned context'}`,
+  );
+  const built = await build(ctx, { ...options, image, context });
+  return { app, image, built: true, tags: built.tags, ...(built.digest ? { digest: built.digest } : {}) };
 }

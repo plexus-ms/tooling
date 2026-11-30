@@ -102,8 +102,13 @@ test('a missing image of an app from app-nextjs: a fresh restore of its output t
   assert.equal(result.built, true);
   assert.equal(result.digest, 'sha256:built');
   assert.deepEqual(result.tags, ['build-0f2a', SHA]);
-  const order = calls.filter((c) => c.command !== 'crane').map((c) => `${c.command} ${c.args.slice(0, 2).join(' ')}`);
-  assert.deepEqual(order, ['rm -rf /repo/apps/website/.next/standalone', 'mise run build', 'docker buildx build']);
+  // The output is removed, restored by the verb, then built from; the scratch directory of the build goes after it.
+  const order = calls.filter((c) => c.command !== 'crane').map((c) => `${c.command} ${c.args.join(' ')}`);
+  const at = (line: RegExp) => order.findIndex((o) => line.test(o));
+  assert.ok(at(/^rm -rf \/repo\/apps\/website\/\.next\/standalone$/) === 0, order.join('\n'));
+  assert.ok(at(/^mise run build website$/) === 1, order.join('\n'));
+  assert.ok(at(/^docker buildx build /) > 1, order.join('\n'));
+  assert.match(order.at(-1) ?? '', /^rm -rf \/tmp\/plx-ci-build-[0-9a-f]+$/);
   // The repo's own verb, in the checkout, with the key a build that misses the cache needs.
   const restore = calls.find((c) => c.command === 'mise');
   assert.deepEqual(restore?.args, ['run', 'build', 'website']);
