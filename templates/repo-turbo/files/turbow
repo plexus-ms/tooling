@@ -1,18 +1,6 @@
 #!/bin/sh
 # Generated from plexus-ms/tooling, templates/repo-turbo.
-# Turbo with the remote cache its verb may use: ./turbow <shared|trusted> <turbo arguments>, as the tasks of mise.toml
-# call it. check and test use the shared cache, the bucket <owner>-ci-turbo, which every machine and CI write; build
-# and e2e use the trusted one, <owner>-ci-turbo-trusted, whose keys only CI holds. A bucket is reached through a cache
-# server on loopback:
-#   - Outside CI there is no trusted server, so every verb uses the shared one: the server PLX_TURBO_SHARED names,
-#     by default this machine's own on the fixed port, http://127.0.0.1:8585, which runs without a token.
-#   - In CI (CI is set) a verb uses only the server its job started (the step .github/actions/turbo-cache of
-#     plexus-ms/tooling), which PLX_TURBO_SHARED or PLX_TURBO_TRUSTED names, with the job's token in
-#     PLX_TURBO_SHARED_TOKEN or PLX_TURBO_TRUSTED_TOKEN. build and e2e never use the shared one there: without a
-#     trusted server they fail.
-# A server named `none` is no server: the tenant has no bucket. Where there is no server, nothing answers, or the
-# checkout has no origin, the verb runs without a remote cache and says so in one line. The team, which keeps the
-# repos of a tenant apart in a bucket, is the repo's owner-repo, from the URL of origin, in lower case.
+# Turbo with the remote cache its verb may use, as the tasks call it: ./turbow <shared|trusted> <turbo arguments>.
 set -eu
 
 cache=${1:-}
@@ -28,6 +16,9 @@ esac
 unset TURBO_API TURBO_TEAM TURBO_TOKEN
 
 reason=
+# Outside CI no machine holds the trusted keys: every verb uses the shared server, by default this machine's own, run
+# without a token. In CI a verb uses only the server its job started (.github/actions/turbo-cache of plexus-ms/tooling),
+# with the job's token, and build and e2e never use the shared one. A server named none is a tenant without the bucket.
 case ${CI:-} in
   '' | false | 0)
     from=shared server=${PLX_TURBO_SHARED:-http://127.0.0.1:8585} token=${PLX_TURBO_SHARED_TOKEN:-local}
@@ -56,6 +47,7 @@ if [ "$server" = none ]; then
   reason="the tenant has no $from bucket"
 fi
 
+# The team keeps the repos of a tenant apart in a bucket: owner-repo, from the URL of origin, in lower case.
 if [ -z "$reason" ]; then
   if url=$(git remote get-url origin 2>/dev/null); then
     path=${url%/}
