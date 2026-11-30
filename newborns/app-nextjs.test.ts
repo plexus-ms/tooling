@@ -22,13 +22,6 @@ let here = '';
 let repo = '';
 const PROFILES = ['stateless', 'stateful'];
 
-/**
- * The platform as mise's `{{ os() }}-{{ arch() }}` gives it, for a build's
- * environment: the repo template's `mise.toml` does not set it yet, so the
- * tests do, with the value it will set.
- */
-const PLATFORM = { PLX_PLATFORM: `${process.platform === 'darwin' ? 'macos' : process.platform}-${process.arch}` };
-
 /** A one-pixel PNG, for the app's public/ and its image optimiser. */
 const PIXEL = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
@@ -73,7 +66,7 @@ for (const profile of PROFILES) {
 }
 
 test('an app builds into one directory that serves all of it, its static files and public/ included, wherever it lies', async () => {
-  await sh('mise', ['run', 'build', 'stateless'], repo, PLATFORM);
+  await sh('mise', ['run', 'build', 'stateless'], repo);
   const moved = join(here, 'moved');
   cpSync(output('stateless'), moved, { recursive: true, verbatimSymlinks: true });
   const port = await freePort();
@@ -105,18 +98,18 @@ test('an app builds into one directory that serves all of it, its static files a
 
 test('that directory is all the build leaves: a cache hit restores it whole', async () => {
   const dotNext = join(repo, 'apps', 'stateless', '.next');
-  await sh('mise', ['run', 'build', 'stateless'], repo, PLATFORM);
+  await sh('mise', ['run', 'build', 'stateless'], repo);
   rmSync(dotNext, { recursive: true, force: true });
-  assert.match(await sh('mise', ['run', 'build', 'stateless'], repo, PLATFORM), /cache hit/);
+  assert.match(await sh('mise', ['run', 'build', 'stateless'], repo), /cache hit/);
   assert.deepEqual(readdirSync(dotNext), ['standalone']);
   const app = join(output('stateless'), 'apps', 'stateless');
   for (const path of ['server.js', 'package.json', '.next/BUILD_ID', '.next/static', 'public/pixel.png'])
     assert.ok(existsSync(join(app, path)), path);
 });
 
-/** Turbo's hash of each task of an app, by task name, from a dry run in mise's environment with the platform given. */
-async function hashes(app: string, platform: string): Promise<Record<string, string>> {
-  const dry = `mise exec -- env PLX_PLATFORM=${platform} turbo run build check test --filter=@acme/${app} --dry=json`;
+/** Turbo's hash of each task of an app, by task name, from a dry run in mise's environment, with another platform where one is given. */
+async function hashes(app: string, platform?: string): Promise<Record<string, string>> {
+  const dry = `mise exec -- env ${platform ? `PLX_PLATFORM=${platform}` : ''} turbo run build check test --filter=@acme/${app} --dry=json`;
   const plan = JSON.parse(await sh('sh', ['-c', `${dry} 2>/dev/null`], repo));
   return Object.fromEntries(plan.tasks.map((task: { task: string; hash: string }) => [task.task, task.hash]));
 }
@@ -129,15 +122,10 @@ test("the platform is in the hash of an app's build, and not in its check's", as
 });
 
 test("the build ID is the hash of the app's build, and a build outside Turbo or without the platform fails", async () => {
-  await sh('mise', ['run', 'build', 'stateless'], repo, PLATFORM);
-  const { build } = await hashes('stateless', PLATFORM.PLX_PLATFORM);
+  await sh('mise', ['run', 'build', 'stateless'], repo);
+  const { build } = await hashes('stateless');
   assert.equal(readFileSync(join(output('stateless'), 'apps', 'stateless', '.next', 'BUILD_ID'), 'utf8'), build);
-  const outside = await tryRun(
-    'mise',
-    ['exec', '--', 'pnpm', '--filter', '@acme/stateless', 'run', 'build'],
-    repo,
-    PLATFORM,
-  );
+  const outside = await tryRun('mise', ['exec', '--', 'pnpm', '--filter', '@acme/stateless', 'run', 'build'], repo);
   assert.equal(outside.ok, false, outside.output);
   assert.match(outside.output, /TURBO_HASH= PLX_PLATFORM=\S/);
   const bare = ['exec', '--', 'env', '-u', 'PLX_PLATFORM', 'turbo', 'run', 'build', '--filter=@acme/stateless'];
@@ -152,9 +140,9 @@ test('the build does not type-check, so a hit and a miss of one hash agree, and 
   await sh('git', ['add', '-A'], repo);
   try {
     // A test file is no input of the build, so the hash is the one built before, and the miss is forced.
-    assert.match(await sh('mise', ['run', 'build', 'stateless'], repo, PLATFORM), /cache hit/);
+    assert.match(await sh('mise', ['run', 'build', 'stateless'], repo), /cache hit/);
     const miss = ['exec', '--', 'turbo', 'run', 'build', '--filter=@acme/stateless', '--force'];
-    assert.match(await sh('mise', miss, repo, PLATFORM), /cache bypass/);
+    assert.match(await sh('mise', miss, repo), /cache bypass/);
     const check = await tryRun('mise', ['run', 'check', 'stateless'], repo);
     assert.equal(check.ok, false, check.output);
     assert.match(check.output, /typo\.test\.ts.*TS2322/);
@@ -166,7 +154,7 @@ test('the build does not type-check, so a hit and a miss of one hash agree, and 
 
 test("an app's tests run by the repo's verb, and pass while it has none", async () => {
   for (const profile of PROFILES)
-    assert.match(await sh('mise', ['run', 'test', profile], repo, PLATFORM), new RegExp(`@acme/${profile}:test`));
+    assert.match(await sh('mise', ['run', 'test', profile], repo), new RegExp(`@acme/${profile}:test`));
 });
 
 /** Every path below `dir`, sorted, as Node lists it: the same call inside an image and outside. */
@@ -191,7 +179,7 @@ for (const profile of PROFILES) {
       });
       await sh('git', ['add', '-A'], repo);
     }
-    await sh('mise', ['run', 'build', profile], repo, PLATFORM);
+    await sh('mise', ['run', 'build', profile], repo);
     const id = randomBytes(4).toString('hex');
     const tag = `plx-newborn-${profile}:${id}`;
     // Limits for every container, on a machine others share; the build runs nothing and needs none.
