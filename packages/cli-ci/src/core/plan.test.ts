@@ -63,7 +63,7 @@ test('hashesOf keeps the build hash of each app’s package, and the directory o
   assert.deepEqual(hashesOf(dryRun, { nope: '@acme/nope', stub: '@acme/stub' }), []);
 });
 
-test('readHashes runs the dry run of build with the Turbo the lockfile has, in the environment it is given', async () => {
+test('without a turbow, readHashes runs a plain dry run of build and e2e with the Turbo the lockfile has, in the environment it is given', async () => {
   const seen: { args: string[]; cwd: string }[] = [];
   const io = fakeIo(REPO, undefined, {
     npx: (cwd, args) => {
@@ -72,9 +72,10 @@ test('readHashes runs the dry run of build with the Turbo the lockfile has, in t
     },
   });
   const env = { PLX_PLATFORM: 'linux-x64' };
-  assert.deepEqual(await readHashes(new Context({}, io), '/repo', ['website'], env), [
-    { app: 'website', hash: '0f2a', suite: 'e2e/website' },
-  ]);
+  assert.deepEqual(await readHashes(new Context({}, io), '/repo', ['website'], env), {
+    hashes: [{ app: 'website', hash: '0f2a', suite: 'e2e/website' }],
+    why: 'the checkout has no turbow to name the trusted cache with',
+  });
   assert.deepEqual(seen, [{ cwd: '/repo', args: ['--yes', 'turbo@2.11.13', 'run', 'build', 'e2e', '--dry-run=json'] }]);
 });
 
@@ -130,7 +131,7 @@ function forge(holds: string[]) {
   return { io, asked };
 }
 
-test('every app gets a leg: its e2e job runs whatever the registry holds, and publish builds only a missing image', async () => {
+test('every app gets a publish leg, and a large job where the plan could not ask the cache and its job’s tasks are needed', async () => {
   const { io, asked } = forge(['ghcr.io/acme/website:build-0f2a']);
   const result = await plan(new Context({}, io), '/repo', {
     apps: ['website', 'my-app', 'solver'],
@@ -145,7 +146,7 @@ test('every app gets a leg: its e2e job runs whatever the registry holds, and pu
     'digest ghcr.io/acme/solver:build-9e1d',
   ]);
   assert.deepEqual(result.legs, [
-    // The image is there: its e2e job runs all the same, and publish adds the commit's tag.
+    // The image is there: publish adds the commit’s tag; its suite still runs, the cache unasked.
     {
       app: 'website',
       hash: '0f2a',
@@ -153,11 +154,29 @@ test('every app gets a leg: its e2e job runs whatever the registry holds, and pu
       suite: 'e2e/website',
       context: 'output',
       build: false,
+      // Nothing asked of the trusted cache: its tasks count as work.
+      large: true,
     },
     // No suite: its e2e job builds the app into the trusted cache and runs no suite; the image is missing.
-    { app: 'my-app', hash: 'c51b', runner: 'exo-large-41-my-app-1', suite: '', context: 'output', build: true },
-    // A Dockerfile of its own: the image is built from a pruned context, not from the build output.
-    { app: 'solver', hash: '9e1d', runner: 'exo-large-41-solver-1', suite: '', context: 'pruned', build: true },
+    {
+      app: 'my-app',
+      hash: 'c51b',
+      runner: 'exo-large-41-my-app-1',
+      suite: '',
+      context: 'output',
+      build: true,
+      large: true,
+    },
+    // A Dockerfile of its own and no suite: built from a pruned context, and no large job.
+    {
+      app: 'solver',
+      hash: '9e1d',
+      runner: 'exo-large-41-solver-1',
+      suite: '',
+      context: 'pruned',
+      build: true,
+      large: false,
+    },
   ]);
   assert.equal(result.environment, '');
   assert.deepEqual(result.deploys, []);
@@ -171,7 +190,9 @@ test('the plan says which images exist and which publish will build', async () =
     narrated(ctx),
     [
       'website: ghcr.io/acme/website:build-0f2a exists; publish tags it',
+      'website: the trusted cache was not asked; a large job',
       'my-app: ghcr.io/acme/my-app:build-c51b is missing; publish builds it',
+      'my-app: the trusted cache was not asked; a large job',
       '',
     ].join('\n'),
   );
