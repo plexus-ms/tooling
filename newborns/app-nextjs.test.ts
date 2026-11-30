@@ -6,9 +6,10 @@
 // compose file refuses an unset loopback port and publishes a set one
 // (PLX-App/LoopbackPort), which needs docker compose.
 // An app's `build`, run by the repo's verb, leaves one directory that serves
-// the whole app wherever it lies, started as the standalone server.
+// the whole app wherever it lies, started as the standalone server, and is
+// what the build task's cache holds.
 import assert from 'node:assert/strict';
-import { cpSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -96,6 +97,17 @@ test('an app builds into one directory that serves all of it, its static files a
     await server.stop();
     rmSync(moved, { recursive: true, force: true });
   }
+});
+
+test('that directory is all the build leaves: a cache hit restores it whole', async () => {
+  const dotNext = join(repo, 'apps', 'stateless', '.next');
+  await sh('mise', ['run', 'build', 'stateless'], repo, PLATFORM);
+  rmSync(dotNext, { recursive: true, force: true });
+  assert.match(await sh('mise', ['run', 'build', 'stateless'], repo, PLATFORM), /cache hit/);
+  assert.deepEqual(readdirSync(dotNext), ['standalone']);
+  const app = join(output('stateless'), 'apps', 'stateless');
+  for (const path of ['server.js', 'package.json', '.next/BUILD_ID', '.next/static', 'public/pixel.png'])
+    assert.ok(existsSync(join(app, path)), path);
 });
 
 test('the repo around the apps passes its own verify', async () => {

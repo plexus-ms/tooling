@@ -21,6 +21,7 @@ test('an app is rendered with its docker files and its source', async () => {
     'src/app/layout.tsx',
     'src/app/page.tsx',
     'tsconfig.json',
+    'turbo.json',
   ]);
 });
 
