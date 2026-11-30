@@ -83,6 +83,14 @@ test('the source an author edits and the marker are written once, the rest is me
     assert.equal(origin.policy, once.includes(path) ? 'born-once' : 'merge', path);
 });
 
+test('the marker names the verbs an app has, what its test script runs, and what its build leaves', async () => {
+  const marker = textOf(await render(), 'PLEXUS.md');
+  for (const verb of ['dev', 'build', 'check', 'test', 'e2e']) assert.match(marker, new RegExp(`mise :${verb} <app>`));
+  assert.doesNotMatch(marker, /verify/);
+  assert.match(marker, /`node --test`.*\*\*\/\*\.test\.\{cts,mts,ts\}/);
+  assert.match(marker, /static files and `public\/`/);
+});
+
 test('the marker has no frontmatter, which plx writes', async () => {
   assert.ok(!textOf(await render({ profile: 'stateful' }), 'PLEXUS.md').startsWith('---'));
 });
