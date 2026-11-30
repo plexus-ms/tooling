@@ -39,15 +39,6 @@ questions:
       - on-prem
       - hybrid
 
-  ci_registry:
-    type: str
-    help: "Where the images a run builds and tests live before they are published (§ 8 PLX-Delivery): ghcr, the forge's registry; own, a registry on the tenant's object storage, which also holds Turbo's remote cache"
-    choices:
-      - ghcr
-      - own
-    default: "{{ 'ghcr' if ci_strategy == 'github' else 'own' }}"
-    when: "{{ not publishes_packages }}"
-
   ci_overlay:
     type: str
     help: "How a deploy reaches the app hosts (§ 8 PLX-Delivery): none, as the inventory names them; netbird, over the tenant's overlay, which a job on the forge's runners joins for its length"

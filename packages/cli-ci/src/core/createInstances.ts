@@ -40,8 +40,7 @@ import { KEPT_LABEL, type RunIdentity, repoLabel } from './destroyInstances.ts';
 import { type CreateInstance, type Exo, sleep } from './exoscale.ts';
 import type { GitHubRunners } from './github.ts';
 import { type Smtp, sendMail } from './mail.ts';
-import type { ObjectStorage } from './registry.ts';
-import { deadline, iso, registryBuckets } from './time.ts';
+import { deadline, iso } from './time.ts';
 import { RUNNER_USER_DATA, render } from './userData.ts';
 
 /** What a runner's user-data is told. */
@@ -61,7 +60,6 @@ export interface LaunchOptions {
   selfLayers: 'on' | 'off';
   deadlines: Deadlines;
   smtp?: Smtp;
-  registry?: ObjectStorage;
   zone: string;
   instanceType: string;
   template: string;
@@ -107,9 +105,7 @@ export interface Launch {
 }
 
 /** The runner's user-data for one launch, rendered: the values written as they are. */
-export function renderUserData(options: LaunchOptions, jitconfig: string, now: Date): string {
-  const owner = options.run.repo.split('/')[0] ?? options.run.repo;
-  const buckets = registryBuckets(owner, now);
+export function renderUserData(options: LaunchOptions, jitconfig: string): string {
   return render(RUNNER_USER_DATA, {
     POWEROFF_MINUTES: String(options.deadlines.poweroffMinutes),
     NO_JOB_MINUTES: String(options.deadlines.noJobMinutes),
@@ -130,12 +126,6 @@ export function renderUserData(options: LaunchOptions, jitconfig: string, now: D
     SMTP_PASSWORD: options.smtp?.password ?? '',
     MAIL_FROM: options.smtp?.from ?? '',
     MAIL_TO: options.smtp?.to ?? '',
-    REGISTRY_ENDPOINT: options.registry?.endpoint ?? '',
-    REGISTRY_REGION: options.registry?.region ?? '',
-    REGISTRY_BUCKET: buckets.current,
-    REGISTRY_PREVIOUS_BUCKET: buckets.previous,
-    REGISTRY_ACCESS_KEY: options.registry?.accessKey ?? '',
-    REGISTRY_SECRET_KEY: options.registry?.secretKey ?? '',
   });
 }
 
@@ -216,7 +206,7 @@ export async function launch(ctx: Context, exo: Exo, github: GitHubRunners, opti
         securityGroupId,
         sshKey: options.sshKey,
         diskSize: options.diskSize,
-        userDataBase64: encodeUserData(renderUserData(options, registration?.encodedJitConfig ?? '<jitconfig>', t0)),
+        userDataBase64: encodeUserData(renderUserData(options, registration?.encodedJitConfig ?? '<jitconfig>')),
         labels,
       };
       const operation = await exo.createInstance(request);

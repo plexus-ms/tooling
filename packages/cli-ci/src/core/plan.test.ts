@@ -124,7 +124,7 @@ function forge(holds: string[]) {
   const io = fakeIo(REPO, undefined, {
     crane: (_cwd, args) => {
       asked.push(args.join(' '));
-      return args[0] === 'digest' && holds.includes(args[1] ?? '') ? 'sha256:abc' : notThere('crane');
+      return args[0] === 'digest' && holds.includes(args[1] ?? '') ? 'sha256:abc' : notThere();
     },
   });
   return { io, asked };

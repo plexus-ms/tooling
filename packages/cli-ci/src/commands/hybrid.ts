@@ -6,11 +6,11 @@
 // one that misses is kept, stopped and mailed about, and replaced once. From
 // the environment: GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT;
 // RUNNER_TOKEN (Administration: write on the repo); EXOSCALE_API_KEY/_SECRET
-// (ci-launch); SELF_DELETE_KEY/_SECRET; SELF_LAYERS; SMTP_* and MAIL_*,
-// REGISTRY_* (optional); NO_JOB_MINUTES, DEATH_MINUTES, POWEROFF_MINUTES;
-// INSTANCE_TYPE, ZONE, ONLINE_SECONDS; RUNNER_IMAGE, the environment image the
-// runner runs in, by default the one of this plx-ci's version (a trial names
-// an unreleased `…:sha-<commit>` from runner-image.yml).
+// (ci-launch); SELF_DELETE_KEY/_SECRET; SELF_LAYERS; SMTP_* and MAIL_*
+// (optional); NO_JOB_MINUTES, DEATH_MINUTES, POWEROFF_MINUTES; INSTANCE_TYPE,
+// ZONE, ONLINE_SECONDS; RUNNER_IMAGE, the environment image the runner runs in,
+// by default the one of this plx-ci's version (a trial names an unreleased
+// `…:sha-<commit>` from runner-image.yml).
 //
 // destroy-instances: the run's cleanup, delete what this run and attempt
 // created and the registrations nothing used; kept instances are left alone.
@@ -30,7 +30,6 @@ import { createInstances, DEFAULTS, type InstanceLeg, type LaunchOptions } from 
 import { destroyInstances } from '../core/destroyInstances.ts';
 import { smtpFromEnv } from '../core/mail.ts';
 import type { Leg } from '../core/plan.ts';
-import { storageFromEnv } from '../core/registry.ts';
 import { sweepInstances } from '../core/sweepInstances.ts';
 import { contextOf, version } from '../program.ts';
 import { exoOf, githubOf, need, runIdentity, zoneOf } from './shared.ts';
@@ -49,7 +48,6 @@ export function launchOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): Omit
       poweroffMinutes: minutes('POWEROFF_MINUTES'),
     },
     smtp: smtpFromEnv(env),
-    registry: storageFromEnv(env),
     zone: zoneOf(env),
     instanceType: env.INSTANCE_TYPE || DEFAULTS.instanceType,
     template: env.TEMPLATE || DEFAULTS.template,

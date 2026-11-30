@@ -344,19 +344,12 @@ test('a checkout without origin, or whose origin names no owner, has no team, an
 const jobOf = (workflow: string, name: string): string =>
   new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n|(?![\\s\\S]))`, 'm').exec(workflow)?.[1] ?? '';
 
-test('no workflow of a repo asks for the cache, and the answer ci_registry changes nothing of the test job', async () => {
+test('no workflow of a repo asks for the cache', async () => {
   for (const ci_strategy of ['github', 'on-prem', 'hybrid'])
     for (const answers of SHAPES) {
-      const results = await Promise.all(
-        ['ghcr', 'own'].map((ci_registry) => render({ ...answers, ci_strategy, ci_registry })),
-      );
-      for (const result of results)
-        for (const path of pathsOf(result).filter((p) => p.startsWith('.github/workflows/')))
-          assert.doesNotMatch(textOf(result, path), /turbo-cache/, path);
-      const [ghcr, own] = results;
-      if (!ghcr || !own) throw new Error('two renders');
-      for (const path of pathsOf(ghcr).filter((p) => p.startsWith('.github/workflows/on_')))
-        assert.equal(jobOf(textOf(ghcr, path), 'test'), jobOf(textOf(own, path), 'test'), `${path} ${ci_strategy}`);
+      const result = await render({ ...answers, ci_strategy });
+      for (const path of pathsOf(result).filter((p) => p.startsWith('.github/workflows/')))
+        assert.doesNotMatch(textOf(result, path), /turbo-cache/, path);
     }
 });
 
