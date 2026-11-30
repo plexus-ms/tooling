@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { REGULAR, render, type Tree as Template } from '@plexus-ms/cli-template';
+import { REGULAR, readTree, render, type Tree as Template } from '@plexus-ms/cli-template';
 import { type Compose, type Mapping, parseCompose } from './compose.ts';
 import { Context } from './context.ts';
 import { type AppFacts, CHECKS, diagnose, examine, type Facts, type RepoFacts } from './doctor.ts';
@@ -12,6 +12,7 @@ import { unitsOf } from './model.ts';
 import { overview } from './overview.ts';
 import type { MarkerSite } from './sites.ts';
 import type { Bundled } from './siteTemplates.ts';
+import { templatesRoot } from './templatesRoot.ts';
 import { type FakeExec, fakeIo, link, type Tree, UNREADABLE } from './testing/fakeIo.ts';
 import { UsageError } from './version.ts';
 
@@ -1493,6 +1494,22 @@ test('every key of the markers is checked, each finding naming its marker', () =
     { problem: UNKNOWN_ROOT('shade') },
     { problem: 'apps/a/PLEXUS.md: `hue` is neither reserved nor a question or read of a template it lists' },
   ]);
+});
+
+test('a marker that still holds ci_registry, a question no template asks any more, is an unknown key', async () => {
+  const names = ['repo-turbo', 'repo-operations'];
+  const real: Bundled = {
+    trees: new Map(await Promise.all(names.map(async (n) => [n, await readTree(join(templatesRoot(), n))] as const))),
+    render,
+  };
+  for (const name of names) {
+    const root = site('.', {
+      version: '0.131.0',
+      templates: [name],
+      answers: { tenant: 'acme', ci_strategy: 'github', ci_registry: 'own' },
+    });
+    assert.deepEqual(findings(crossed([root], { templates: real })), [{ problem: UNKNOWN_ROOT('ci_registry') }], name);
+  }
 });
 
 test('the root marker may hold answers that a template of a nested site owns or reads', () => {

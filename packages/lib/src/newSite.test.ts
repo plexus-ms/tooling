@@ -323,7 +323,6 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
   assert.equal(repo.kind, 'repo');
   assert.deepEqual(repo.files, [
     '.dockerignore',
-    '.github/workflows/housekeeping.yml',
     '.github/workflows/on_commit.yml',
     '.github/workflows/on_pr.yml',
     '.github/workflows/on_push.yml',

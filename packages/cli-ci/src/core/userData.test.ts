@@ -75,7 +75,6 @@ test('the instance gives the job no Docker daemon: no runner on the host, no bui
   );
 });
 
-test('the registry pair still answers on the host’s loopback, which the job’s container shares', () => {
-  assert.match(RUNNER_USER_DATA, /-p 127\.0\.0\.1:5000:5000 /);
-  assert.match(RUNNER_USER_DATA, /-p 127\.0\.0\.1:5001:5000 /);
+test('the instance starts no registry and holds no storage key beside its own', () => {
+  assert.doesNotMatch(RUNNER_USER_DATA, /registry|REGISTRY|:500[01]/);
 });
