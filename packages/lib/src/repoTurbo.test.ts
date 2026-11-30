@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { templatesRoot } from './templatesRoot.ts';
-import { generatedFrom, pathsOf, renderBundled, textOf } from './testing/bundled.ts';
+import { generatedFrom, pathsOf, renderBundled, runOf, taskOf, tasksOf, textOf } from './testing/bundled.ts';
 
 /** The tools a `mise.toml` pins, by key, in order. */
 const toolsOf = (mise: string): string[] =>
@@ -176,19 +176,6 @@ test('no turbo input names an answers file', async () => {
 });
 
 // The five verbs, the task graph and the hooks (§ 1 and § 6 of the decisions, PLX-Repo).
-
-/** The body of the task `name` in a rendered `mise.toml`, up to the next table. */
-const taskOf = (mise: string, name: string): string =>
-  new RegExp(`^\\[tasks\\.${name}\\]\\n([\\s\\S]*?)(?=^\\[[a-z]|(?![\\s\\S]))`, 'm').exec(mise)?.[1] ?? '';
-
-/** What a task runs: its body from `run =` on, which leaves out its description. */
-const runOf = (mise: string, name: string): string => {
-  const body = taskOf(mise, name);
-  return body.slice(body.indexOf('run ='));
-};
-
-/** The names of a rendered `mise.toml`'s tasks. */
-const tasksOf = (mise: string): string[] => [...mise.matchAll(/^\[tasks\.([\w-]+)\]/gm)].map((m) => m[1] ?? '');
 
 /** The tasks of a rendered `turbo.json`. */
 const turboOf = (result: Awaited<ReturnType<typeof render>>) =>
