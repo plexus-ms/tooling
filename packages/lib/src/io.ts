@@ -138,7 +138,7 @@ export function onInterrupt(cleanup: () => void): () => void {
  * rejects with an ExecError that `absent` accepts, the error otherwise. By
  * default any exit is that answer (`git show` of a path the commit lacks, a
  * check on a host); a read whose tool fails for other reasons too (a registry
- * that refuses the login, a sidecar that does not answer) names its own. A
+ * that refuses the login, a host that does not answer) names its own. A
  * tool that could not start at all is never "not there".
  */
 export async function orAbsent<T>(

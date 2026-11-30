@@ -39,7 +39,7 @@ const options: LaunchOptions = {
 };
 
 test('the user-data is rendered with the run’s facts, and fits the API', () => {
-  const text = renderUserData(options, 'JIT', now);
+  const text = renderUserData(options, 'JIT');
   assert.match(text, /^hostname: exo-large-41-website-1$/m);
   assert.doesNotMatch(text, /REGISTRY/);
   assert.match(text, /SELF_LAYERS=off/);

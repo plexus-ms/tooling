@@ -9,6 +9,5 @@ import { register as displayVersions } from './displayVersions.ts';
 import { register as hybrid } from './hybrid.ts';
 import { register as plan } from './plan.ts';
 import { register as publish } from './publish.ts';
-import { register as registry } from './registry.ts';
 
-export const commands: ((program: Command) => void)[] = [registry, plan, publish, displayVersions, hybrid];
+export const commands: ((program: Command) => void)[] = [plan, publish, displayVersions, hybrid];

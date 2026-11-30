@@ -45,7 +45,7 @@ function world(options: { holds?: string[]; outputs?: Record<string, string>; bu
   };
   const io = fakeIo(tree, undefined, {
     crane: record('crane', (args) =>
-      args[0] !== 'digest' ? '' : (options.holds ?? []).includes(args[1] ?? '') ? 'sha256:there' : notThere('crane'),
+      args[0] !== 'digest' ? '' : (options.holds ?? []).includes(args[1] ?? '') ? 'sha256:there' : notThere(),
     ),
     mise: record('mise', (args) => {
       // `mise run build <app>`: the restore leaves the output and its BUILD_ID.

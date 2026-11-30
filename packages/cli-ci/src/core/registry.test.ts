@@ -10,7 +10,7 @@ test('an image name is the prefix, lower-cased, and the app', () => {
 
 test('craneDigest answers the digest, or undefined where the registry holds no such manifest', async () => {
   const io = fakeIo({}, undefined, {
-    crane: (_cwd, args) => (args[1]?.endsWith(':build-x') ? 'sha256:a\n' : notThere('crane')),
+    crane: (_cwd, args) => (args[1]?.endsWith(':build-x') ? 'sha256:a\n' : notThere()),
   });
   assert.equal(await craneDigest(new Context({}, io), 'ghcr.io/o/website:build-x'), 'sha256:a');
   assert.equal(await craneDigest(new Context({}, io), 'ghcr.io/o/website:build-y'), undefined);

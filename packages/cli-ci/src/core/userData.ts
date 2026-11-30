@@ -3,8 +3,8 @@
 // slot: in a container of the environment image (actions_runners' ci-runner),
 // on the host's network, with no Docker socket, so a job meets the same
 // machine under on-prem and hybrid; the instance's own Docker runs that one
-// container and the registry pair, and nothing for the job. The placeholders `@@NAME@@` are filled
-// by render(); a leftover placeholder is an error. Kept as string constants so
+// container, and nothing for the job. The placeholders `@@NAME@@` are filled by
+// render(); a leftover placeholder is an error. Kept as string constants so
 // that the bundle carries them and the tests render them without a loader. The
 // cloud-config itself is documented inline; edit here, nowhere else.
 //
@@ -41,9 +41,8 @@ export const RUNNER_USER_DATA = `#cloud-config
 # cloud-init does not get past it (the hostname stays \`localhost\`, no
 # network, no SSH), so every layer is a systemd timer started in runcmd.
 #
-# The self-delete key and the registry bucket's write key sit in
-# /etc/plexus-ci/env, readable by root on the host; the job's container
-# mounts none of /etc/plexus-ci (§ 8 PLX-Delivery).
+# The self-delete key sits in /etc/plexus-ci/env, readable by root on the
+# host; the job's container mounts none of /etc/plexus-ci (§ 8 PLX-Delivery).
 hostname: @@LABEL@@
 
 write_files:
@@ -64,12 +63,6 @@ write_files:
       SMTP_PASSWORD=@@SMTP_PASSWORD@@
       MAIL_FROM=@@MAIL_FROM@@
       MAIL_TO=@@MAIL_TO@@
-      REGISTRY_ENDPOINT=@@REGISTRY_ENDPOINT@@
-      REGISTRY_REGION=@@REGISTRY_REGION@@
-      REGISTRY_BUCKET=@@REGISTRY_BUCKET@@
-      REGISTRY_PREVIOUS_BUCKET=@@REGISTRY_PREVIOUS_BUCKET@@
-      REGISTRY_ACCESS_KEY=@@REGISTRY_ACCESS_KEY@@
-      REGISTRY_SECRET_KEY=@@REGISTRY_SECRET_KEY@@
   # The runner's config, as a slot's container gets it (ci-runner-jit): the
   # runner reads the variable and clears it before any job step runs.
   - path: /etc/plexus-ci/runner.env
@@ -244,7 +237,7 @@ write_files:
   # 1: ExecStopPost runs as root (the +) when the container ends for any
   # reason, a runner that could not start included. The container is the
   # one a small slot of a runner host starts (ci-runner-slot): the host's
-  # network, where the registry pair answers, and no Docker socket. It
+  # network and no Docker socket. It
   # mounts no cache: the instance runs this one job and is deleted, so
   # nothing is shared between jobs, and what the job installs goes with the
   # container. Its only mount, _diag, is the host's /opt/runner/_diag, which
@@ -271,9 +264,6 @@ runcmd:
   - curl -fsSL https://get.docker.com | sh
   # The image's user runner (1001) writes the runner's log here.
   - install -d -o 1001 -g 1001 /opt/runner/_diag
-  # The registry sidecars, when the launch named a bucket (§ 8 PLX-Delivery): :5000 on this week's bucket, read-write; :5001 on the previous week's, read-only. The same two containers as .github/ci/registry.sh starts on a GitHub runner.
-  - . /etc/plexus-ci/env && if [ -n "$REGISTRY_ENDPOINT" ]; then docker run -d --name registry --restart unless-stopped -p 127.0.0.1:5000:5000 -e REGISTRY_STORAGE=s3 -e REGISTRY_STORAGE_S3_REGIONENDPOINT="$REGISTRY_ENDPOINT" -e REGISTRY_STORAGE_S3_REGION="$REGISTRY_REGION" -e REGISTRY_STORAGE_S3_BUCKET="$REGISTRY_BUCKET" -e REGISTRY_STORAGE_S3_ACCESSKEY="$REGISTRY_ACCESS_KEY" -e REGISTRY_STORAGE_S3_SECRETKEY="$REGISTRY_SECRET_KEY" -e REGISTRY_STORAGE_S3_FORCEPATHSTYLE=true -e REGISTRY_STORAGE_DELETE_ENABLED=true registry:2 >/dev/null; fi
-  - . /etc/plexus-ci/env && if [ -n "$REGISTRY_ENDPOINT" ]; then docker run -d --name registry-previous --restart on-failure:3 -p 127.0.0.1:5001:5000 -e REGISTRY_STORAGE=s3 -e REGISTRY_STORAGE_S3_REGIONENDPOINT="$REGISTRY_ENDPOINT" -e REGISTRY_STORAGE_S3_REGION="$REGISTRY_REGION" -e REGISTRY_STORAGE_S3_BUCKET="$REGISTRY_PREVIOUS_BUCKET" -e REGISTRY_STORAGE_S3_ACCESSKEY="$REGISTRY_ACCESS_KEY" -e REGISTRY_STORAGE_S3_SECRETKEY="$REGISTRY_SECRET_KEY" -e REGISTRY_STORAGE_S3_FORCEPATHSTYLE=true -e 'REGISTRY_STORAGE_MAINTENANCE_READONLY={"enabled":true}' registry:2 >/dev/null; fi
   # Pulled here rather than by the runner's unit, so that the log says how long the pull took.
   - docker pull -q @@IMAGE@@
   - systemctl start plexus-ci-runner.service
