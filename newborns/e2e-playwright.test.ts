@@ -138,7 +138,7 @@ describe('a repo with a stateless app and its suite', () => {
     test('passes mise e2e: the suite starts the build output, and its spec finds the app', async () => {
       const ran = await tryRun('mise', ['run', 'e2e'], clone, SHARED);
       assert.ok(ran.ok, ran.output);
-      assert.match(ran.output, /@acme\/stateless-e2e:e2e: .*1 passed/);
+      assert.match(ran.output, /\s1 passed \(/);
     });
 
     test('passes its own check: lint of the suite, and plx doctor', async () => {
@@ -205,7 +205,7 @@ describe('a repo with a stateful app, its suite and the answer postgres', () => 
     assert.ok(ran.ok, ran.output);
     assert.match(ran.output, /CREATE TABLE/);
     assert.match(ran.output, /INSERT 0 1/);
-    assert.match(ran.output, /@acme\/stateful-e2e:e2e: .*2 passed/);
+    assert.match(ran.output, /\s2 passed \(/);
   });
 
   /** The pid of the one process whose parent is `parent` (any, where undefined) and whose command line matches `pattern`. */
@@ -254,7 +254,9 @@ describe('a repo with a stateful app, its suite and the answer postgres', () => 
           '',
         ].join('\n'),
       });
-      const run = launch('sh', ['-c', 'mise run e2e stateful; exit'], clone, { ...SHARED, TMPDIR: tmp });
+      // Streamed, as on a terminal: under GitHub Actions Turbo holds a task's output back until the task ends.
+      const env = { ...SHARED, TMPDIR: tmp, TURBO_LOG_ORDER: 'stream' };
+      const run = launch('sh', ['-c', 'mise run e2e stateful; exit'], clone, env);
       try {
         let ended = false;
         void run.closed.then(() => {
