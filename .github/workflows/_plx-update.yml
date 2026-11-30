@@ -128,15 +128,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           token: ${{ steps.app.outputs.token }}
-      # mise and the repo's pins: on the forge's runners from mise-action; in the
-      # environment image of a slot or an instance (actions_runners), which
-      # carries mise and the common tools, the pins it lacks install here.
+      # mise, the repo's pins and its [env] for the later steps: on the forge's
+      # runners from mise-action; in the environment image of a slot or an
+      # instance (actions_runners), which carries mise and the common tools,
+      # from its ci-mise-install.
       - uses: jdx/mise-action@v5
         if: ${{ runner.environment == 'github-hosted' }}
       - if: ${{ runner.environment != 'github-hosted' }}
         env:
           MISE_GITHUB_TOKEN: ${{ github.token }}
-        run: mise install
+        run: ci-mise-install
       - run: command -v gh >/dev/null || mise use --global gh@latest
       - run: plx -y update ${{ inputs.version != '' && format('--to {0}', inputs.version) || '' }} ${{ inputs.now && '--now' || '' }}
         env:

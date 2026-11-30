@@ -162,9 +162,10 @@ jobs:
             echo "With the service account."
           fi
       - uses: actions/checkout@v7
-      # mise and the repo's pins: on the forge's runners from mise-action; in the
-      # environment image of a slot or an instance (actions_runners), which
-      # carries mise and the common tools, the pins it lacks install here.
+      # mise, the repo's pins and its [env] for the later steps: on the forge's
+      # runners from mise-action; in the environment image of a slot or an
+      # instance (actions_runners), which carries mise and the common tools,
+      # from its ci-mise-install.
       - uses: jdx/mise-action@v5
         if: ${{ inputs.tooling-ref == '' && runner.environment == 'github-hosted' }}
         with:
@@ -172,7 +173,7 @@ jobs:
       - if: ${{ inputs.tooling-ref == '' && runner.environment != 'github-hosted' }}
         env:
           MISE_GITHUB_TOKEN: ${{ github.token }}
-        run: mise install node npm:@plexus-ms/cli-ci
+        run: ci-mise-install node npm:@plexus-ms/cli-ci
       - uses: actions/checkout@v7
         if: ${{ inputs.tooling-ref != '' }}
         with:
@@ -333,9 +334,10 @@ jobs:
             echo "With the service account."
           fi
       - uses: actions/checkout@v7
-      # mise and the repo's pins: on the forge's runners from mise-action; in the
-      # environment image of a slot or an instance (actions_runners), which
-      # carries mise and the common tools, the pins it lacks install here.
+      # mise, the repo's pins and its [env] for the later steps: on the forge's
+      # runners from mise-action; in the environment image of a slot or an
+      # instance (actions_runners), which carries mise and the common tools,
+      # from its ci-mise-install.
       - uses: jdx/mise-action@v5
         if: ${{ inputs.tooling-ref == '' && runner.environment == 'github-hosted' }}
         with:
@@ -343,7 +345,7 @@ jobs:
       - if: ${{ inputs.tooling-ref == '' && runner.environment != 'github-hosted' }}
         env:
           MISE_GITHUB_TOKEN: ${{ github.token }}
-        run: mise install node npm:@plexus-ms/cli-ci
+        run: ci-mise-install node npm:@plexus-ms/cli-ci
       - uses: actions/checkout@v7
         if: ${{ inputs.tooling-ref != '' }}
         with:
@@ -469,9 +471,10 @@ jobs:
             echo "With the service account."
           fi
       - uses: actions/checkout@v7
-      # mise and the repo's pins: on the forge's runners from mise-action; in the
-      # environment image of a slot or an instance (actions_runners), which
-      # carries mise and the common tools, the pins it lacks install here.
+      # mise, the repo's pins and its [env] for the later steps: on the forge's
+      # runners from mise-action; in the environment image of a slot or an
+      # instance (actions_runners), which carries mise and the common tools,
+      # from its ci-mise-install.
       - uses: jdx/mise-action@v5
         if: ${{ inputs.tooling-ref == '' && runner.environment == 'github-hosted' }}
         with:
@@ -479,7 +482,7 @@ jobs:
       - if: ${{ inputs.tooling-ref == '' && runner.environment != 'github-hosted' }}
         env:
           MISE_GITHUB_TOKEN: ${{ github.token }}
-        run: mise install node npm:@plexus-ms/cli-ci
+        run: ci-mise-install node npm:@plexus-ms/cli-ci
       - uses: actions/checkout@v7
         if: ${{ inputs.tooling-ref != '' }}
         with:
