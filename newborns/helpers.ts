@@ -66,12 +66,14 @@ const PLX = join(WORKSPACE, 'packages', 'cli', 'dist', 'plx.js');
 /**
  * The environment of the tools a test runs: a hook that runs this leaves
  * GIT_DIR and its siblings set, which would point a newborn's `git init`
- * at the pushing repository, so git's own list of them is removed.
+ * at the pushing repository, so git's own list of them is removed. A forced
+ * run of this workspace (TURBO_FORCE) is this workspace's: a newborn's cache
+ * is new anyway, and its tests read its hits and misses, so it is removed too.
  */
 function cleanEnv(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const local = execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).split('\n');
   const env = { ...process.env };
-  for (const name of local) delete env[name];
+  for (const name of [...local, 'TURBO_FORCE']) delete env[name];
   return { ...env, ...world?.env, ...extra };
 }
 
