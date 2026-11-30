@@ -402,8 +402,8 @@ test('PLX-Repo/Hooks: braces and keys inside a multi-line or a custom-delimited 
   const noPush = ['hk.pkl wires no `pre-push` hook'];
   const fake = '} } } ["pre-push"] { {';
   assert.deepEqual(await hooksOver(PKL(commit(`"""\n${fake}\n"""`))), noPush, 'a hook inside a multi-line string');
-  assert.deepEqual(await hooksOver(PKL(commit(`#"${fake}"#`))), noPush, 'inside #"…"#');
-  assert.deepEqual(await hooksOver(PKL(commit(`##"${fake} "# "##`))), noPush, 'inside ##"…"##, a shorter closer in it');
+  assert.deepEqual(await hooksOver(PKL(commit(`#"x "${fake}"#`))), noPush, 'inside #"…"#');
+  assert.deepEqual(await hooksOver(PKL(commit(`##"x "#${fake}"##`))), noPush, 'inside ##"…"##, a shorter closer in it');
   assert.deepEqual(await hooksOver(PKL(commit(`#"""\n${fake}\n"""#`))), noPush, 'inside #"""…"""#');
   assert.deepEqual(
     await hooksOver(PKL(`${commit(`"""\nsed -i 's/}$//' file\n"""`)}${push}`)),
