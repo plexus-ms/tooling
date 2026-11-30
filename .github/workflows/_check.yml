@@ -7,10 +7,11 @@ name: _check
 # repo without images to build passes `tasks: verify`, its whole contract
 # verb. The incantations are the repo's own mise tasks.
 #
-# With `turbo-cache`, Turbo's remote cache (§ 8 PLX-Delivery): a cache server
-# for the length of the job, on loopback, backed by the bucket
-# <owner>-ci-turbo, whose keys are read from the vault; a task whose inputs
-# did not change is replayed from any earlier job on any runner.
+# Turbo's shared remote cache (§ 8 PLX-Delivery), for every repo: a cache
+# server for the length of the job, on loopback, backed by the bucket
+# <owner>-ci-turbo, started by the step turbo-cache of this repo at the
+# commit of this workflow; a task whose inputs did not change is replayed from
+# any earlier job on any runner. A tenant without the bucket runs without it.
 
 on:
   workflow_call:
@@ -34,11 +35,6 @@ on:
         required: false
         type: string
         default: check
-      turbo-cache:
-        description: Use Turbo's remote cache in the tenant's bucket; needs the vault's token.
-        required: false
-        type: boolean
-        default: false
       private-packages:
         description: >-
           The repo installs private packages of the tenant's from the forge's
@@ -54,76 +50,24 @@ on:
         default: ''
     secrets:
       op-service-account-token:
-        description: The vault's service account token; needed with `turbo-cache` only.
+        description: The vault's service account token, for the cache's keys where the runner has no Connect server.
         required: false
 
 # No permissions of its own: the job has what its caller grants, `contents:
 # read` and, with `private-packages`, `packages: read`. A block here would
 # have to name the larger set, and every caller would then have to grant it.
 
-env:
-  VAULT: ${{ inputs.vault || format('{0}-ci', github.repository_owner) }}
-
 jobs:
   check:
     runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || format('ci-{0}', inputs.size) }}
     steps:
-      # How the job reads the vault (§ 8 PLX-Delivery): a slot of a runner host
-      # carries its Connect server's address and token (actions_runners), and
-      # every other runner gets the service account's. Never both: each read
-      # would warn, and a slot's job has no use for the service account.
-      - name: How the vault is read
-        if: ${{ inputs.turbo-cache }}
-        env:
-          TOKEN: ${{ secrets.op-service-account-token }}
-        run: |
-          if [ -n "${OP_CONNECT_HOST:-}" ] && [ -n "${OP_CONNECT_TOKEN:-}" ]; then
-            echo "Through the runner's Connect server."
-          else
-            echo "OP_SERVICE_ACCOUNT_TOKEN=$TOKEN" >> "$GITHUB_ENV"
-            echo "With the service account."
-          fi
       - uses: actions/checkout@v7
-      - name: Load the Turbo cache bucket's keys from the vault
-        if: ${{ inputs.turbo-cache }}
-        uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5.0.1
+      - name: Start the shared cache server
+        uses: $/.github/actions/turbo-cache
         with:
-          export-env: true
-        env:
-          TURBO_CACHE_ENDPOINT: op://${{ env.VAULT }}/bucket-turbo/endpoint
-          TURBO_CACHE_REGION: op://${{ env.VAULT }}/bucket-turbo/region
-          TURBO_CACHE_ACCESS_KEY: op://${{ env.VAULT }}/bucket-turbo/access-key-id
-          TURBO_CACHE_SECRET_KEY: op://${{ env.VAULT }}/bucket-turbo/secret-access-key
-      # The server's token is minted here and never leaves the machine; the
-      # port is the first free one, since the slots of a runner host share
-      # its network.
-      - name: Prepare the Turbo remote cache
-        id: turbo-cache
-        if: ${{ inputs.turbo-cache }}
-        run: |
-          port=8585
-          while (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do port=$((port + 1)); done
-          token=$(openssl rand -hex 32)
-          echo "::add-mask::$token"
-          {
-            echo "port=$port"
-            echo "bucket=${GITHUB_REPOSITORY_OWNER}-ci-turbo"
-          } >> "$GITHUB_OUTPUT"
-          {
-            echo "TURBO_API=http://127.0.0.1:$port"
-            echo "TURBO_TOKEN=$token"
-            echo "TURBO_TEAM=${GITHUB_REPOSITORY//\//-}"
-          } >> "$GITHUB_ENV"
-      - uses: brunojppb/turbo-cache-server@7d5eed8f1768a2209c88b2af58da1827b47eedcc # 5.0.4
-        if: ${{ inputs.turbo-cache }}
-        env:
-          PORT: ${{ steps.turbo-cache.outputs.port }}
-          S3_ENDPOINT: ${{ env.TURBO_CACHE_ENDPOINT }}
-          S3_REGION: ${{ env.TURBO_CACHE_REGION }}
-          S3_BUCKET_NAME: ${{ steps.turbo-cache.outputs.bucket }}
-          S3_ACCESS_KEY: ${{ env.TURBO_CACHE_ACCESS_KEY }}
-          S3_SECRET_KEY: ${{ env.TURBO_CACHE_SECRET_KEY }}
-          S3_USE_PATH_STYLE: 'true'
+          cache: shared
+          vault: ${{ inputs.vault }}
+          op-service-account-token: ${{ secrets.op-service-account-token }}
       # The tenant's private packages (§ 5 PLX-Delivery): the job's own token
       # in a user-level npmrc of the job's own, which pnpm and npm read beside
       # the scope's registry in pnpm-workspace.yaml. The repo holds no token,
