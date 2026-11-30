@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { awaitingDoctor, born, close, mise, open, pass, put, sh, tryRun } from './helpers.ts';
+import { awaitingDoctor, born, close, mise, open, pass, put, relock, sh, tryRun } from './helpers.ts';
 
 let here = '';
 before(async () => {
@@ -51,9 +51,6 @@ async function hashes(dir: string, pkg: string, tasks: string[]): Promise<Record
   const dry = JSON.parse(ran.output.slice(ran.output.indexOf('{')));
   return Object.fromEntries(dry.tasks.map((t: { taskId: string; hash: string }) => [t.taskId, t.hash]));
 }
-
-/** The lockfile predates workspace packages added to a newborn; a frozen install (CI=true) would refuse it. */
-const relock = (dir: string) => sh('mise', ['exec', '--', 'pnpm', 'install', '--lockfile-only'], dir);
 
 /** git with an identity and no signing, as a newborn has neither. */
 const git = (dir: string, ...args: string[]) =>

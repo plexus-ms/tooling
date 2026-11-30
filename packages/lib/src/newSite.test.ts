@@ -377,7 +377,6 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
     '.gitignore',
     'PLEXUS.md',
     'docker/Dockerfile',
-    'docker/compose.ci.yaml',
     'docker/compose.yaml',
     'next.config.ts',
     'package.json',
@@ -386,6 +385,7 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
     'src/app/layout.tsx',
     'src/app/page.tsx',
     'tsconfig.json',
+    'turbo.json',
   ]);
 
   // The doctor reads what git tracks, and lists the tasks of a mise.toml that `mise trust` (faked above) would have trusted.

@@ -56,6 +56,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { WAITING_FOR_DOCTOR } from '../packages/lib/src/testing/shapes.ts';
@@ -70,12 +71,14 @@ const PLX = join(WORKSPACE, 'packages', 'cli', 'dist', 'plx.js');
 /**
  * The environment of the tools a test runs: a hook that runs this leaves
  * GIT_DIR and its siblings set, which would point a newborn's `git init`
- * at the pushing repository, so git's own list of them is removed.
+ * at the pushing repository, so git's own list of them is removed. A forced
+ * run of this workspace (TURBO_FORCE) is this workspace's: a newborn's cache
+ * is new anyway, and its tests read its hits and misses, so it is removed too.
  */
 function cleanEnv(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const local = execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).split('\n');
   const env = { ...process.env };
-  for (const name of local) delete env[name];
+  for (const name of [...local, 'TURBO_FORCE']) delete env[name];
   return { ...env, ...world?.env, ...extra };
 }
 
@@ -93,49 +96,66 @@ export interface Ran {
  */
 export const LIMIT = 10 * 60_000;
 
+/** A command started leading a process group of its own: what it printed so far, the group's kill, and its end. */
+interface Launched {
+  output(): string;
+  kill(): void;
+  /** Its exit code once its output is closed; null where it was killed or could not start. */
+  closed: Promise<number | null>;
+}
+
+/**
+ * Starts a command in a process group of its own and collects what it prints;
+ * the group is killed once the command exits, so that nothing it started
+ * outlives it. A command that cannot start ends with the error as its output.
+ */
+function launch(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Launched {
+  const child = spawn(command, args, { cwd, env: cleanEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  let output = '';
+  const collect = (chunk: Buffer) => {
+    output += chunk;
+  };
+  child.stdout.on('data', collect);
+  child.stderr.on('data', collect);
+  const kill = () => {
+    try {
+      if (child.pid) process.kill(-child.pid, 'SIGKILL');
+    } catch {}
+  };
+  child.on('exit', kill);
+  const closed = new Promise<number | null>((resolve) => {
+    child.on('error', (error) => {
+      output = error.message;
+      resolve(null);
+    });
+    child.on('close', resolve);
+  });
+  return { output: () => output, kill, closed };
+}
+
 /**
  * Runs a command and returns what it printed; a failure, a command killed at
  * its limit included, is returned, never thrown. The command leads a process
  * group of its own, which is killed at the limit and when the command is done,
  * so that nothing it started outlives it.
  */
-export function tryRun(
+export async function tryRun(
   command: string,
   args: string[],
   cwd: string,
   env: NodeJS.ProcessEnv = {},
   limit = LIMIT,
 ): Promise<Ran> {
-  return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd, env: cleanEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-    const killGroup = () => {
-      try {
-        if (child.pid) process.kill(-child.pid, 'SIGKILL');
-      } catch {}
-    };
-    let output = '';
-    let timedOut = false;
-    child.stdout.on('data', (chunk: Buffer) => {
-      output += chunk;
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      output += chunk;
-    });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killGroup();
-    }, limit);
-    child.on('error', (error) => {
-      clearTimeout(timer);
-      resolve({ ok: false, output: error.message });
-    });
-    child.on('exit', () => killGroup());
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (timedOut) resolve({ ok: false, output: `${command} timed out after ${limit} ms and was killed\n${output}` });
-      else resolve({ ok: code === 0, output });
-    });
-  });
+  const run = launch(command, args, cwd, env);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    run.kill();
+  }, limit);
+  const code = await run.closed;
+  clearTimeout(timer);
+  if (timedOut) return { ok: false, output: `${command} timed out after ${limit} ms and was killed\n${run.output()}` };
+  return { ok: code === 0, output: run.output() };
 }
 
 /** Runs a command that must succeed; its output goes with the error otherwise. */
@@ -303,6 +323,9 @@ export async function born(
 /** The newborn's own `mise run <task>`; extra arguments follow the task. */
 export const mise = (dir: string, ...args: string[]) => tryRun('mise', ['run', ...args], dir);
 
+/** The lockfile predates workspace packages added to a newborn; a frozen install (CI=true) would refuse it. */
+export const relock = (dir: string) => sh('mise', ['exec', '--', 'pnpm', 'install', '--lockfile-only'], dir);
+
 /** The tools a newborn's `mise.toml` may pin from the packages built here, with the file of the build each one is. */
 const BUILT = [
   { tool: 'plx', pkg: 'cli', file: 'plx.js' },
@@ -367,10 +390,60 @@ export async function pass(dir: string, name: string, task: string, env: NodeJS.
 export const verify = (dir: string, name: string, env: NodeJS.ProcessEnv = {}): Promise<void> =>
   pass(dir, name, 'verify', env);
 
-/** Writes files below `root`, creating directories; a value that is no string is written as formatted JSON. */
+/** Writes files below `root`, creating directories; a value that is neither a string nor bytes is written as formatted JSON. */
 export function put(root: string, files: Record<string, unknown>): void {
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), typeof content === 'string' ? content : `${JSON.stringify(content, null, 2)}\n`);
+    const raw = typeof content === 'string' || content instanceof Uint8Array;
+    writeFileSync(join(root, path), raw ? content : `${JSON.stringify(content, null, 2)}\n`);
   }
+}
+
+/** A TCP port on loopback that nothing listens on at the time of asking. */
+export function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      server.close(() =>
+        address && typeof address === 'object' ? resolve(address.port) : reject(new Error('no port')),
+      );
+    });
+  });
+}
+
+/** A server a test started, and its stop. */
+export interface Started {
+  stop(): Promise<void>;
+}
+
+/**
+ * Starts a long-running command, a server, leading a process group of its
+ * own, and resolves once `ready` answers true; rejects with what the command
+ * printed when it exits first or LIMIT passes. `stop` kills the whole group.
+ */
+export async function start(
+  command: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  ready: () => Promise<boolean>,
+): Promise<Started> {
+  const run = launch(command, args, cwd, env);
+  let gone = false;
+  void run.closed.then(() => {
+    gone = true;
+  });
+  const stop = async () => {
+    run.kill();
+    await run.closed;
+  };
+  const until = Date.now() + LIMIT;
+  while (!gone && Date.now() < until) {
+    if (await ready().catch(() => false)) return { stop };
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  await stop();
+  throw new Error(`${command} ${args.join(' ')} ${gone ? 'exited' : 'never became ready'} in ${cwd}:\n${run.output()}`);
 }

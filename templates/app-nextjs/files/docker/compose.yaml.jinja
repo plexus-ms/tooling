@@ -33,7 +33,7 @@ services:
   migrate:
     image: ${PLEXUS_DEPLOYMENT_IMAGE:?rendered by the deploy verb}
     profiles: ["migrate"]
-    # npm, not pnpm: the image holds node and the standalone build and nothing else.
+    # npm, not pnpm: the image holds node and the directory the app's build leaves, and nothing else.
     entrypoint: ["npm", "run", "migrate"]
     environment:
       NODE_ENV: production
