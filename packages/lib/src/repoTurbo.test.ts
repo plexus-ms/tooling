@@ -200,11 +200,10 @@ test('a repo has the five verbs as root tasks, each taking an optional name, and
   }
 });
 
-test('no rendered file but the workflows mentions verify', async () => {
+test('no rendered file mentions verify', async () => {
   for (const answers of SHAPES) {
     const result = await render(answers);
-    for (const path of pathsOf(result))
-      if (!path.startsWith('.github/workflows/')) assert.doesNotMatch(textOf(result, path), /verify/i, path);
+    for (const path of pathsOf(result)) assert.doesNotMatch(textOf(result, path), /verify/i, path);
   }
 });
 
