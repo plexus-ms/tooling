@@ -21,7 +21,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { born, close, mise, open, pass, put, relock, sh, tryRun } from './helpers.ts';
+import { born, close, git, mise, open, pass, put, relock, sh, tryRun } from './helpers.ts';
 
 let here = '';
 before(async () => {
@@ -52,14 +52,6 @@ async function hashes(dir: string, pkg: string, tasks: string[]): Promise<Record
   const dry = JSON.parse(ran.output.slice(ran.output.indexOf('{')));
   return Object.fromEntries(dry.tasks.map((t: { taskId: string; hash: string }) => [t.taskId, t.hash]));
 }
-
-/** git with an identity and no signing, as a newborn has neither. */
-const git = (dir: string, ...args: string[]) =>
-  tryRun(
-    'git',
-    ['-c', 'commit.gpgsign=false', '-c', 'user.name=newborn', '-c', 'user.email=newborn@example.invalid', ...args],
-    dir,
-  );
 
 /** Projects of a newborn: each prints what it did, so that a run shows which ones it ran. `needs` are workspace dependencies. */
 function projects(dir: string, specs: Record<string, { verbs: string[]; needs?: string[] }>): void {

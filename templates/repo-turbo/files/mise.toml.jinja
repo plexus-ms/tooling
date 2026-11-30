@@ -133,7 +133,7 @@ run = '''
 description = "Install and wire up project dependencies"
 hide = true
 run = "pnpm install"
-sources = ["package.json", {% if not publishes_packages %}"apps/*/package.json", {% endif %}"packages/*/package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]
+sources = ["package.json", {% if not publishes_packages %}"apps/*/package.json", "e2e/*/package.json", {% endif %}"packages/*/package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]
 outputs = ["node_modules/.pnpm/lock.yaml"]
 
 [tasks.lint]

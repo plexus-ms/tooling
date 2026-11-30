@@ -1,0 +1,14 @@
+# files/.gitignore.jinja is a .gitignore: npm leaves a file of that name out of a package, so the
+# template carries it with the suffix, which renders it to the same bytes.
+name: e2e-playwright
+
+questions:
+  app:
+    type: str
+    help: "The app this suite tests, by its package name as its package.json gives it (as in @acme/shop): the suite lists it as a workspace dependency and starts its build output"
+
+policies:
+  # The marker and the spec are rendered at birth only: the spec is the author's from then on, and the
+  # marker's frontmatter is plx's.
+  PLEXUS.md.jinja: born-once
+  specs/home.spec.ts.jinja: born-once

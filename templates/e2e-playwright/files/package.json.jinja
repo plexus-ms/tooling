@@ -1,0 +1,13 @@
+{
+  "name": "{{ app }}-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "e2e": "playwright test"
+  },
+  "devDependencies": {
+    "{{ app }}": "workspace:*",
+    "@playwright/test": "^1.65.1",
+    "@plexus-ms/test-postgres": "^0.1.0"
+  }
+}

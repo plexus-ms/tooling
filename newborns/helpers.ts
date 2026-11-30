@@ -95,7 +95,9 @@ export interface Ran {
 export const LIMIT = 10 * 60_000;
 
 /** A command started leading a process group of its own: what it printed so far, the group's kill, and its end. */
-interface Launched {
+export interface Launched {
+  /** The command's process id, which leads the group; undefined where it could not start. */
+  pid: number | undefined;
   output(): string;
   kill(): void;
   /** Its exit code once its output is closed; null where it was killed or could not start. */
@@ -107,7 +109,7 @@ interface Launched {
  * the group is killed once the command exits, so that nothing it started
  * outlives it. A command that cannot start ends with the error as its output.
  */
-function launch(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Launched {
+export function launch(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Launched {
   const child = spawn(command, args, { cwd, env: cleanEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   let output = '';
   const collect = (chunk: Buffer) => {
@@ -128,7 +130,7 @@ function launch(command: string, args: string[], cwd: string, env: NodeJS.Proces
     });
     child.on('close', resolve);
   });
-  return { output: () => output, kill, closed };
+  return { pid: child.pid, output: () => output, kill, closed };
 }
 
 /**
@@ -155,6 +157,14 @@ export async function tryRun(
   if (timedOut) return { ok: false, output: `${command} timed out after ${limit} ms and was killed\n${run.output()}` };
   return { ok: code === 0, output: run.output() };
 }
+
+/** git with an identity and no signing, as a newborn has neither; unfailing, as `tryRun` is. */
+export const git = (dir: string, ...args: string[]) =>
+  tryRun(
+    'git',
+    ['-c', 'commit.gpgsign=false', '-c', 'user.name=newborn', '-c', 'user.email=newborn@example.invalid', ...args],
+    dir,
+  );
 
 /** Runs a command that must succeed; its output goes with the error otherwise. */
 export async function sh(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {}): Promise<string> {
@@ -414,11 +424,29 @@ export async function start(
     run.kill();
     await run.closed;
   };
-  const until = Date.now() + LIMIT;
-  while (!gone && Date.now() < until) {
-    if (await ready().catch(() => false)) return { stop };
+  try {
+    await until(`${command} ready`, async () => {
+      if (gone) throw new Error(`${command} exited`);
+      return ready().catch(() => false);
+    });
+    return { stop };
+  } catch {
+    await stop();
+    throw new Error(
+      `${command} ${args.join(' ')} ${gone ? 'exited' : 'never became ready'} in ${cwd}:\n${run.output()}`,
+    );
+  }
+}
+
+/**
+ * Resolves once `check` answers true, asking every 200 ms; rejects, naming
+ * `what`, once `limit` milliseconds have passed. A check that throws ends the
+ * wait with its error.
+ */
+export async function until(what: string, check: () => boolean | Promise<boolean>, limit = LIMIT): Promise<void> {
+  for (const end = Date.now() + limit; Date.now() < end; ) {
+    if (await check()) return;
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  await stop();
-  throw new Error(`${command} ${args.join(' ')} ${gone ? 'exited' : 'never became ready'} in ${cwd}:\n${run.output()}`);
+  throw new Error(`${what}: not within ${limit} ms`);
 }
