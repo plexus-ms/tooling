@@ -311,9 +311,26 @@ test('the major is derived from the answer and asked of no one', async () => {
 });
 
 test('an answer is an exact version, major and minor, or empty', async () => {
-  for (const postgres of ['', '18.6', '17.12', '9.6'])
+  for (const postgres of ['', '18.6', '17.12', '9.6', '18.0', '10.10'])
     assert.deepEqual((await render({ postgres })).errors, [], postgres);
-  for (const postgres of ['18', '18.6.1', 'v18.6', '18.x', '18.', '.6', ' 18.6', '18.6\n', 'latest', '18-6']) {
+  for (const postgres of [
+    '18',
+    '18.6.1',
+    'v18.6',
+    '18.x',
+    '18.',
+    '.6',
+    ' 18.6',
+    '18.6\n',
+    'latest',
+    '18-6',
+    '018.6',
+    '18.06',
+    '00.6',
+    '18.00',
+    '٣.٤',
+    '１８.６',
+  ]) {
     const { errors } = await render({ postgres });
     assert.equal(errors.length, 1, JSON.stringify(postgres));
     assert.equal(errors[0]?.question, 'postgres', JSON.stringify(postgres));
