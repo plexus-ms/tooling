@@ -104,6 +104,9 @@
       DelegateSubgroup=daemon
       MemoryMax={{ actions_runners_buildkit_memory | default('infinity', true) }}
       MemorySwapMax={{ 0 if actions_runners_buildkit_memory else 'infinity' }}
+      # buildkitd ends with status 1 on SIGTERM: a stop, not a failure, so a
+      # restart or a reboot marks it failed for nobody.
+      SuccessExitStatus=1
       Restart=always
       RestartSec=5s
 

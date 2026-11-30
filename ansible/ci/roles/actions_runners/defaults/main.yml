@@ -192,10 +192,11 @@ actions_runners_buildkit_cache_max: 10GB
 # The memory of the daemon and every build step it runs, together, as
 # systemd's MemoryMax= takes it (4G), with no swap beside it; empty is no
 # limit. A build runs in the service, not in the slot that asked for it, so
-# a slot's limit does not bound it; over this one a step is killed and its
-# build fails, rather than the host starving the slots. A publish of the
-# template's Dockerfile only copies the build output onto the base image
-# and needs little; an app with a Dockerfile of its own builds inside it
-# and needs what its build needs. The sum of the slots' limits and this one
-# is the host's to afford.
+# a slot's limit does not bound it. Over this one the kernel kills a
+# process of the service rather than starve the slots: a build step, whose
+# build fails, or the daemon itself, which systemd starts again, failing
+# every build in flight. A publish of the template's Dockerfile only copies
+# the build output onto the base image and needs little; an app with a
+# Dockerfile of its own builds inside it and needs what its build needs.
+# The sum of the slots' limits and this one is the host's to afford.
 actions_runners_buildkit_memory: 4G
