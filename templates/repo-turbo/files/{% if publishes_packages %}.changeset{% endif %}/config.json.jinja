@@ -4,6 +4,8 @@
   "commit": false,
   "access": "{{ 'restricted' if package_registry == 'github' else 'public' }}",
   "baseBranch": "main",
+  {#- No formatter for changelogs and changesets: Biome formats no Markdown here (@plexus-ms/config), and changesets would start it as `pnpm exec @biomejs/biome`, which pnpm cannot run. #}
+  "format": false,
   "updateInternalDependencies": "patch",
   "fixed": [],
   "linked": [],
