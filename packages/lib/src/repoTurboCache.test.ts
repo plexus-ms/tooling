@@ -338,13 +338,13 @@ test('a checkout without origin, or whose origin names no owner, has no team, an
   }
 });
 
-// Where a job gets its cache server: the step turbo-cache of this repo, which _check.yml starts for every repo.
+// Where a job gets its cache server: the step turbo-cache of this repo, which _test.yml starts for every repo.
 
 /** The job `name` of a rendered workflow, as text, up to the next job. */
 const jobOf = (workflow: string, name: string): string =>
   new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n|(?![\\s\\S]))`, 'm').exec(workflow)?.[1] ?? '';
 
-test('no workflow of a repo asks for the cache, and the answer ci_registry changes nothing of the check job', async () => {
+test('no workflow of a repo asks for the cache, and the answer ci_registry changes nothing of the test job', async () => {
   for (const ci_strategy of ['github', 'on-prem', 'hybrid'])
     for (const answers of SHAPES) {
       const results = await Promise.all(
@@ -356,27 +356,27 @@ test('no workflow of a repo asks for the cache, and the answer ci_registry chang
       const [ghcr, own] = results;
       if (!ghcr || !own) throw new Error('two renders');
       for (const path of pathsOf(ghcr).filter((p) => p.startsWith('.github/workflows/on_')))
-        assert.equal(jobOf(textOf(ghcr, path), 'check'), jobOf(textOf(own, path), 'check'), `${path} ${ci_strategy}`);
+        assert.equal(jobOf(textOf(ghcr, path), 'test'), jobOf(textOf(own, path), 'test'), `${path} ${ci_strategy}`);
     }
 });
 
-test('a package repo’s check job hands the vault’s token to _check.yml, as an app repo’s does', async () => {
+test('a package repo’s test job hands the vault’s token to _test.yml, as an app repo’s does', async () => {
   for (const answers of SHAPES) {
     const result = await render(answers);
     for (const path of ['.github/workflows/on_pr.yml', '.github/workflows/on_push.yml']) {
-      const check = jobOf(textOf(result, path), 'check');
-      assert.match(check, /_check\.yml@/, path);
+      const check = jobOf(textOf(result, path), 'test');
+      assert.match(check, /_test\.yml@/, path);
       assert.match(check, /op-service-account-token: \$\{\{ secrets\.OP_SERVICE_ACCOUNT_TOKEN \}\}/, path);
     }
   }
 });
 
-test('_check.yml starts the shared cache server for every repo, by the step at the commit of the workflow', () => {
+test('_test.yml starts the shared cache server for every repo, by the step at the commit of the workflow', () => {
   const workflow = parse(
-    readFileSync(join(import.meta.dirname, '..', '..', '..', '.github', 'workflows', '_check.yml'), 'utf8'),
+    readFileSync(join(import.meta.dirname, '..', '..', '..', '.github', 'workflows', '_test.yml'), 'utf8'),
   );
   assert.ok(!('turbo-cache' in workflow.on.workflow_call.inputs), 'no input switches the cache');
-  const steps: { uses?: string; if?: string; with?: Record<string, string> }[] = workflow.jobs.check.steps;
+  const steps: { uses?: string; if?: string; with?: Record<string, string> }[] = workflow.jobs.test.steps;
   const cache = steps.filter((step) => step.uses?.includes('turbo-cache'));
   assert.equal(cache.length, 1);
   assert.equal(cache[0]?.uses, '$/.github/actions/turbo-cache');
