@@ -2,6 +2,7 @@
   "extends": ["//"],
   "tasks": {
     "build": {
+      "env": ["$TURBO_EXTENDS$", "PLX_PLATFORM"],
       "outputs": [".next/standalone/**"]
     }
   }
