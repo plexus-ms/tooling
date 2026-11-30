@@ -3,7 +3,8 @@
 # that a repo's own pin of any of them wins. Installed at build time into mise's
 # system directory, which mise searches after its data directory and never
 # writes; a version a repo pins and the image lacks installs into the data
-# directory, which a runner host shares between its slots.
+# directory, which a runner host shares between its medium and large slots; in
+# a small slot or on an instance it stays in the job's container.
 [tools]
 # plx-ci at the Plexus version: the pin is written with each version, never by
 # the update bot (§ 1 PLX-Updates); allow_low_downloads only waives npm's

@@ -152,7 +152,8 @@ actions_runners_connect_image_api: 1password/connect-api:1.8.4
 actions_runners_connect_image_sync: 1password/connect-sync:1.8.4
 # The user the containers run as, which owns the credentials file.
 actions_runners_connect_uid: 999
-# The API's port on loopback and on the Docker bridge's gateway.
+# The API's port, on loopback, where every slot reaches it over the host's
+# network, and on the Docker bridge's gateway, which no slot uses.
 actions_runners_connect_port: 8080
 
 # Housekeeping, hourly: the registry pair onto this week's buckets, the
@@ -169,10 +170,9 @@ actions_runners_disk_alert_percent: 85
 #   docker buildx create --name <builder> --driver remote tcp://127.0.0.1:<port>
 #   docker buildx build --builder <builder> --platform linux/amd64 --push …
 #
-# It listens on 127.0.0.1 alone, without TLS. The small and medium slots
-# share the host's network and reach it there; a large slot, on a network
-# of its own, does not, and has a daemon of its own. No slot gains a socket
-# or a privilege for it. The registry credentials travel from the job's
+# It listens on 127.0.0.1 alone, without TLS. Every slot shares the host's
+# network and reaches it there. No slot gains a socket or a privilege for
+# it. The registry credentials travel from the job's
 # ~/.docker/config.json through the build's session; the service holds
 # none. Its state is /var/lib/buildkit, bounded by BuildKit's own garbage
 # collection, which runs when the daemon starts and after builds; the
