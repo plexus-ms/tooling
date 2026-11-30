@@ -58,6 +58,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -75,6 +76,8 @@ import { after, test } from 'node:test';
 import {
   apply,
   Context,
+  diagnose,
+  examine,
   type FetchVersion,
   isClean,
   newSite,
@@ -280,6 +283,10 @@ const miseToml = (version: string) =>
 /** A template of the fixture refuses to render: it gains a question without a default (`templatesFor`). */
 let REQUIRING: string | undefined;
 
+/** What a test adds to a template's manifest at a version: lines below `questions:`, below `reads:`, and at its top level. */
+let ASKED: (template: string, version: string) => { questions?: string[]; reads?: string[]; top?: string[] } =
+  () => ({});
+
 /**
  * The templates of `version` below `root`: the web repo's root (`repo-turbo`),
  * its app (`app-nextjs`), and the operations repo (`repo-operations`). After
@@ -302,13 +309,17 @@ function templatesFor(version: string, root: string): string {
       template === 'app-nextjs'
         ? { 'files/layout.txt': `layout of ${version}\n`, policies: ['policies:', '  layout.txt: born-once'] }
         : undefined;
+    const asked = ASKED(template, version);
     const questions = [
       ...(template === 'repo-turbo' && version !== '0.1.0' ? ['  lint:', '    default: strict'] : []),
       ...(REQUIRING === template && version !== '0.1.0' ? ['  region:', '    type: str'] : []),
+      ...(asked.questions ?? []),
     ];
     const manifest = [
       `name: ${template}`,
       ...(questions.length ? ['questions:', ...questions] : []),
+      ...(asked.reads?.length ? ['reads:', ...asked.reads] : []),
+      ...(asked.top ?? []),
       ...(born?.policies ?? []),
       '',
     ].join('\n');
@@ -358,6 +369,7 @@ const withOrigin = (path: string, name: string) => {
 function fixture(name: string, kind: 'engine' | 'uncrossed' = 'engine'): void {
   WS = join(TMP, `ws-${name}`);
   REQUIRING = undefined;
+  ASKED = () => ({});
   FETCHED = [];
   FETCHED_INTO = [];
   FETCH_FAILS = false;
@@ -1798,6 +1810,229 @@ test('update: a born-once file the old render holds and a site lacks stays missi
   assert.throws(
     () => onVersion('acme-web', '0.2.0', 'apps/site/layout.txt'),
     'both sides render it from the markers on the branch, so it is no birth',
+  );
+});
+
+// ── a version that no longer asks a question ─────────────────────────────────
+// At 0.1.0 the web repo's root template asks `registry`, `blocky`, `note`,
+// `unanswered` and `moved`, and reads `borrowed`; at 0.2.0 it asks none of them
+// but `kept`, which it asks at both, and `moved` has gone to the app's
+// template. The app's template asks `app_only` at 0.1.0 only, the operations
+// template `registry` at 0.1.0 only.
+const asksLess = (template: string, version: string) => {
+  const old = version === '0.1.0';
+  const ask = (name: string, ...fields: string[]) => [`  ${name}:`, ...fields.map((f) => `    ${f}`)];
+  if (template === 'repo-turbo')
+    return {
+      questions: [
+        ...(old
+          ? [
+              ...ask('registry', 'default: ghcr'),
+              ...ask('blocky', 'type: yaml', 'default: []'),
+              ...ask('note', 'default: ""'),
+              ...ask('unanswered', 'default: x'),
+              ...ask('moved', 'default: m'),
+            ]
+          : []),
+        ...ask('kept', 'default: k'),
+      ],
+      reads: old ? ['  borrowed: {default: b}'] : [],
+    };
+  if (template === 'app-nextjs') return { questions: old ? ask('app_only', 'default: a') : ask('moved', 'default: m') };
+  if (template === 'repo-operations') return { questions: old ? ask('registry', 'default: ghcr') : [] };
+  return {};
+};
+
+/** The web repo's root marker at 0.1.0: answers to questions 0.1.0 asks and 0.2.0 does not, written as a human might. */
+const ROOT_ASKED_LESS = [
+  '---',
+  'version: 0.1.0',
+  'templates: [repo-turbo]',
+  '# the registry, decided once',
+  'registry:    own     # ours',
+  'kept: mine-too',
+  'moved: here',
+  'borrowed: mine',
+  'blocky:',
+  '  - a',
+  '  # between',
+  '  - b',
+  'note: |',
+  '  line one',
+  '  line two',
+  '',
+  'mine: hand',
+  'deviations: [PLX-Repo/Verbs]',
+  '---',
+  '',
+  '- A tenant repo.',
+  '- `PLX-Repo/Verbs`: registry: own, a reason in the body.',
+  '',
+].join('\n');
+
+/** A fixture whose templates ask less at 0.2.0 (`asksLess`), its markers answering what 0.1.0 asks. */
+function askedLess(name: string): { web: string; platform: string } {
+  fixture(name);
+  ASKED = asksLess;
+  versionCut('0.2.0');
+  const web = join(WS, 'acme/web');
+  put(join(web, 'PLEXUS.md'), ROOT_ASKED_LESS);
+  put(join(web, 'apps/site/PLEXUS.md'), marker('templates: [app-nextjs]\napp_only: a1\n'));
+  commit(web, 'answers 0.1.0 asks for');
+  git(web, 'push', '--quiet', 'origin', 'develop');
+  const platform = join(WS, 'acme/platform');
+  put(join(platform, 'PLEXUS.md'), marker('version: 0.1.0\ntemplates: [repo-operations]\nregistry: ghcr\n'));
+  commit(platform, 'answers 0.1.0 asks for');
+  git(platform, 'push', '--quiet', 'origin', 'main');
+  return { web, platform };
+}
+
+test('update: an answer to a question the version no longer asks or reads leaves the marker, and the run and the pull request name it', async () => {
+  const { web, platform } = askedLess('update-asked-less');
+  const { result, error, out } = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(error, undefined, out);
+  assert.deepEqual(result?.conflicted, [], out);
+  assert.equal(
+    `${onVersion('acme-web', '0.2.0', 'PLEXUS.md')}\n`,
+    [
+      '---',
+      'version: 0.2.0',
+      'templates: [repo-turbo]',
+      '# the registry, decided once',
+      'kept: mine-too',
+      'moved: here',
+      '',
+      'mine: hand',
+      'deviations: [PLX-Repo/Verbs]',
+      'lint: strict',
+      '---',
+      '',
+      '- A tenant repo.',
+      '- `PLX-Repo/Verbs`: registry: own, a reason in the body.',
+      '',
+    ].join('\n'),
+    'the entries of registry, borrowed, blocky and note gone, every other byte as it was: the comment above, the blank line after, the key that never was a question, the key asked on both sides, the key that moved to the template of a nested marker, deviations, the body',
+  );
+  assert.equal(
+    onVersion('acme-web', '0.2.0', 'apps/site/PLEXUS.md'),
+    marker('templates: [app-nextjs]\n').trimEnd(),
+    "the nested marker's own answer goes too",
+  );
+  for (const [marker, key] of [
+    ['PLEXUS.md', 'registry'],
+    ['PLEXUS.md', 'borrowed'],
+    ['PLEXUS.md', 'blocky'],
+    ['PLEXUS.md', 'note'],
+    ['apps/site/PLEXUS.md', 'app_only'],
+  ] as const) {
+    assert.ok(has(out, `removed from ${marker}, since no template asks or reads it at 0.2.0: ${key}`), out);
+    assert.match(pull('acme-web', '0.2.0', '.body'), new RegExp(`^- \`${key}\` from \`${marker}\`\\.$`, 'm'));
+  }
+  for (const key of ['kept', 'moved', 'mine', 'unanswered', 'version', 'templates', 'deviations'])
+    assert.doesNotMatch(out, new RegExp(`^ *removed from .*: ${key}$`, 'm'), `${key} is not named`);
+  assert.match(
+    pull('acme-web', '0.2.0', '.body'),
+    /^Removed from the markers, since no template asks or reads them at 0\.2\.0:\n- `blocky` from `PLEXUS\.md`\.\n- `borrowed` from `PLEXUS\.md`\.\n- `note` from `PLEXUS\.md`\.\n- `registry` from `PLEXUS\.md`\.\n- `app_only` from `apps\/site\/PLEXUS\.md`\.$/m,
+    'one line per marker and key',
+  );
+  assert.match(
+    git(remote('acme-web'), 'log', '-1', '--format=%B', 'plexus/0.2.0'),
+    /^Removed from the markers, since no template asks or reads them at 0\.2\.0:\n- PLEXUS\.md: blocky\n- PLEXUS\.md: borrowed\n- PLEXUS\.md: note\n- PLEXUS\.md: registry\n- apps\/site\/PLEXUS\.md: app_only$/m,
+    'and the commit',
+  );
+  assert.deepEqual(result?.clean, ['web', 'web/apps/site'], 'a removed answer needs no hand');
+  assert.equal(pull('acme-web', '0.2.0', '.draft'), 'false');
+
+  const ops = await runUpdate({ yes: true }, { repo: platform });
+  assert.equal(ops.error, undefined, ops.out);
+  assert.equal(
+    onVersion('acme-platform', '0.2.0', 'PLEXUS.md'),
+    marker('version: 0.2.0\ntemplates: [repo-operations]\n').trimEnd(),
+  );
+  assert.ok(has(ops.out, 'removed from PLEXUS.md, since no template asks or reads it at 0.2.0: registry'), ops.out);
+});
+
+test('update: a marker that never answered the question, or holds only keys the version still knows, keeps every byte', async () => {
+  fixture('update-asked-less-unanswered');
+  ASKED = asksLess;
+  versionCut('0.2.0');
+  const web = join(WS, 'acme/web');
+  const root = marker('version: 0.1.0\ntemplates: [repo-turbo]\n# ours\nkept:  k2   # asked at both\nmine: hand\n');
+  put(join(web, 'PLEXUS.md'), root);
+  commit(web, 'answers 0.2.0 still asks for, and a key of our own');
+  git(web, 'push', '--quiet', 'origin', 'develop');
+  const { error, out } = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(error, undefined, out);
+  assert.equal(
+    onVersion('acme-web', '0.2.0', 'PLEXUS.md'),
+    root.replace('version: 0.1.0', 'version: 0.2.0').replace('mine: hand\n', 'mine: hand\nlint: strict\n').trimEnd(),
+  );
+  assert.equal(
+    onVersion('acme-web', '0.2.0', 'apps/site/PLEXUS.md'),
+    marker('templates: [app-nextjs]\nmoved: m\n').trimEnd(),
+    'the question that moved to its template is answered there by its default',
+  );
+  assert.doesNotMatch(out, /removed from/);
+  assert.doesNotMatch(pull('acme-web', '0.2.0', '.body'), /^Removed from the markers/m);
+  assert.doesNotMatch(git(remote('acme-web'), 'log', '-1', '--format=%B', 'plexus/0.2.0'), /^Removed from/m);
+});
+
+test('update: a repo of the real templates whose version no longer asks a question takes it, and plx doctor passes on the branch with no hand edit', async () => {
+  fixture('asked-less-doctor');
+  // The version the repo is on: this checkout's templates, with a question repo-turbo asks no more.
+  const before = join(WS, 'before-templates');
+  cpSync(templatesRoot(), before, { recursive: true });
+  const manifest = join(before, 'repo-turbo', 'template.yml');
+  put(
+    manifest,
+    read(manifest).replace('\nquestions:\n', '\nquestions:\n  old_choice:\n    type: str\n    default: ghcr\n\n'),
+  );
+  const dir = join(WS, 'acme', 'repo-turbo');
+  await newSite(new Context({ yes: true }, { ...realIo(), stderr: new PassThrough() }), {
+    dir,
+    templates: ['repo-turbo'],
+    answers: { tenant: 'acme', old_choice: 'own' },
+    plxVersion: '0.1.0',
+    root: before,
+  });
+  const born = read(join(dir, 'PLEXUS.md'));
+  assert.match(born, /^old_choice: own$/m);
+  put(join(dir, 'PLEXUS.md'), born.replace(/^old_choice: own$/m, '# chosen once\nold_choice:   own  # ours'));
+  // An app repo: the version lands on develop.
+  git(dir, 'checkout', '--quiet', '-B', 'develop');
+  commit(dir, 'born, an answer commented');
+  withOrigin(dir, 'acme-repo-turbo');
+  const start = read(join(dir, 'PLEXUS.md'));
+
+  const fetchBefore: FetchVersion = async (_ctx, version) => {
+    FETCHED.push(version);
+    return { plxTemplate: PLX_TEMPLATE, templates: before };
+  };
+  const { result, error, out } = await runUpdate(
+    { yes: true },
+    { repo: dir, plxVersion: CURRENT, templates: templatesRoot(), fetch: fetchBefore, to: CURRENT },
+  );
+  assert.equal(error, undefined, out);
+  assert.deepEqual(FETCHED, ['0.1.0'], out);
+  assert.deepEqual(result?.conflicted, [], out);
+  assert.equal(
+    `${onVersion('acme-repo-turbo', CURRENT, 'PLEXUS.md')}\n`,
+    start.replace('version: 0.1.0', `version: ${CURRENT}`).replace('old_choice:   own  # ours\n', ''),
+    'the answer and its line gone, the comment above it kept, every other byte as it was',
+  );
+  assert.ok(has(out, `removed from PLEXUS.md, since no template asks or reads it at ${CURRENT}: old_choice`), out);
+  assert.match(pull('acme-repo-turbo', CURRENT, '.body'), /^- `old_choice` from `PLEXUS\.md`\.$/m);
+
+  const human = join(WS, 'human-doctor');
+  git(WS, 'clone', '--quiet', '--branch', `plexus/${CURRENT}`, remote('acme-repo-turbo'), human);
+  const ctx = new Context({ yes: true }, { ...realIo(), stderr: new PassThrough() });
+  const { facts } = await examine(ctx, human, CURRENT);
+  const report = diagnose(facts);
+  const findings = report.units.flatMap((u) => u.findings.map((f) => `${u.path}: ${f.requirement ?? ''} ${f.problem}`));
+  assert.deepEqual(
+    findings.filter((f) => /PLEXUS\.md|marker|template/.test(f)),
+    [],
+    'the markers pass the checks against the templates of the version',
   );
 });
 
