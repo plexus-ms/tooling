@@ -16,7 +16,20 @@ import { cpSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { awaitingDoctor, born, close, freePort, open, pass, plxNew, put, sh, start, tryRun } from './helpers.ts';
+import {
+  awaitingDoctor,
+  born,
+  close,
+  freePort,
+  open,
+  pass,
+  plxNew,
+  put,
+  relock,
+  sh,
+  start,
+  tryRun,
+} from './helpers.ts';
 
 let here = '';
 let repo = '';
@@ -38,6 +51,7 @@ before(async () => {
     await born(join(repo, 'apps', profile), ['app-nextjs'], { name: `@acme/${profile}`, profile });
   // The stateful app has no public/ until its image test, so that a build without one is shown too.
   put(join(repo, 'apps', 'stateless'), { 'public/pixel.png': PIXEL });
+  await relock(repo);
   await sh('mise', ['exec', '--', 'pnpm', 'install'], repo);
   // Tracked, as in a checkout: Turbo hashes what git tracks, and an untracked app's build output with it.
   await sh('git', ['add', '-A'], repo);
@@ -260,7 +274,5 @@ for (const profile of PROFILES) {
 }
 
 test('the repo around the apps passes its own test, which includes check', async () => {
-  // The lockfile predates the apps, and under CI=true the check's frozen install refuses it.
-  await sh('mise', ['exec', '--', 'pnpm', 'install', '--lockfile-only'], repo);
   await pass(repo, 'acme', 'test');
 });
