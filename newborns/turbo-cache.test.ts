@@ -116,7 +116,8 @@ const requests = (log: string[]) => log.filter((line) => line.includes('/v8/arti
 
 before(async () => {
   here = await open('turbo-cache');
-  container = (
+  // The container's id, the one line of its kind: a first run pulls the image and prints its progress too.
+  const started = (
     await sh(
       'docker',
       [
@@ -133,7 +134,9 @@ before(async () => {
       ],
       here,
     )
-  ).trim();
+  ).match(/^[0-9a-f]{64}$/m);
+  container = started?.[0] ?? '';
+  if (!container) throw new Error('docker run printed no container id');
   const published = (await sh('docker', ['port', container, '9000/tcp'], here)).trim().split('\n')[0] ?? '';
   s3 = `http://${published}`;
   const until = Date.now() + 60_000;
