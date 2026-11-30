@@ -39,6 +39,10 @@
 // the index this plx carries (standardIndex.ts), written by `plx-dev ship`
 // from the compendium at the version it cuts: a tenant repo, which has no
 // compendium, checks its citations against the version of plx it pins.
+// Two files the lints never read: the baseline, which records violations, and
+// in tooling that index, which is what citations are checked against and
+// cites nothing. Until ship rewrites it, the index is the previous version's,
+// and names what the compendium being cut may have dropped.
 //
 //   plx requirements <repo>                    # lint; exit 1 on any defect
 //   plx requirements <repo> --write-baseline   # record today's violations
@@ -59,7 +63,7 @@ import {
   renderViolation,
   type Violation,
 } from './lints.ts';
-import { bundledIndex, type StandardIndex } from './standardIndex.ts';
+import { bundledIndex, STANDARD_INDEX_FILE, type StandardIndex } from './standardIndex.ts';
 
 export type PageMode = 'map' | 'module';
 
@@ -390,7 +394,7 @@ export async function lintRepo(ctx: Context, dir: string, options: RepoOptions =
   const citable: Citable = new Set(index.citable);
 
   for (const file of tracked) {
-    if (file === BASELINE_FILE) continue;
+    if (file === BASELINE_FILE || file === STANDARD_INDEX_FILE) continue;
     const text = await ctx.readFile(join(dir, file)).catch(() => undefined);
     if (text === undefined || text.includes('\0')) continue; // deleted in the worktree, a submodule, or binary
     if (kind === 'compendium' && /\.mdx?$/.test(file)) result.violations.push(...lintDateOrVersion(text, file));
