@@ -17,6 +17,9 @@ const nextConfig: NextConfig = {
       );
     return TURBO_HASH;
   },
+  // `check` is the type gate. The build's inputs need not hold every file the app's tsconfig.json
+  // includes, its tests among them, so a type check here could fail a miss where a hit of one hash passes.
+  typescript: { ignoreBuildErrors: true },
   outputFileTracingRoot: root,
   turbopack: { root },
 };
