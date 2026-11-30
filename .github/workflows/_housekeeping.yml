@@ -8,8 +8,8 @@ name: _housekeeping
 #            past its death deadline and mail about it; one kept after a missed boot
 #            is spared, mailed about again after seven days, deleted after fourteen
 #
-# The instances are the tenant's, not one app repo's, so the platform repo
-# mounts it.
+# The instances are the tenant's, not one app repo's, so the operations repo
+# mounts it. Outside `hybrid` the workflow does nothing.
 
 on:
   workflow_call:
