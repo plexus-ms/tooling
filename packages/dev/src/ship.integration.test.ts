@@ -2029,10 +2029,11 @@ test('update: a repo of the real templates whose version no longer asks a questi
   const { facts } = await examine(ctx, human, CURRENT);
   const report = diagnose(facts);
   const findings = report.units.flatMap((u) => u.findings.map((f) => `${u.path}: ${f.requirement ?? ''} ${f.problem}`));
+  // The harness's mise lists no tasks of a real mise.toml, so the verbs are not the doctor's to judge here.
   assert.deepEqual(
-    findings.filter((f) => /PLEXUS\.md|marker|template/.test(f)),
+    findings.filter((f) => !f.includes('PLX-Repo/Verbs mise could not list the tasks')),
     [],
-    'the markers pass the checks against the templates of the version',
+    'every other check passes, the markers against the templates of the version among them',
   );
 });
 

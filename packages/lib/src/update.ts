@@ -48,10 +48,30 @@
 //      `<<<<<<< current` and `>>>>>>> new render`, a file the version drops and
 //      the user edited is kept without markers, named by the commit and the
 //      pull request since nothing in the file shows it, and a born-once file
-//      the old render holds stays as the user left it. The defaults of questions that became
-//      applicable and the new `version` are spliced into the markers in one
-//      write each. Birth commands are never run, and neither is `mise
-//      install`: tools serve a developer's checkout, not a pull request.
+//      the old render holds stays as the user left it. The defaults of
+//      questions that became applicable and the new `version` are spliced
+//      into the markers, and the answers no template asks any more taken out
+//      of them, in one write each. Birth commands are never run, and neither
+//      is `mise install`: tools serve a developer's checkout, not a pull
+//      request.
+//
+// An answer no template asks any more is a key of a marker that a template of
+// the marker's scope owns or reads at the version the repo is on, and none
+// does at the version it takes: the keys `plx doctor` would report of the
+// marker once the repo is on that version, judged by its own rule
+// (siteTemplates.ts) over each side's manifests, so that the two cannot
+// disagree. Left in the marker, it would fail the pull request's own checks,
+// and every repo would delete the same line by hand for every question a
+// version removes. Only such keys are taken out, never a reserved key, never a
+// key no template of the old side knew (a human's, which the doctor reports to
+// that human), and nothing else of the marker: its entry goes, a value over
+// several lines whole, and every other byte stays (`removeMarkerKeys`). The
+// run says each key it takes out, and the commit and the pull request name
+// them, a line per marker and key, so that a human who kept one for a reason
+// sees it went. The manifests of both sides are read by the running plx, as
+// the defaults' check reads the new side's; where it cannot read one, no
+// answer is removed from any marker, the run says why, and the doctor reports
+// the keys as it would have. `plx apply` removes nothing.
 //   3. The lockfile where a manifest moved, the workflow refs, one commit on
 //      `plexus/<version>`, and one pull request (take.ts). The `plx` pin is a
 //      line of a template's mise.toml, and nothing writes it apart: where the
@@ -109,8 +129,9 @@ import {
   versionBranch,
 } from './pull.ts';
 import { findSites, type MarkerSite, siteAnswers } from './sites.ts';
-import { planSync, type Source, type Templates } from './sync.ts';
-import { type SiteResult, type Taken, takeVersion } from './take.ts';
+import { bundledAt, strayKeys } from './siteTemplates.ts';
+import { planSync, type Source, type TemplateSides } from './sync.ts';
+import { type Removed, type SitesTaken, type Taken, takeVersion } from './take.ts';
 import { COMPENDIUM, compareVersions, isPlexusVersion, preflightForge, UsageError } from './version.ts';
 import { type FetchVersion, templatesOf } from './versionTemplates.ts';
 
@@ -362,20 +383,21 @@ export async function versionOn(
  * The template step of a version taken (the header's steps 1 and 2), in the
  * worktree `dir`: every marker that lists at least one template, rendered at
  * `from` and at `to` and merged, the root rendered for its answers whatever it
- * lists, the defaults and the version written into the markers. What became of
- * each site is what the merge reported. `templates` yields the two sides; it
- * is asked once the step has said which versions it takes, so that a fetch
- * follows the line that names them. The maintainers' preview of an unreleased
- * version (preview.ts of @plexus-ms/dev) gives the new side as the templates
- * of its own checkout.
+ * lists, the defaults and the version written into the markers and the
+ * answers no template asks any more taken out. What became of each site is
+ * what the merge reported. `templates` yields the two sides; it is asked once
+ * the step has said which versions it takes, so that a fetch follows the line
+ * that names them. The maintainers' preview of an unreleased version
+ * (preview.ts of @plexus-ms/dev) gives the new side as the templates of its
+ * own checkout.
  */
 export async function renderSites(
   ctx: Context,
   consumer: Consumer,
   dir: string,
   versions: { from: string; to: string },
-  templates: () => Promise<{ old: Templates; new: Templates }>,
-): Promise<SiteResult[]> {
+  templates: () => Promise<TemplateSides>,
+): Promise<SitesTaken> {
   const sites = await findSites(ctx, dir, 'HEAD');
   const sourceOf = (site: MarkerSite): Source => ({
     templates: site.config?.templates ?? [],
@@ -393,13 +415,16 @@ export async function renderSites(
     .filter((s) => s.dir !== '.')
     .map((s) => ({ dir: s.dir, templates: s.config?.templates ?? [], answers: s.config?.answers ?? {} }));
   ctx.say(`→ ${consumer.rel}: the templates of ${versions.from} and ${versions.to}, merged`);
-  const plan = await planSync(ctx, dir, await templates(), sides, {
+  const both = await templates();
+  const removed = await askedNoMore(ctx, sites, both, versions);
+  const plan = await planSync(ctx, dir, both, sides, {
     labels: { old: `the templates of ${versions.from}`, new: `the templates of ${versions.to}` },
     siblings,
     version: versions.to,
+    remove: removed,
   });
   await plan.perform();
-  return plan.sites.map((s) => {
+  const results = plan.sites.map((s) => {
     const rel = s.dir === '.' ? consumer.rel : join(consumer.rel, s.dir);
     const inRepo = (path: string) => (s.dir === '.' ? path : join(s.dir, path));
     const dropped = plan.dropped[s.dir] ?? [];
@@ -414,8 +439,47 @@ export async function renderSites(
         : `  ✓ merged clean: ${rel}`,
     );
     for (const path of kept) ctx.say(`    kept although ${versions.to} drops it, since it was edited here: ${path}`);
-    return { rel, dir: s.dir, outcome: conflicted ? 'conflicted' : 'clean', conflicts, kept };
+    return { rel, dir: s.dir, outcome: conflicted ? ('conflicted' as const) : ('clean' as const), conflicts, kept };
   });
+  for (const [at, keys] of Object.entries(removed))
+    for (const key of keys)
+      ctx.say(
+        `    ${ctx.dryRun ? 'to be removed' : 'removed'} from ${join(at, MARKER_FILE)}, since no template asks or reads it at ${versions.to}: ${key}`,
+      );
+  return { sites: results, ...(Object.keys(removed).length > 0 ? { removed } : {}) };
+}
+
+/**
+ * The answers no template asks any more (the header says which), by the
+ * directory of the marker, for the markers among `sites` and the templates of
+ * both sides; none where the running plx cannot read a manifest of either
+ * side, which the run says.
+ */
+async function askedNoMore(
+  ctx: Context,
+  sites: readonly MarkerSite[],
+  templates: TemplateSides,
+  versions: { from: string; to: string },
+): Promise<Removed> {
+  const names = [...new Set(sites.flatMap((s) => s.config?.templates ?? []))].sort();
+  if (names.length === 0) return {};
+  const strayAt = async (root: string, version: string) => {
+    try {
+      return strayKeys(sites, await bundledAt(root, names));
+    } catch (error) {
+      ctx.say(
+        `  ! no answer is removed from the markers: this plx cannot read the templates of ${version}: ${(error as Error).message}`,
+      );
+      return undefined;
+    }
+  };
+  const before = await strayAt(templates.old.root, versions.from);
+  const after = before && (await strayAt(templates.new.root, versions.to));
+  if (!before || !after) return {};
+  const known = new Set(before.map(({ dir, key }) => `${dir}\0${key}`));
+  const removed: Record<string, string[]> = {};
+  for (const { dir, key } of after) if (!known.has(`${dir}\0${key}`)) removed[dir] = [...(removed[dir] ?? []), key];
+  return removed;
 }
 
 /** The repo at `path`, which must be generated from the templates, named `name` rather than from a workspace. */

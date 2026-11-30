@@ -366,16 +366,23 @@ const siteIn = (dir: string): string => (dir === '.' ? 'the root' : dir);
 
 const KEPT = (version: string) => `Kept although ${version} drops them, since they were edited here`;
 
+const REMOVED = (version: string) => `Removed from the markers, since no template asks or reads them at ${version}`;
+
+/** The marker of the site at `dir`, relative to the repo. */
+const markerAt = (dir: string): string => (dir === '.' ? MARKER_FILE : `${dir}/${MARKER_FILE}`);
+
 /**
  * The message of the commit by which a repo takes the version: its subject,
  * then for each site the paths left conflicted with their markers and the
  * files the version drops that were edited here, kept without markers, one
- * block each. A later run reads the second kind back (`keptIn`), since no
- * marker shows them; the first it finds by the detector.
+ * block each, and one block of the answers removed from the markers, a line
+ * per marker and key. A later run reads the second kind back (`keptIn`), since
+ * no marker shows them; the first it finds by the detector.
  */
 export function commitMessage(
   version: string,
   sites: readonly { dir: string; conflicts?: readonly string[]; kept?: readonly string[] }[],
+  removed: Readonly<Record<string, readonly string[]>> = {},
 ): string {
   const block = (head: string, paths: readonly string[] | undefined) =>
     paths && paths.length > 0 ? [`${head}:\n${paths.map((p) => `- ${p}`).join('\n')}`] : [];
@@ -385,6 +392,10 @@ export function commitMessage(
       ...block(`Conflicted, committed with their markers, at ${siteIn(s.dir)}`, s.conflicts),
       ...block(`${KEPT(version)}, at ${siteIn(s.dir)}`, s.kept),
     ]),
+    ...block(
+      REMOVED(version),
+      Object.entries(removed).flatMap(([dir, keys]) => keys.map((key) => `${markerAt(dir)}: ${key}`)),
+    ),
   ].join('\n\n');
 }
 
@@ -420,6 +431,8 @@ export interface PullState {
   conflicts?: Readonly<Record<string, readonly string[]>>;
   /** By site, the edited files the version drops, kept without markers: no hand needed, but a reviewer is told. */
   kept?: Readonly<Record<string, readonly string[]>>;
+  /** By the directory of the marker, the answers removed from it: no hand needed, but a reviewer is told. */
+  removed?: Readonly<Record<string, readonly string[]>>;
   /** The root marker names the version, and the `plx` pin does not. */
   pin?: PinGap;
   /** The opening run: the lockfile refresh failed. A later run: run `pnpm install` and commit the lockfile. */
@@ -486,6 +499,9 @@ export function pullBody(p: PullState): string {
         ? `Ready for review: no tracked file holds a conflict marker, the root marker names ${p.version}, and the root \`${MISE_FILE}\` pins plx at it.${settled.length ? `\n\n${settled.join('\n')}` : ''}`
         : 'Nothing needs a hand: every site merged clean.';
   const kept = Object.entries(p.kept ?? {}).filter(([, paths]) => paths.length > 0);
+  const removed = Object.entries(p.removed ?? {}).flatMap(([dir, keys]) =>
+    keys.map((key) => `- ${code(key)} from ${code(markerAt(dir))}.`),
+  );
   return [
     head,
     ...(kept.length > 0
@@ -495,6 +511,7 @@ export function pullBody(p: PullState): string {
             .join('\n')}`,
         ]
       : []),
+    ...(removed.length > 0 ? [`${REMOVED(p.version)}:\n${removed.join('\n')}`] : []),
     `Plexus ${p.version} (§ 1.5 PLX): the templates at ${p.sites.map(site).join(', ')}, the version in the root marker, the lockfile where manifests moved, and the workflow refs.`,
     p.note,
   ].join('\n\n');
