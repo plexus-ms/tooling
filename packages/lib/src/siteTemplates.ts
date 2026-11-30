@@ -44,7 +44,9 @@
 // The keys of the first kind are also what `plx update` judges by (update.ts):
 // an answer that the templates of the version a repo is on own or read, and
 // those of the version it takes do not, is one this check would report once
-// the repo is on that version, and the update removes it (`strayKeys`).
+// the repo is on that version, and the update removes it (`strayKeys`), unless
+// a template of that version the markers do not list owns or reads it.
+import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { render, Tree } from '@plexus-ms/cli-template';
 import { readTemplate } from './bundled.ts';
@@ -62,9 +64,19 @@ export interface Bundled {
   readonly render: typeof render;
 }
 
-/** The templates `names` below `root`, each read as `plx new` reads it (bundled.ts); rejects naming one it cannot read. */
-export async function bundledAt(root: string, names: readonly string[]): Promise<Bundled> {
-  const trees = await Promise.all(names.map(async (name) => [name, (await readTemplate(root, name)).tree] as const));
+/**
+ * The templates `names` below `root`, every one there by default, each read
+ * as `plx new` reads it (bundled.ts); rejects naming one it cannot read.
+ */
+export async function bundledAt(root: string, names?: readonly string[]): Promise<Bundled> {
+  const all = async () =>
+    (await readdir(root, { withFileTypes: true }))
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name)
+      .sort();
+  const trees = await Promise.all(
+    (names ?? (await all())).map(async (name) => [name, (await readTemplate(root, name)).tree] as const),
+  );
   return { trees: new Map(trees), render: (await engine()).render };
 }
 

@@ -56,22 +56,26 @@
 //      request.
 //
 // An answer no template asks any more is a key of a marker that a template of
-// the marker's scope owns or reads at the version the repo is on, and none
-// does at the version it takes: the keys `plx doctor` would report of the
-// marker once the repo is on that version, judged by its own rule
-// (siteTemplates.ts) over each side's manifests, so that the two cannot
-// disagree. Left in the marker, it would fail the pull request's own checks,
-// and every repo would delete the same line by hand for every question a
-// version removes. Only such keys are taken out, never a reserved key, never a
-// key no template of the old side knew (a human's, which the doctor reports to
-// that human), and nothing else of the marker: its entry goes, a value over
-// several lines whole, and every other byte stays (`removeMarkerKeys`). The
-// run says each key it takes out, and the commit and the pull request name
-// them, a line per marker and key, so that a human who kept one for a reason
-// sees it went. The manifests of both sides are read by the running plx, as
-// the defaults' check reads the new side's; where it cannot read one, no
-// answer is removed from any marker, the run says why, and the doctor reports
-// the keys as it would have. `plx apply` removes nothing.
+// the marker's scope owns or reads at the version the repo is on, none does at
+// the version it takes, and no template of that version at all does: the keys
+// `plx doctor` would report of the marker once the repo is on that version,
+// judged by its own rule (siteTemplates.ts) over each side's manifests, so that
+// the two cannot disagree, but for a question the version moved to a template
+// the markers do not list. That one the version still has, and whoever takes
+// such a version adds the template, as its release notes say, and finds the
+// answer where it was. Left in the marker, an answer no template asks would
+// fail the pull request's own checks, and every repo would delete the same
+// line by hand for every question a version removes. Only such keys are taken
+// out, never a reserved key, never a key no template of the old side knew (a
+// human's, which the doctor reports to that human), and nothing else of the
+// marker: its entry goes, a value over several lines whole, and every other
+// byte stays (`removeMarkerKeys`). The run says each key it takes out, and the
+// commit and the pull request name them, a line per marker and key, so that a
+// human who kept one for a reason sees it went. The manifests of both sides
+// are read by the running plx, as the defaults' check reads the new side's;
+// where it cannot read one, no answer is removed from any marker, the run says
+// why, and the doctor reports the keys as it would have. `plx apply` removes
+// nothing.
 //   3. The lockfile where a manifest moved, the workflow refs, one commit on
 //      `plexus/<version>`, and one pull request (take.ts). The `plx` pin is a
 //      line of a template's mise.toml, and nothing writes it apart: where the
@@ -477,8 +481,22 @@ async function askedNoMore(
   const after = before && (await strayAt(templates.new.root, versions.to));
   if (!before || !after) return {};
   const known = new Set(before.map(({ dir, key }) => `${dir}\0${key}`));
+  const candidates = after.filter(({ dir, key }) => !known.has(`${dir}\0${key}`));
+  if (candidates.length === 0) return {};
+  // A question the version moved to a template no marker lists is one it still has.
+  let unknown: Set<string>;
+  try {
+    const every = await bundledAt(templates.new.root);
+    const probe = Object.fromEntries(candidates.map(({ key }) => [key, null]));
+    unknown = new Set(every.render([...every.trees.values()], probe).unused);
+  } catch (error) {
+    ctx.say(
+      `  ! no answer is removed from the markers: this plx cannot read the templates of ${versions.to}: ${(error as Error).message}`,
+    );
+    return {};
+  }
   const removed: Record<string, string[]> = {};
-  for (const { dir, key } of after) if (!known.has(`${dir}\0${key}`)) removed[dir] = [...(removed[dir] ?? []), key];
+  for (const { dir, key } of candidates) if (unknown.has(key)) removed[dir] = [...(removed[dir] ?? []), key];
   return removed;
 }
 

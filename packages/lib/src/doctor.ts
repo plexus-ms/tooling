@@ -66,7 +66,7 @@
 //
 //   plx doctor          # this repo and its apps, from anywhere inside it
 //   plx doctor ~/dev    # every Plexus repo beneath, and its apps
-import { readdir, realpath } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import {
   APP_SERVICE,
@@ -727,11 +727,7 @@ let bundled: Promise<Bundled> | undefined;
 
 /** The templates this plx bundles, each read from `templatesRoot()`, once per run. */
 function bundledTemplates(): Promise<Bundled> {
-  bundled ??= (async () => {
-    const root = templatesRoot();
-    const names = (await readdir(root, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
-    return bundledAt(root, names.sort());
-  })();
+  bundled ??= bundledAt(templatesRoot());
   return bundled;
 }
 
