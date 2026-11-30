@@ -61,9 +61,8 @@
 
 # What a slot's container gets, so that the job's secret reads go to the
 # server: load-secrets-action prefers Connect over the service account token
-# the workflow also sets. The large slot has a network of its own and reaches
-# the host at Docker's host gateway; the small and medium slots share the
-# host's network and use loopback (ci-runner-slot sets the host).
+# the workflow also sets. Every slot shares the host's network and uses
+# loopback (ci-runner-slot sets the host).
 - name: Write the slots' Connect token
   when: actions_runners_connect_token | length > 0
   no_log: true

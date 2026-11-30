@@ -1,14 +1,15 @@
 name: runner-image
 
-# Builds the runner image of a runner host's slots (the Dockerfile actions_runners
-# ships, ansible/ci/roles/actions_runners/files/ci-runner, § 8
-# PLX-Delivery) and pushes it to ghcr.io/plexus-ms/ci-runner with a provenance
-# attestation. On the version's GitHub release it is tagged with the version
-# number, which is the pin actions_runners carries; run by hand on a branch it
-# is tagged `sha-<commit>`, which is how a host tries an unreleased image
-# before the version (the role's `actions_runners_image`). A tag already in the
-# registry is pushed again, from the same source: the Plexus version names one
-# commit.
+# Builds the environment image a CI job runs in, on a runner host's slots and
+# on the hybrid strategy's instances (the Dockerfile actions_runners ships,
+# ansible/ci/roles/actions_runners/files/ci-runner, § 8 PLX-Delivery), and
+# pushes it to ghcr.io/plexus-ms/ci-runner with a provenance attestation. On
+# the version's GitHub release it is tagged with the version number, which is
+# the pin actions_runners carries and the image plx-ci's instances pull; run
+# by hand on a branch it is tagged `sha-<commit>`, which is how a host or an
+# instance (RUNNER_IMAGE) tries an unreleased image before the version (the
+# role's `actions_runners_image`). A tag already in the registry is pushed
+# again, from the same source: the Plexus version names one commit.
 
 on:
   release:
@@ -32,6 +33,19 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@v7
+      # The image installs plx-ci at the version from npm (its mise.toml), which
+      # release.yml publishes from the same release, at the same time as this.
+      - name: Wait for the version's plx-ci on npm
+        if: ${{ github.event_name == 'release' }}
+        env:
+          VERSION: ${{ github.event.release.tag_name }}
+        run: |
+          for _ in $(seq 1 60); do
+            npm view "@plexus-ms/cli-ci@$VERSION" version >/dev/null 2>&1 && exit 0
+            sleep 30
+          done
+          echo "@plexus-ms/cli-ci@$VERSION is not on npm after half an hour" >&2
+          exit 1
       - name: Which tag
         id: tag
         env:
@@ -54,7 +68,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.description=GitHub Actions runner for the container slots of actions_runners
+            org.opencontainers.image.description=The environment a CI job runs in, on the slots of actions_runners and on plx-ci's instances
             org.opencontainers.image.licenses=GPL-3.0-or-later
       - uses: actions/attest-build-provenance@v4
         with:
