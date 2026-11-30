@@ -192,7 +192,8 @@ const tasksOf = (mise: string): string[] => [...mise.matchAll(/^\[tasks\.([\w-]+
 
 /** The tasks of a rendered `turbo.json`. */
 const turboOf = (result: Awaited<ReturnType<typeof render>>) =>
-  JSON.parse(textOf(result, 'turbo.json')).tasks as Record<
+  // Turbo reads comments in turbo.json, on lines of their own here.
+  JSON.parse(textOf(result, 'turbo.json').replace(/^\s*\/\/.*$/gm, '')).tasks as Record<
     string,
     { dependsOn?: string[]; inputs?: string[]; env?: string[]; passThroughEnv?: string[]; cache?: boolean }
   >;
