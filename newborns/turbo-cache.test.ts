@@ -19,11 +19,10 @@
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { arch, platform } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { awaitingDoctor, born, close, open, put, sh, tryRun } from './helpers.ts';
+import { awaitingDoctor, born, close, freePort, open, put, relock, sh, tryRun } from './helpers.ts';
 
 const WORKSPACE = join(import.meta.dirname, '..');
 const STEP = join(WORKSPACE, '.github', 'actions', 'turbo-cache');
@@ -38,15 +37,6 @@ let container = '';
 let s3 = '';
 let binary = '';
 const servers: { child: ChildProcess; log: string[] }[] = [];
-
-async function freePort(): Promise<number> {
-  const probe = createServer();
-  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
-  const address = probe.address();
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
-  if (address === null || typeof address === 'string') throw new Error('no port');
-  return address.port;
-}
 
 /** Waits until `url` answers 200, or throws after a minute. */
 async function answers(url: string): Promise<void> {
@@ -241,7 +231,7 @@ describe('a newborn app repo with the two remote caches', () => {
         dependencies: { lib: 'workspace:*' },
       },
     });
-    await sh('mise', ['exec', '--', 'pnpm', 'install', '--lockfile-only'], origin);
+    await relock(origin);
     await git(origin, 'add', '-A');
     await git(origin, 'commit', '--no-verify', '-q', '-m', 'born');
     const port = await freePort();
