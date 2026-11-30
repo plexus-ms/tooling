@@ -799,6 +799,14 @@ const HK = `hooks {
 }
 `;
 
+/**
+ * The deviation the fixture's operations repo lists, of a requirement without a
+ * check: made up, and known to the diagnosis because the test says so, so that
+ * no test depends on the names one version's index happens to hold. Joined at
+ * run time: written out, plx requirements would read it as a citation of nothing.
+ */
+const UNCHECKED = ['PLX-Repo', 'Unchecked'].join('/');
+
 const ws = (): Tree => ({
   'mise.toml': '',
   web: {
@@ -817,8 +825,7 @@ const ws = (): Tree => ({
   },
   ops: {
     '.git': {},
-    'PLEXUS.md':
-      '---\nversion: 0.1.0\ntemplates: [repo-operations]\ntenant: acme\ndeviations: [PLX-Repo/SubVerbs]\n---\n\n- `PLX-Repo/SubVerbs`: the playbooks are checked by `check`.\n',
+    'PLEXUS.md': `---\nversion: 0.1.0\ntemplates: [repo-operations]\ntenant: acme\ndeviations: [${UNCHECKED}]\n---\n\n${reasoned([UNCHECKED])}\n`,
     'mise.toml': '[tools]\n"npm:@plexus-ms/cli" = "0.1.0"\n',
     'hk.pkl': HK,
     apps: {
@@ -849,7 +856,7 @@ async function doctorOver(
   const mise = miseTasks({ '/ws/web': webTasks, '/ws/ops': VERBS });
   const ctx = new Context({}, fakeIo({ ...around, ws: tree }, git, { mise: (cwd) => mise(cwd) }));
   const { facts, ...examined } = await examine(ctx, root, plx);
-  return { ...examined, facts, ...diagnose(facts) };
+  return { ...examined, facts, ...diagnose(facts, new Set([UNCHECKED])) };
 }
 
 const requirements = (report: Awaited<ReturnType<typeof doctorOver>>) =>
@@ -874,7 +881,7 @@ test('doctor over a workspace checks every Plexus repo beneath, apps by their re
   assert.deepEqual(
     report.units.map((u) => [u.path, u.kind, u.profile, u.deviations, u.findings]),
     [
-      ['ops', 'operations', undefined, ['PLX-Repo/SubVerbs'], []],
+      ['ops', 'operations', undefined, [UNCHECKED], []],
       [
         'ops/apps/id',
         'app',

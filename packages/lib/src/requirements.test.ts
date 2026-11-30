@@ -13,7 +13,7 @@ import {
   requirementName,
   scanPage,
 } from './requirements.ts';
-import { bundledIndex } from './standardIndex.ts';
+import { bundledIndex, renderStandardIndex, STANDARD_INDEX_FILE } from './standardIndex.ts';
 import { fakeIo, type Tree } from './testing/fakeIo.ts';
 
 // Citations, names and identifiers are put together at run time: this repo's
@@ -402,6 +402,27 @@ test('checkRepo resolves against a compendium checkout when given one', async ()
   assert.deepEqual([check.defects, check.against], [[], 'the compendium at /c']);
   // The same line against the index this plx carries, which names no requirement yet.
   assert.equal(lintCitations(`${name('App', 'Port')}`, 'notes.txt', new Set(bundledIndex().citable)).length, 1);
+});
+
+test('a requirement name the compendium has dropped fails where a file still cites it, never in the index that named it', async () => {
+  const gone = name('App', 'Gone');
+  // The index of the version before, as ship wrote it, named a requirement the compendium being cut no longer has.
+  const previous = renderStandardIndex({
+    version: '0.1.0',
+    citable: [cite('1', 'PLX-App'), name('App', 'Port'), gone],
+  });
+  const repo = (notes: string): Tree => {
+    const dirs = STANDARD_INDEX_FILE.split('/');
+    const file = dirs.pop() ?? '';
+    const index = dirs.reduceRight<Tree>((inner, dir) => ({ [dir]: inner }), { [file]: previous });
+    return { ...compendium(), r: { ...index, 'notes.txt': notes } };
+  };
+  const check = async (notes: string) =>
+    (await checkRepo(new Context({}, checkout(repo(notes), 'r')), '/r', { compendium: '/c' })).defects;
+  assert.deepEqual(await check(`${name('App', 'Port')}\n`), []);
+  assert.deepEqual(await check(`${name('App', 'Port')}\n${gone}\n`), [
+    `✗ notes.txt: line 2: ${gone} names no requirement line`,
+  ]);
 });
 
 test('checkCommitMessage reads the comment character from git', async () => {

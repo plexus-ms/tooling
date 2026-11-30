@@ -189,8 +189,8 @@ async function preflightImmutable(ctx: Context, versioned: Versioned): Promise<v
  * the compendium under its hook, which runs plx at the new pin; a repo that
  * fails there stops the version halfway, after tooling and the templates are
  * released. Tooling's pre-push after its tag runs the same check. The
- * bookkeeping itself writes only frontmatter, pins and refs, which no lint reads
- * as a violation, so a repo that passes here passes there.
+ * bookkeeping itself writes only frontmatter, pins, refs and the citable index,
+ * which no lint reads as a violation, so a repo that passes here passes there.
  */
 async function preflightRequirements(ctx: Context, versioned: Versioned): Promise<void> {
   const compendium = versioned.repos.find((r) => r.name === COMPENDIUM)?.path;

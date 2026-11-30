@@ -1104,6 +1104,26 @@ test('a versioned repo that fails plx requirements stops the version before anyt
   assert.match(dry.error ?? '', /plx requirements fails in 2 versioned repos/);
 });
 
+test('a version that removes a requirement name passes the preflight, and writes an index without it', async () => {
+  fixture('removed-name');
+  // Put together, not written out: this repo's own citation check reads this file.
+  const [alpha, beta, delta] = ['Alpha', 'Beta', 'Delta'].map((m) => ['§', '1', `PLX-${m}`].join(' '));
+  const gone = ['PLX-Beta', 'Gone'].join('/');
+  // Tooling carries the index of the version before, which named a requirement of beta's the compendium has dropped.
+  const prim = up('tooling');
+  const index = join(prim, 'packages/lib/src/standard-index.json');
+  put(index, `${JSON.stringify({ version: '0.1.0', citable: [alpha, beta, gone] }, null, 2)}\n`);
+  commit(prim, 'the index of 0.1.0');
+  git(prim, 'push', '--quiet', 'origin', 'main');
+
+  const dry = await run({ dryRun: true });
+  assert.equal(dry.error, undefined, dry.out);
+  const { error, out } = await run({ yes: true });
+  assert.equal(error, undefined, out);
+  assert.ok(allTagged('0.2.0') && allReleased('0.2.0'));
+  assert.deepEqual(JSON.parse(read(index)), { version: '0.2.0', citable: [alpha, beta, delta] });
+});
+
 test("a run that stops at the compendium's release leaves the version unseen by any repo; the re-run releases it", async () => {
   fixture('last-release');
   process.env.FAKE_GH_CREATE_FAIL = 'compendium';
