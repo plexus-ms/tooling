@@ -1,23 +1,34 @@
-name: verify
+name: test
 
-# Mounts the verify verb on every push (§ 2 PLX-Delivery): the same `mise
-# verify` the pre-push hook runs, through this repo's own reusable _check.yml
-# with the whole contract verb as its task.
+# Mounts the verbs on this repo's own events (§ 3 PLX-Delivery): `test` on
+# every push, which includes `check` (`mise test` runs it first) and is the
+# same `mise test` the pre-push hook runs, and `e2e` on a pull request, the
+# newborn tests, which need the network, a local registry and Docker. Both go
+# through this repo's own reusable _check.yml with the verb as its task. A
+# pull request's head commit has been pushed, so its `test` is the push run,
+# and `e2e` does not run it again.
 # Every push includes the update bot's branches, whose pull requests merge
 # unattended only once a check is green, and the version's bookkeeping commits.
 
 on:
   push:
+  pull_request:
 
 permissions:
   contents: read
 
 concurrency:
-  group: verify-${{ github.ref }}
+  group: test-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  verify:
+  test:
+    if: github.event_name == 'push'
     uses: ./.github/workflows/_check.yml
     with:
-      tasks: verify
+      tasks: test
+  e2e:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/_check.yml
+    with:
+      tasks: e2e
