@@ -42,10 +42,9 @@ test('the universal commands take --strategy, and hybrid holds the instances’ 
     'publish',
     'display-versions',
     'tag-display-version',
-    'report',
     'hybrid',
   ]);
-  for (const name of ['registry', 'plan', 'build', 'publish', 'report']) {
+  for (const name of ['registry', 'plan', 'build', 'publish']) {
     const command = program.commands.find((c) => c.name() === name);
     assert.ok(
       command?.options.some((o) => o.long === '--strategy'),
