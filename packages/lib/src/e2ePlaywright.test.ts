@@ -47,6 +47,12 @@ test('no file imports by a relative path out of the suite, starts Next itself, o
   }
 });
 
+test("the marker names the verb that runs the suite: mise e2e at the repo's root, with the app's name", async () => {
+  const marker = textOf(await render(), 'PLEXUS.md');
+  assert.match(marker, /`mise e2e <app>` at the repo's root/);
+  assert.doesNotMatch(marker, /mise :e2e/);
+});
+
 test('the marker and the spec are written once, the rest is merged', async () => {
   const result = await render();
   const once = ['PLEXUS.md', 'specs/home.spec.ts'];

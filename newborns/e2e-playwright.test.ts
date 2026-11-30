@@ -1,24 +1,30 @@
-// An E2E suite of the template e2e-playwright, in newborn repos of the
-// Turborepo template with updates beside it: one with a stateless app and its
-// suite, and one with the answer `postgres`, a stateful app and its suite, the
-// app's `migrate` and `seed` written as its author writes them. Each passes
-// `mise e2e` from a fresh clone, its suite starting the app's build output.
+// E2E suites of the template e2e-playwright, in newborn repos of the
+// Turborepo template with updates beside it: one with two stateless apps,
+// `stateless` and `less`, each with its suite, and one with the answer
+// `postgres`, a stateful app whose `migrate` and `seed` are written as its
+// author writes them and an app with a `seed` script only, each with its suite.
+// Each repo passes `mise e2e` from a fresh clone, each suite starting a copy of
+// its own app's build output and removing it at the end; a database is started
+// for an app with a `migrate` or `seed` script and for no other, `migrate` runs
+// with NODE_ENV=production, then `seed`. An app that needs a database in a repo
+// without the answer `postgres` fails before anything starts, naming the answer.
 // Without Chromium in Playwright's shared cache the run fails, naming the
 // command that installs it, and that command does. The suite's own `e2e` fails
 // without the build output and does not build it. Editing a spec moves the
-// hash of the suite's `e2e` and leaves the app's `build`; editing the app moves
-// both. A run killed by SIGINT or SIGKILL of `mise`, or by SIGKILL of the
-// Playwright runner that started the app, leaves no server and no PostgreSQL
-// behind. The repo's own `check`, `plx doctor` in it, passes. Created by `plx
+// hash of the suite's `e2e` and leaves the app's `build`; editing the app, or
+// giving it a `migrate` script, moves both. A run killed by SIGINT or SIGKILL
+// of `mise`, or by SIGKILL of the Playwright runner that started the app,
+// leaves no server and no PostgreSQL behind. The repo's own `check`, `plx
+// doctor` in it, passes, and says nothing of the suites' files. Created by `plx
 // new`; it needs the network.
 //
 // Playwright's shared cache is, for these tests, `node_modules/.cache/ms-playwright`
 // of this workspace: kept from one run to the next and never the user's.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { born, close, git, type Launched, launch, open, pass, put, relock, sh, tryRun, until } from './helpers.ts';
+import { born, close, git, type Launched, launch, open, put, relock, sh, tryRun, until } from './helpers.ts';
 
 const SHARED = { PLAYWRIGHT_BROWSERS_PATH: join(import.meta.dirname, '..', 'node_modules', '.cache', 'ms-playwright') };
 
@@ -34,55 +40,101 @@ async function gitOk(dir: string, ...args: string[]): Promise<void> {
   assert.ok(ran.ok, ran.output);
 }
 
-/** What the stateful app's author writes: a migrate and a seed, run with the database in DATABASE_URL, and a page that reads it. */
-function authored(app: string): void {
+/** A one-pixel PNG, for an app's public/ and its image optimiser, which writes its cache below the server's directory. */
+const PIXEL = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+/** A spec of `lines`, as a file of the suite. */
+const spec = (...lines: string[]) => ["import { expect, test } from '@playwright/test';", '', ...lines, ''].join('\n');
+
+/** Adds scripts to an app's package.json. */
+function scripts(app: string, added: Record<string, string>): void {
   const manifest = JSON.parse(readFileSync(join(app, 'package.json'), 'utf8'));
-  const psql = (sql: string) => `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "${sql}"`;
-  manifest.scripts.migrate = psql('create table greeting (text text not null)');
-  manifest.scripts.seed = psql("insert into greeting values ('hello from the seed')");
-  put(app, {
-    'package.json': manifest,
-    'src/app/greeting/page.tsx': [
-      "import { execFileSync } from 'node:child_process';",
-      "import { connection } from 'next/server';",
-      '',
-      'export default async function Greeting() {',
-      '  await connection();',
-      "  const sql = ['-Atc', 'select text from greeting'];",
-      "  return <p>{execFileSync('psql', [process.env.DATABASE_URL ?? '', ...sql], { encoding: 'utf8' }).trim()}</p>;",
-      '}',
-      '',
-    ].join('\n'),
-  });
+  put(app, { 'package.json': { ...manifest, scripts: { ...manifest.scripts, ...added } } });
 }
 
-/**
- * A newborn repo with an app of `profile` at apps/<profile> and its suite at
- * e2e/<profile>, committed; returns the repo. `fresh` clones it.
- */
-async function newborn(profile: string, answers: Record<string, string> = {}): Promise<string> {
-  const dir = await born(join(here, profile), ['repo-turbo', 'updates'], { tenant: 'acme', ...answers });
-  await born(join(dir, 'apps', profile), ['app-nextjs'], { name: `@acme/${profile}`, profile });
-  await born(join(dir, 'e2e', profile), ['e2e-playwright'], { app: `@acme/${profile}` });
-  if (profile === 'stateful') {
-    authored(join(dir, 'apps', profile));
-    put(dir, {
-      'e2e/stateful/specs/greeting.spec.ts': [
-        "import { expect, test } from '@playwright/test';",
+const psql = (sql: string) => `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "${sql}"`;
+
+/** What a newborn app gets beside the template's files, given its directory and its suite's. */
+const EXTRAS: Record<string, (app: string, suite: string) => void> = {
+  // A request the image optimiser answers, which makes the server write below its own directory.
+  stateless: (app, suite) => {
+    put(app, { 'public/pixel.png': PIXEL });
+    put(suite, {
+      'specs/image.spec.ts': spec(
+        "test('the image optimiser answers', async ({ request }) => {",
+        "  const image = await request.get('/_next/image?url=%2Fpixel.png&w=64&q=75', { headers: { accept: 'image/webp' } });",
+        '  expect(image.ok()).toBe(true);',
+        '});',
+      ),
+    });
+  },
+  // The stateful app's migrate and seed as its author writes them, run with the database in DATABASE_URL, and a page
+  // that reads what they wrote; migrate says which NODE_ENV it ran with.
+  stateful: (app, suite) => {
+    scripts(app, {
+      migrate: `echo "migrate saw NODE_ENV=$NODE_ENV" && ${psql('create table greeting (text text not null)')}`,
+      seed: psql("insert into greeting values ('hello from the seed')"),
+    });
+    put(app, {
+      'src/app/greeting/page.tsx': [
+        "import { execFileSync } from 'node:child_process';",
+        "import { connection } from 'next/server';",
         '',
+        'export default async function Greeting() {',
+        '  await connection();',
+        "  const sql = ['-Atc', 'select text from greeting'];",
+        "  return <p>{execFileSync('psql', [process.env.DATABASE_URL ?? '', ...sql], { encoding: 'utf8' }).trim()}</p>;",
+        '}',
+        '',
+      ].join('\n'),
+    });
+    put(suite, {
+      'specs/greeting.spec.ts': spec(
         "test('the page shows what the seed wrote into the migrated database', async ({ page }) => {",
         "  await page.goto('/greeting');",
         "  await expect(page.getByText('hello from the seed')).toBeVisible();",
         '});',
-        '',
-      ].join('\n'),
+      ),
     });
+  },
+  // An app of the stateless profile with a seed script and no migrate.
+  seeded: (app) => scripts(app, { seed: `echo "seed saw $DATABASE_URL" && ${psql('select 1')}` }),
+};
+
+/**
+ * A newborn repo with an app at apps/<name> of each profile given, plus what
+ * EXTRAS gives it, and its suite at e2e/<name>, committed; returns the repo.
+ * `fresh` clones it.
+ */
+async function newborn(
+  name: string,
+  apps: Record<string, string>,
+  answers: Record<string, string> = {},
+): Promise<string> {
+  const dir = await born(join(here, name), ['repo-turbo', 'updates'], { tenant: 'acme', ...answers });
+  for (const [app, profile] of Object.entries(apps)) {
+    await born(join(dir, 'apps', app), ['app-nextjs'], { name: `@acme/${app}`, profile });
+    await born(join(dir, 'e2e', app), ['e2e-playwright'], { app: `@acme/${app}` });
+    EXTRAS[app]?.(join(dir, 'apps', app), join(dir, 'e2e', app));
   }
   await relock(dir);
   await gitOk(dir, 'add', '-A');
   await gitOk(dir, 'commit', '--no-verify', '-q', '-m', 'born');
   return dir;
 }
+
+/** A new directory for a run's TMPDIR, short, as a database's socket lies in it and a socket's path holds about a hundred bytes. */
+function tmp(name: string): string {
+  const dir = join(here, name);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/** What a run left in its TMPDIR of the suite's copies and the database's clusters. */
+const leftIn = (dir: string) => readdirSync(dir).filter((entry) => /^(plx-e2e|test-postgres)-/.test(entry));
 
 /** A fresh clone of `dir`, its tools installed, as a checkout on another machine. */
 async function fresh(dir: string, name: string): Promise<string> {
@@ -100,10 +152,10 @@ async function hashes(dir: string, suite: string): Promise<Record<string, string
   return Object.fromEntries(dry.tasks.map((t: { taskId: string; hash: string }) => [t.taskId, t.hash]));
 }
 
-describe('a repo with a stateless app and its suite', () => {
+describe('a repo with two stateless apps, one name the end of the other, and their suites', () => {
   let repo = '';
   before(async () => {
-    repo = await newborn('stateless');
+    repo = await newborn('stateless', { stateless: 'stateless', less: 'stateless' });
   });
 
   test("the suite's marker lists its template and names the app", () => {
@@ -115,14 +167,14 @@ describe('a repo with a stateless app and its suite', () => {
     const clone = await fresh(repo, 'stateless-browserless');
     const empty = join(here, 'no-browsers');
     mkdirSync(empty, { recursive: true });
-    const ran = await tryRun('mise', ['run', 'e2e'], clone, { PLAYWRIGHT_BROWSERS_PATH: empty });
+    const ran = await tryRun('mise', ['run', 'e2e', 'stateless'], clone, { PLAYWRIGHT_BROWSERS_PATH: empty });
     assert.equal(ran.ok, false, ran.output);
     const named = /install it with `([^`]+)` in (\S+)/.exec(ran.output);
     assert.ok(named, ran.output);
     const [, command, where] = named as unknown as [string, string, string];
     assert.equal(where, join(clone, 'e2e', 'stateless'));
     await sh('mise', ['exec', '--', 'sh', '-c', command], where, SHARED);
-    const again = await tryRun('mise', ['run', 'e2e'], clone, SHARED);
+    const again = await tryRun('mise', ['run', 'e2e', 'stateless'], clone, SHARED);
     assert.ok(again.ok, again.output);
   });
 
@@ -132,14 +184,24 @@ describe('a repo with a stateless app and its suite', () => {
       clone = await fresh(repo, 'stateless-clone');
     });
 
-    test('passes mise e2e: the suite starts the build output, and its spec finds the app', async () => {
-      const ran = await tryRun('mise', ['run', 'e2e'], clone, SHARED);
+    test('passes mise e2e: each suite starts a copy of its own app, no database where the app has neither migrate nor seed, and removes the copy', async () => {
+      const run = tmp('s0');
+      const ran = await tryRun('mise', ['run', 'e2e'], clone, { ...SHARED, TMPDIR: run });
       assert.ok(ran.ok, ran.output);
-      assert.match(ran.output, /\s1 passed \(/);
+      assert.match(ran.output, /\s2 passed \(/, 'the two specs of stateless');
+      assert.match(ran.output, /\s1 passed \(/, 'the one spec of less');
+      assert.doesNotMatch(ran.output, /> @acme\/\w+@[\d.]+ (migrate|seed)/);
+      assert.deepEqual(leftIn(run), [], 'no copy is left');
+      // The optimiser wrote its cache below the server's directory: in the copy, and not in the output.
+      const served = join(clone, 'apps', 'stateless', '.next', 'standalone', 'apps', 'stateless');
+      assert.ok(existsSync(join(served, 'server.js')), served);
+      assert.equal(existsSync(join(served, '.next', 'cache', 'images')), false, 'the output was served itself');
     });
 
-    test('passes its own check: lint of the suite, and plx doctor', async () => {
-      await pass(clone, 'stateless', 'check');
+    test('passes its own check, plx doctor in it, which says nothing of the suites', async () => {
+      const ran = await tryRun('mise', ['run', 'check'], clone);
+      assert.ok(ran.ok, ran.output);
+      assert.doesNotMatch(ran.output, /e2e\/\w+\/\S+:\d+:\d+|Suppression comment/);
     });
 
     test("the suite's own e2e fails without the build output, and does not build it", async () => {
@@ -156,22 +218,45 @@ describe('a repo with a stateless app and its suite', () => {
       assert.equal(existsSync(dotNext), false, 'nothing was built');
     });
 
-    test("editing a spec moves the suite's e2e and not the app's build; editing the app moves both", async () => {
+    test("editing a spec moves the suite's e2e and not the app's build; editing the app or giving it a migrate moves both", async () => {
       const [e2e, build] = ['@acme/stateless-e2e#e2e', '@acme/stateless#build'];
-      const first = await hashes(clone, '@acme/stateless-e2e');
-      assert.ok(first[e2e] && first[build], JSON.stringify(first));
-      const spec = join(clone, 'e2e', 'stateless', 'specs', 'home.spec.ts');
-      put(clone, { 'e2e/stateless/specs/home.spec.ts': `${readFileSync(spec, 'utf8')}// edited\n` });
-      await gitOk(clone, 'add', '-A');
-      const specEdited = await hashes(clone, '@acme/stateless-e2e');
-      assert.notEqual(specEdited[e2e], first[e2e]);
-      assert.equal(specEdited[build], first[build]);
-      const page = join(clone, 'apps', 'stateless', 'src', 'app', 'page.tsx');
-      put(clone, { 'apps/stateless/src/app/page.tsx': `${readFileSync(page, 'utf8')}// edited\n` });
-      await gitOk(clone, 'add', '-A');
-      const appEdited = await hashes(clone, '@acme/stateless-e2e');
-      assert.notEqual(appEdited[e2e], specEdited[e2e]);
-      assert.notEqual(appEdited[build], specEdited[build]);
+      const app = join(clone, 'apps', 'stateless');
+      try {
+        const first = await hashes(clone, '@acme/stateless-e2e');
+        assert.ok(first[e2e] && first[build], JSON.stringify(first));
+        const specFile = join(clone, 'e2e', 'stateless', 'specs', 'home.spec.ts');
+        put(clone, { 'e2e/stateless/specs/home.spec.ts': `${readFileSync(specFile, 'utf8')}// edited\n` });
+        await gitOk(clone, 'add', '-A');
+        const specEdited = await hashes(clone, '@acme/stateless-e2e');
+        assert.notEqual(specEdited[e2e], first[e2e]);
+        assert.equal(specEdited[build], first[build]);
+        const page = join(app, 'src', 'app', 'page.tsx');
+        put(app, { 'src/app/page.tsx': `${readFileSync(page, 'utf8')}// edited\n` });
+        await gitOk(clone, 'add', '-A');
+        const appEdited = await hashes(clone, '@acme/stateless-e2e');
+        assert.notEqual(appEdited[e2e], specEdited[e2e]);
+        assert.notEqual(appEdited[build], specEdited[build]);
+        scripts(app, { migrate: 'echo migrated' });
+        await gitOk(clone, 'add', '-A');
+        assert.notEqual((await hashes(clone, '@acme/stateless-e2e'))[e2e], appEdited[e2e], 'a migrate script');
+      } finally {
+        await gitOk(clone, 'reset', '-q', '--hard');
+      }
+    });
+
+    test('an app with a migrate script, in a repo without the answer postgres, fails before anything starts, naming the answer', async () => {
+      const app = join(clone, 'apps', 'stateless');
+      const run = tmp('s1');
+      try {
+        scripts(app, { migrate: 'echo migrated' });
+        const ran = await tryRun('mise', ['run', 'e2e', 'stateless'], clone, { ...SHARED, TMPDIR: run });
+        assert.equal(ran.ok, false, ran.output);
+        assert.match(ran.output, /answer `postgres` in the repo's PLEXUS\.md.*`plx apply`/);
+        assert.doesNotMatch(ran.output, /migrated/);
+        assert.deepEqual(leftIn(run), []);
+      } finally {
+        await gitOk(clone, 'reset', '-q', '--hard');
+      }
     });
   });
 });
@@ -182,18 +267,30 @@ async function mentioning(text: string): Promise<string[]> {
   return ps.split('\n').filter((line) => line.includes(text));
 }
 
-describe('a repo with a stateful app, its suite and the answer postgres', () => {
+describe('a repo with the answer postgres, a stateful app, an app with a seed alone, and their suites', () => {
   let clone = '';
   before(async () => {
-    clone = await fresh(await newborn('stateful', { postgres: '18.6' }), 'stateful-clone');
+    clone = await fresh(
+      await newborn('stateful', { stateful: 'stateful', seeded: 'stateless' }, { postgres: '18.6' }),
+      'stateful-clone',
+    );
   });
 
-  test('passes mise e2e from a fresh clone: migrate and seed run against the database the server gets', async () => {
+  test('passes mise e2e from a fresh clone: migrate in production, then seed, against the database the server gets', async () => {
     const ran = await tryRun('mise', ['run', 'e2e', 'stateful'], clone, SHARED);
     assert.ok(ran.ok, ran.output);
-    assert.match(ran.output, /CREATE TABLE/);
-    assert.match(ran.output, /INSERT 0 1/);
+    assert.match(ran.output, /migrate saw NODE_ENV=production\b/);
+    assert.match(ran.output, /CREATE TABLE[\s\S]*INSERT 0 1/);
     assert.match(ran.output, /\s2 passed \(/);
+  });
+
+  test('an app with a seed script and no migrate gets a database and its seed, and no migrate', async () => {
+    const ran = await tryRun('mise', ['run', 'e2e', 'seeded'], clone, SHARED);
+    assert.ok(ran.ok, ran.output);
+    assert.match(ran.output, /> @acme\/seeded@[\d.]+ seed/);
+    assert.match(ran.output, /seed saw postgres(ql)?:\/\//);
+    assert.doesNotMatch(ran.output, /> @acme\/seeded@[\d.]+ migrate/);
+    assert.match(ran.output, /\s1 passed \(/);
   });
 
   /** The pid of the one process whose parent is `parent` (any, where undefined) and whose command line matches `pattern`. */
@@ -228,9 +325,7 @@ describe('a repo with a stateful app, its suite and the answer postgres', () => 
   for (const [at, [how, kill]] of kills.entries())
     test(`a run killed by ${how} leaves no server and no PostgreSQL behind`, async () => {
       // A spec that outlasts the kill; the run's temporary files, the database's cluster among them, are found by TMPDIR.
-      // Short, as the database's socket lies in it and a socket's path holds at most about a hundred bytes.
-      const tmp = join(here, `t${at}`);
-      mkdirSync(tmp, { recursive: true });
+      const dir = tmp(`t${at}`);
       // A spec of its own in each run, so that a run that went on to its end leaves no cache hit for the next.
       put(clone, {
         'e2e/stateful/specs/slow.spec.ts': [
@@ -243,7 +338,7 @@ describe('a repo with a stateful app, its suite and the answer postgres', () => 
         ].join('\n'),
       });
       // Streamed, as on a terminal: under GitHub Actions Turbo holds a task's output back until the task ends.
-      const env = { ...SHARED, TMPDIR: tmp, TURBO_LOG_ORDER: 'stream' };
+      const env = { ...SHARED, TMPDIR: dir, TURBO_LOG_ORDER: 'stream' };
       const run = launch('sh', ['-c', 'mise run e2e stateful; exit'], clone, env);
       try {
         let ended = false;
@@ -267,14 +362,14 @@ describe('a repo with a stateful app, its suite and the answer postgres', () => 
           );
         assert.ok(await answers(), 'the server answers before the kill');
         assert.ok(
-          (await mentioning(tmp)).some((line) => /postgres/.test(line)),
+          (await mentioning(dir)).some((line) => /postgres/.test(line)),
           'and its database runs',
         );
         await kill(run);
         await until(`the run ends after ${how}`, () => ended, 120_000);
         await until(
           `after ${how}, the server and the database are gone`,
-          async () => !(await answers()) && (await mentioning(tmp)).length === 0,
+          async () => !(await answers()) && (await mentioning(dir)).length === 0,
           30_000,
         );
       } finally {
