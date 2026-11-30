@@ -1850,7 +1850,11 @@ for (const [template, answers, edits] of [
     (dir: string) => {
       const onPr = join(dir, '.github/workflows/on_pr.yml');
       put(onPr, read(onPr).replace('  pull_request:\n', '  pull_request:\n    types: [opened, synchronize]\n'));
-      put(join(dir, 'mise.toml'), `${read(join(dir, 'mise.toml'))}\n[tasks.mine]\nrun = "echo mine"\n`);
+      // Beside [settings], which no change of the template touches: the end of the file is where its tasks change.
+      put(
+        join(dir, 'mise.toml'),
+        read(join(dir, 'mise.toml')).replace('[settings]\n', '[tasks.mine]\nrun = "echo mine"\n\n[settings]\n'),
+      );
     },
   ],
   [
@@ -1897,7 +1901,13 @@ for (const [template, answers, edits] of [
       executable: false,
       text: (workflow?.text ?? '').replace(`templates/${template}: edit`, 'templates/updates: edit'),
     };
-    assert.deepEqual(end, expected);
+    // repo-turbo has changed since the move (its verbs, its hooks), so what the update took in of it is no longer the
+    // repo as it was: the files the move concerns are what is compared. repo-operations is still as it was.
+    const concerned = (files: typeof end) =>
+      template === 'repo-turbo'
+        ? Object.fromEntries(Object.entries(files).filter(([path]) => path === 'PLEXUS.md' || MOVED.includes(path)))
+        : files;
+    assert.deepEqual(concerned(end), concerned(expected));
   });
 
 test('update: a moved file the repo edited is kept by the update, and meets the template again as a conflict when updates is added', async () => {
