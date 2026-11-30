@@ -1,0 +1,124 @@
+---
+# The BuildKit service (defaults: actions_runners_buildkit_*): buildkitd from
+# BuildKit's release, its configuration in BuildKit's default place, and the
+# unit ci-buildkit. Started or restarted at the end, without a handler, so
+# that the service answers once this file has run.
+- name: Which buildkitd is installed
+  ansible.builtin.command:
+    cmd: /usr/local/bin/buildkitd --version
+  register: actions_runners_buildkit_installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# `buildkitd --version` prints `buildkitd github.com/moby/buildkit <version> <commit>`.
+- name: Install buildkitd from the pinned release
+  when: actions_runners_buildkit_version not in actions_runners_buildkit_installed.stdout.split()
+  vars:
+    tarball: /var/tmp/buildkit-{{ actions_runners_buildkit_version }}.linux-amd64.tar.gz
+  block:
+    - name: Download the release
+      ansible.builtin.get_url:
+        url: >-
+          https://github.com/moby/buildkit/releases/download/{{ actions_runners_buildkit_version
+          }}/buildkit-{{ actions_runners_buildkit_version }}.linux-amd64.tar.gz
+        dest: "{{ tarball }}"
+        checksum: sha256:{{ actions_runners_buildkit_sha256 }}
+        owner: root
+        group: root
+        mode: "0600"
+
+    # The daemon, the runc it runs build steps with, and the client; the
+    # tarball's emulators and CNI plugins are left out, since the builds are
+    # for the host's own platform and on the host's network.
+    - name: Unpack buildkitd, buildkit-runc and buildctl
+      ansible.builtin.unarchive:
+        src: "{{ tarball }}"
+        dest: /usr/local/bin
+        remote_src: true
+        include: [bin/buildkitd, bin/buildkit-runc, bin/buildctl]
+        extra_opts: [--strip-components=1]
+        owner: root
+        group: root
+      register: actions_runners_buildkit_binaries
+      when: not ansible_check_mode # the module needs the tarball, which check mode does not fetch
+
+    - name: Remove the download
+      ansible.builtin.file:
+        path: "{{ tarball }}"
+        state: absent
+
+- name: Create the configuration directory
+  ansible.builtin.file:
+    path: /etc/buildkit
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Both workers are named: the containerd worker would otherwise switch itself
+# on beside the OCI worker wherever Docker's containerd socket exists. The
+# build steps' cgroups go below the unit's own (Delegate=), so that its
+# MemoryMax covers them; BuildKit places each at <parent>/buildkit/<id>.
+- name: Configure buildkitd
+  ansible.builtin.copy:
+    dest: /etc/buildkit/buildkitd.toml
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (actions_runners); the role's defaults say why.
+      [grpc]
+        address = ["tcp://127.0.0.1:{{ actions_runners_buildkit_port }}"]
+
+      [worker.oci]
+        enabled = true
+        gc = true
+        maxUsedSpace = "{{ actions_runners_buildkit_cache_max }}"
+        defaultCgroupParent = "system.slice/ci-buildkit.service"
+
+      [worker.containerd]
+        enabled = false
+  register: actions_runners_buildkit_config
+
+# Type=notify: buildkitd reports ready once it listens. The daemon runs in
+# the subgroup `daemon` of the unit's cgroup and the build steps beside it,
+# since a cgroup that holds a process cannot hand controllers to children.
+# The limit holds no swap besides, or a build over it would swap instead of
+# failing.
+- name: Install the BuildKit unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/ci-buildkit.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=BuildKit for the publish jobs of the CI runner slots
+      Documentation=https://github.com/moby/buildkit
+
+      [Service]
+      Type=notify
+      ExecStart=/usr/local/bin/buildkitd
+      Delegate=yes
+      DelegateSubgroup=daemon
+      MemoryMax={{ actions_runners_buildkit_memory | default('infinity', true) }}
+      MemorySwapMax={{ 0 if actions_runners_buildkit_memory else 'infinity' }}
+      Restart=always
+      RestartSec=5s
+
+      [Install]
+      WantedBy=multi-user.target
+  register: actions_runners_buildkit_unit
+
+# A dry run that would write the unit has none to look up yet.
+- name: Start the BuildKit service, restarted when it changed
+  when: not (ansible_check_mode and actions_runners_buildkit_unit is changed)
+  ansible.builtin.systemd_service:
+    name: ci-buildkit.service
+    enabled: true
+    daemon_reload: "{{ actions_runners_buildkit_unit is changed }}"
+    state: >-
+      {{ 'restarted' if (actions_runners_buildkit_binaries is changed
+                         or actions_runners_buildkit_config is changed
+                         or actions_runners_buildkit_unit is changed) else 'started' }}

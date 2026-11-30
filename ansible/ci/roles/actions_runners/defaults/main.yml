@@ -138,3 +138,64 @@ actions_runners_connect_port: 8080
 # and so mails through mail, when the root file system is fuller
 # than this afterwards.
 actions_runners_disk_alert_percent: 85
+
+# The BuildKit service (§ 8 PLX-Delivery): one buildkitd on the host, the
+# systemd unit ci-buildkit, through which the publish job of a small or
+# medium slot builds and pushes its image without a Docker daemon of its
+# own, with buildx's remote driver:
+#
+#   docker buildx create --name <builder> --driver remote tcp://127.0.0.1:<port>
+#   docker buildx build --builder <builder> --platform linux/amd64 --push …
+#
+# It listens on 127.0.0.1 alone, without TLS. The small and medium slots
+# share the host's network and reach it there; a large slot, on a network
+# of its own, does not, and has a daemon of its own. No slot gains a socket
+# or a privilege for it. The registry credentials travel from the job's
+# ~/.docker/config.json through the build's session; the service holds
+# none. Its state is /var/lib/buildkit, bounded by BuildKit's own garbage
+# collection, which runs when the daemon starts and after builds; the
+# hourly housekeeping leaves it alone. A change to the binary, the
+# configuration or the unit restarts it, which a publish job in flight does
+# not survive. Under the strategy `github` there is no runner host and so
+# no service: the publish job uses the runner's Docker.
+#
+# One service for every job of every repo the host serves is accepted as it
+# behaves, inside the one tenant the host serves (§ 1 PLX-Tenancy):
+# - The layer cache is shared across jobs and repos. A step that used a
+#   secret mount (RUN --mount=type=secret) is reused from it by another job
+#   with the first job's secret, since the secret is not part of the cache
+#   key; a Dockerfile never bakes a secret into a layer.
+# - Any job that reaches the endpoint can list and prune the whole cache.
+# - A RUN step of a build runs on the host's network and reaches every
+#   service listening on the host's loopback.
+#
+# buildkitd runs as root, as dockerd does; its RUN steps are containers
+# without privileges, since it grants no insecure entitlement such as
+# security.insecure. Its rootless mode is not used: it needs RootlessKit,
+# newuidmap and a subuid range on the host, and puts every RUN step on the
+# host's network all the same.
+
+# The release, from github.com/moby/buildkit/releases for linux-amd64, by
+# version and the tarball's SHA-256 (the asset's digest on the release page);
+# the two move together, by hand, since no update bot can rewrite the
+# checksum of a download. buildkitd, buildkit-runc and buildctl go to
+# /usr/local/bin; buildctl is the operator's on the host, as in
+# `buildctl --addr tcp://127.0.0.1:<port> du`.
+actions_runners_buildkit_version: v0.35.1
+actions_runners_buildkit_sha256: b248c2b91698aafef11818fe8b681dc5e341581f7d5676709ff45ca1f29b0408
+# The port on 127.0.0.1, which the publish job names in its remote driver.
+actions_runners_buildkit_port: 1234
+# The most disk the cache may use, BuildKit's maxUsedSpace: bytes with a
+# unit (10GB, as base 1024) or a percentage of the disk (20%); what is above
+# it the garbage collection reclaims.
+actions_runners_buildkit_cache_max: 10GB
+# The memory of the daemon and every build step it runs, together, as
+# systemd's MemoryMax= takes it (4G), with no swap beside it; empty is no
+# limit. A build runs in the service, not in the slot that asked for it, so
+# a slot's limit does not bound it; over this one a step is killed and its
+# build fails, rather than the host starving the slots. A publish of the
+# template's Dockerfile only copies the build output onto the base image
+# and needs little; an app with a Dockerfile of its own builds inside it
+# and needs what its build needs. The sum of the slots' limits and this one
+# is the host's to afford.
+actions_runners_buildkit_memory: 4G
