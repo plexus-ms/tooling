@@ -1977,6 +1977,65 @@ test('update: a marker that never answered the question, or holds only keys the 
   assert.doesNotMatch(git(remote('acme-web'), 'log', '-1', '--format=%B', 'plexus/0.2.0'), /^Removed from/m);
 });
 
+/**
+ * A plx-template of a version whose manifests this plx cannot read: it knows
+ * the top-level key `future`, which it takes out of each template it is handed
+ * before it renders as this workspace's does.
+ */
+function futureEngine(): string {
+  const path = join(WS, 'future-plx-template.mjs');
+  put(
+    path,
+    `import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+const copies = mkdtempSync(join(${JSON.stringify(WS)}, 'future-'));
+const args = process.argv.slice(2).map((arg) => {
+  const manifest = join(arg, 'template.yml');
+  if (!existsSync(manifest)) return arg;
+  const copy = join(copies, basename(arg));
+  cpSync(arg, copy, { recursive: true });
+  writeFileSync(join(copy, 'template.yml'), readFileSync(manifest, 'utf8').replace(/^future:.*\\n/m, ''));
+  return copy;
+});
+const result = spawnSync(process.execPath, [${JSON.stringify(PLX_TEMPLATE)}, ...args], { stdio: 'inherit' });
+process.exit(result.status ?? 1);
+`,
+  );
+  return path;
+}
+
+test('update: where this plx cannot read the templates of the version taken, no answer is removed, and the run says why', async () => {
+  const { web } = askedLess('update-asked-less-unread');
+  const asked = ASKED;
+  ASKED = (template, version) => ({
+    ...asked(template, version),
+    ...(template === 'repo-turbo' && version === '0.2.0' ? { top: ['future: 1'] } : {}),
+  });
+  const fetch: FetchVersion = async (_ctx, version, into) => {
+    FETCHED.push(version);
+    return { plxTemplate: futureEngine(), templates: templatesFor(version, join(into, 'templates')) };
+  };
+  const { result, error, out } = await runUpdate({ yes: true }, { repo: web, fetch });
+  assert.equal(error, undefined, out);
+  assert.deepEqual(result?.conflicted, [], out);
+  assert.ok(has(out, '! no answer is removed from the markers: this plx cannot read the templates of 0.2.0: '), out);
+  assert.doesNotMatch(out, /^ *removed from /m);
+  assert.equal(
+    `${onVersion('acme-web', '0.2.0', 'PLEXUS.md')}\n`,
+    ROOT_ASKED_LESS.replace('version: 0.1.0', 'version: 0.2.0').replace(
+      'deviations: [PLX-Repo/Verbs]\n',
+      'deviations: [PLX-Repo/Verbs]\nlint: strict\n',
+    ),
+    'every key stays',
+  );
+  assert.equal(
+    onVersion('acme-web', '0.2.0', 'apps/site/PLEXUS.md'),
+    marker('templates: [app-nextjs]\napp_only: a1\n').trimEnd(),
+  );
+  assert.doesNotMatch(pull('acme-web', '0.2.0', '.body'), /^Removed from the markers/m);
+});
+
 test('update: an answer to a question the version moved to a template the marker does not list stays, for whoever adds that template', async () => {
   fixture('update-moved-away');
   // At 0.1.0 the web root's template asks it, at 0.2.0 only the operations template, which the web repo does not list.
