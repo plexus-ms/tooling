@@ -290,7 +290,7 @@ test('answered, the version is pinned, its major is a variable of mise, and test
       const result = await render({ ...answers, postgres });
       assert.deepEqual(result.errors, []);
       const mise = textOf(result, 'mise.toml');
-      assert.deepEqual(toolsOf(mise).slice(0, 3), ['node', 'hk', '"conda:postgresql"']);
+      assert.equal(toolsOf(mise).at(-1), '"conda:postgresql"');
       assert.match(mise, new RegExp(`^"conda:postgresql" = "${postgres.replace('.', '\\.')}"$`, 'm'));
       assert.match(mise, new RegExp(`^PLX_POSTGRES_MAJOR = "${major}"$`, 'm'));
       const tasks = turboOf(result);

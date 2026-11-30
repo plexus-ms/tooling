@@ -22,13 +22,18 @@
     "test": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!docs/**"],
+      {%- if postgres %}
       "env": ["PLX_POSTGRES_MAJOR"],
+      {%- endif %}
+      // CI is passed through, never hashed: a pass on a developer's machine counts in CI, so no test may change what it tests by CI.
       "passThroughEnv": ["CI"]
     },
     "e2e": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!docs/**"],
+      {%- if postgres %}
       "env": ["PLX_POSTGRES_MAJOR"],
+      {%- endif %}
       "passThroughEnv": ["CI", "PLAYWRIGHT_BROWSERS_PATH"]
     },
     "dev": {

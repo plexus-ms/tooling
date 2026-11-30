@@ -41,6 +41,10 @@ hk = "latest"
 {%- if not publishes_packages %}
 "npm:@plexus-ms/cli-ci" = { version = "0.133.0", allow_low_downloads = true }
 {%- endif %}
+{%- if postgres %}
+# The database of test and e2e: a real server from a binary, never a container or an emulation.
+"conda:postgresql" = "{{ postgres }}"
+{%- endif %}
 
 [settings]
 # Not a version source: it lets config_roots match a project without a mise config of its own,
@@ -53,11 +57,12 @@ postinstall = "if command -v hk >/dev/null; then hk install --mise; fi && npx co
 
 [env]
 _.path = ["{% raw %}{{config_root}}{% endraw %}/node_modules/.bin"]
-# The two values below are read by Turbo, which hashes them where a turbo.json declares them: the platform
-# by an app's build, the PostgreSQL major by test and e2e. Neither belongs to the root's env or globalEnv,
-# which would move the hash of every task.
+# Turbo hashes these where a turbo.json declares them: the platform on an app's build only, and never in the
+# root's env or globalEnv, which would move the hash of every task; the major in the root's env of test and e2e.
 PLX_PLATFORM = "{% raw %}{{ os() }}-{{ arch() }}{% endraw %}"
-PLX_POSTGRES_MAJOR = "18"
+{%- if postgres %}
+PLX_POSTGRES_MAJOR = "{{ postgres.split('.')[0] }}"
+{%- endif %}
 
 {% if not publishes_packages -%}
 [tasks.promote]
@@ -116,7 +121,7 @@ turbo run test ${dir:+--filter="{./$dir}..."}
 
 [tasks.e2e]
 depends = ["install"]
-description = "Run the suites that need the built app, building what they need first; it neither checks nor tests"
+description = "Run the end-to-end suites, after the workspace packages they depend on are built; it neither checks nor tests"
 {{ name_arg("e2e") }}
 # A name selects the project and the projects that depend on it, since a suite is a package that depends on its app.
 run = '''
