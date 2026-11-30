@@ -6,9 +6,12 @@
 // one that names the template a file is generated from, in plx-update.yml,
 // which names `updates` now.
 //
-// What it proves holds while the templates are as the move left them, but for
-// the version pins, which ship stamps: a later change to one of them makes it
-// fail, and the change that does ends this test and the archive with it.
+// What it proves holds while a template is as the move left it, but for the
+// version pins, which ship stamps: a later change to it makes the test fail,
+// and the change that does ends the test for that template. repo-turbo has
+// changed (its verbs, its hooks, its PostgreSQL question), so only
+// repo-operations is left; the archive stays for it and for the update tests
+// of packages/dev, which merge from it.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

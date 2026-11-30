@@ -3,12 +3,13 @@
 // through the Context's injected Io, which here records them and runs nothing;
 // git, which the verb reads the enclosing repo with, goes to the real one.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, test } from 'node:test';
 import { apply, Context, diagnose, examine, newSite, realIo, templatesRoot } from './index.ts';
+import { WAITING_FOR_DOCTOR } from './testing/shapes.ts';
 import { git, quietContext, repoWith, scratchDir, templatesAt, text, write } from './testing/siteRepo.ts';
 
 const scratch = scratchDir('new');
@@ -389,21 +390,14 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
   // The doctor reads what git tracks, and lists the tasks of a mise.toml that `mise trust` (faked above) would have trusted.
   process.env.MISE_TRUSTED_CONFIG_PATHS = target;
   try {
+    // The doctor still wants a `verify` task, which repo-turbo no longer has: it finds that and nothing else.
+    appendFileSync(join(target, 'mise.toml'), WAITING_FOR_DOCTOR.task);
     git(target, 'add', '-A');
     const { facts } = await examine(new Context({}, realIo()), target, bundled.version);
     const report = diagnose(facts);
-    // The doctor still wants a `verify` task of the repo, which repo-turbo no longer has: the one finding that waits
-    // for the doctor to follow the five verbs, and no other is let through.
-    const WAITING = 'no root mise task `verify`';
     assert.deepEqual(
-      report.units.flatMap((u) =>
-        u.findings.filter((f) => f.problem !== WAITING).map((f) => `${u.path}: ${f.problem}`),
-      ),
+      report.units.flatMap((u) => u.findings.map((f) => `${u.path}: ${f.problem}`)),
       [],
-    );
-    assert.deepEqual(
-      report.units.flatMap((u) => u.findings.filter((f) => f.problem === WAITING).map((f) => u.path)),
-      ['.', '.'],
     );
     assert.equal(report.units.length, 2);
   } finally {

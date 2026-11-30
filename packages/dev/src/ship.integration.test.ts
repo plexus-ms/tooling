@@ -1886,6 +1886,11 @@ for (const [template, answers, edits] of [
       const onPr = onVersion(name, CURRENT, '.github/workflows/on_pr.yml');
       assert.doesNotMatch(onPr, /^ {2}changeset:$/m, "no job writes the bot's changesets without updates");
       assert.match(onPr, /types: \[opened, synchronize\]/, 'the local edit merged');
+      assert.match(
+        onVersion(name, CURRENT, 'mise.toml'),
+        /^\[tasks\.mine\]\nrun = "echo mine"$/m,
+        'and the local task',
+      );
     }
 
     const { human, applied } = await addUpdates(name, template);
@@ -1901,11 +1906,11 @@ for (const [template, answers, edits] of [
       executable: false,
       text: (workflow?.text ?? '').replace(`templates/${template}: edit`, 'templates/updates: edit'),
     };
-    // repo-turbo has changed since the move (its verbs, its hooks), so what the update took in of it is no longer the
-    // repo as it was: the files the move concerns are what is compared. repo-operations is still as it was.
+    // repo-turbo has changed since the move (its verbs, its hooks, a question more in the marker), so what the update
+    // took in of it is no longer the repo as it was: the files the move concerns are what is compared. repo-operations is still as it was.
     const concerned = (files: typeof end) =>
       template === 'repo-turbo'
-        ? Object.fromEntries(Object.entries(files).filter(([path]) => path === 'PLEXUS.md' || MOVED.includes(path)))
+        ? Object.fromEntries(Object.entries(files).filter(([path]) => MOVED.includes(path)))
         : files;
     assert.deepEqual(concerned(end), concerned(expected));
   });
