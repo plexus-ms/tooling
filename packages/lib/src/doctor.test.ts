@@ -37,13 +37,31 @@ test('the checks are exactly the requirements the contract pages say doctor chec
 
 // --- fixtures: a repo and its apps that pass every check -------------------------
 
+/** The five repo verbs, as `plx doctor` asks for them. */
+const VERBS = ['dev', 'build', 'check', 'test', 'e2e'];
+
+/** The hooks `hk.pkl` of a repo that meets PLX-Repo/Hooks wires. */
+const HOOKS = ['pre-commit', 'pre-push'];
+
+/** What `plx doctor` says of a verb the repo lacks, and what to write: a no-op that passes for the three a repo may have no use for. */
+const NO_USE = 'add one, a no-op that passes where the repo has no use for it';
+const ADVICE: Record<string, string> = {
+  dev: NO_USE,
+  build: NO_USE,
+  check: "add one that runs the repo's static checks",
+  test: "add one that runs `check` and then the repo's tests",
+  e2e: NO_USE,
+};
+const noTask = (verb: string) => `no root mise task \`${verb}\`: ${ADVICE[verb]}`;
+
 const reasoned = (names: string[]) => names.map((n) => `- \`${n}\`: the reason.`).join('\n');
 
 const repo = (over: Partial<RepoFacts> = {}): RepoFacts => ({
   kind: 'repo',
   path: 'r',
   marker: { declaration: { deviations: [], body: '' } },
-  tasks: { names: ['dev', 'build', 'verify', 'lint', 'check', 'test', 'install'] },
+  tasks: { names: [...VERBS, 'lint', 'install'] },
+  hk: HOOKS,
   tracked: ['mise.toml', 'apps/a/docker/compose.yaml'],
   apps: ['apps/a'],
   ...over,
@@ -106,18 +124,18 @@ const FAILING: Record<string, { unit: (deviations?: string[]) => Facts; problem:
   'PLX-Repo/Verbs': {
     unit: (deviations = []) =>
       repo({
-        tasks: { names: ['dev', 'verify', 'lint', 'check', 'test'] },
+        tasks: { names: VERBS.filter((v) => v !== 'build') },
         marker: { declaration: { deviations, body: reasoned(deviations) } },
       }),
-    problem: /^no root mise task `build`$/,
+    problem: /^no root mise task `build`: add one, a no-op that passes/,
   },
-  'PLX-Repo/SubVerbs': {
+  'PLX-Repo/Hooks': {
     unit: (deviations = []) =>
       repo({
-        tasks: { names: ['dev', 'build', 'verify', 'check', 'test'] },
+        hk: ['pre-commit'],
         marker: { declaration: { deviations, body: reasoned(deviations) } },
       }),
-    problem: /^no root mise task `lint`$/,
+    problem: /^hk\.pkl wires no `pre-push` hook$/,
   },
   'PLX-App/Marker': {
     unit: (d) => app(undefined, {}, d),
@@ -294,6 +312,136 @@ test('mise could not list the tasks: PLX-Repo/Verbs says why, once', () => {
       problem: 'mise could not list the tasks: Config files in /r/mise.toml are not trusted.',
     },
   ]);
+});
+
+// --- the five verbs and the hooks ----------------------------------------------------
+
+test('a repo with the five verbs passes, with or without a lint task; each one missing is a finding naming it', () => {
+  assert.deepEqual(findings(repo({ tasks: { names: VERBS } })), []);
+  for (const verb of VERBS)
+    assert.deepEqual(findings(repo({ tasks: { names: VERBS.filter((v) => v !== verb) } })), [
+      { requirement: 'PLX-Repo/Verbs', problem: noTask(verb) },
+    ]);
+});
+
+test('a leftover verify task is a finding of PLX-Repo/Verbs that names its replacement', () => {
+  const found = findings(repo({ tasks: { names: [...VERBS, 'verify'] } }));
+  assert.equal(found.length, 1);
+  assert.equal(found[0]?.requirement, 'PLX-Repo/Verbs');
+  assert.match(found[0]?.problem ?? '', /^a root mise task `verify` is left over: `check` and `test` replace it/);
+});
+
+test('PLX-Repo/Hooks: hk.pkl must wire a pre-commit and a pre-push hook, one finding for each that is missing', () => {
+  assert.deepEqual(findings(repo({ hk: HOOKS })), []);
+  assert.deepEqual(
+    findings(repo({ hk: ['pre-push'] })).map((f) => f.problem),
+    ['hk.pkl wires no `pre-commit` hook'],
+  );
+  assert.deepEqual(
+    findings(repo({ hk: ['pre-commit'] })).map((f) => f.problem),
+    ['hk.pkl wires no `pre-push` hook'],
+  );
+  assert.deepEqual(
+    findings(repo({ hk: ['commit-msg'] })).map((f) => f.problem),
+    ['hk.pkl wires no `pre-commit` hook', 'hk.pkl wires no `pre-push` hook'],
+  );
+  const { hk: _, ...bare } = repo();
+  assert.deepEqual(
+    findings(bare).map((f) => f.problem),
+    ['no hk.pkl, which wires the git hooks'],
+  );
+});
+
+/** The findings of the repo at /ws/web whose hk.pkl is as given. */
+async function hooksOver(pkl: string | undefined) {
+  const tree = ws();
+  const web = tree.web as Tree;
+  if (pkl === undefined) delete web['hk.pkl'];
+  else web['hk.pkl'] = pkl;
+  const git = (cwd: string, args: string[]) => (args[0] === 'ls-files' && cwd === '/ws/web' ? '' : undefined);
+  const ctx = new Context({}, fakeIo({ ws: tree }, git, { mise: miseTasks({ '/ws/web': ALL_TASKS }) }));
+  return diagnose((await examine(ctx, '/ws/web')).facts).units[0]?.findings.map((f) => f.problem);
+}
+
+const STEP = '{ steps { ["s"] { check = "mise :check" } } }';
+const PKL = (hooks: string) => `amends "package://example.org/hk@1/Config.pkl"\n\nhooks {\n${hooks}\n}\n`;
+const WIRED = PKL(`  ["pre-commit"] ${STEP}\n  ["pre-push"] ${STEP}`);
+
+test('PLX-Repo/Hooks is existence only: a pre-push hook that runs only check passes, as does a hook without steps', async () => {
+  assert.deepEqual(await hooksOver(WIRED), []);
+  assert.deepEqual(
+    await hooksOver(PKL(`  ["pre-commit"] {}\n  ["pre-push"] ${STEP.replace('mise :check', 'true')}`)),
+    [],
+  );
+});
+
+test('PLX-Repo/Hooks: no hk.pkl, and a hook of another name, are findings', async () => {
+  assert.deepEqual(await hooksOver(undefined), ['no hk.pkl, which wires the git hooks']);
+  assert.deepEqual(await hooksOver(WIRED.replace('"pre-commit"', '"commit-msg"')), [
+    'hk.pkl wires no `pre-commit` hook',
+  ]);
+  assert.deepEqual(await hooksOver(WIRED.replace('"pre-push"', '"post-merge"')), ['hk.pkl wires no `pre-push` hook']);
+  assert.deepEqual(await hooksOver('amends "package://example.org/hk@1/Config.pkl"\n'), [
+    'hk.pkl wires no `pre-commit` hook',
+    'hk.pkl wires no `pre-push` hook',
+  ]);
+});
+
+test('PLX-Repo/Hooks: a hook behind a comment is not wired', async () => {
+  const noPush = ['hk.pkl wires no `pre-push` hook'];
+  const commit = `  ["pre-commit"] ${STEP}\n`;
+  assert.deepEqual(await hooksOver(PKL(`${commit}  /* ["pre-push"] ${STEP} */`)), noPush, 'a block comment');
+  assert.deepEqual(await hooksOver(PKL(`${commit}  /*\n  ["pre-push"] ${STEP}\n  */`)), noPush, 'over lines');
+  assert.deepEqual(await hooksOver(PKL(`${commit}  // ["pre-push"] ${STEP}`)), noPush, 'a line comment');
+  assert.deepEqual(await hooksOver(PKL(`${commit}  // ["pre-push"] {\n  }`)), noPush, 'a key line commented out');
+});
+
+test('PLX-Repo/Hooks: braces and keys inside a multi-line or a custom-delimited string are text, not code', async () => {
+  const commit = (check: string) => `  ["pre-commit"] { steps { ["s"] { check = ${check} } } }\n`;
+  const push = `  ["pre-push"] ${STEP}\n`;
+  const noPush = ['hk.pkl wires no `pre-push` hook'];
+  const fake = '} } } ["pre-push"] { {';
+  assert.deepEqual(await hooksOver(PKL(commit(`"""\n${fake}\n"""`))), noPush, 'a hook inside a multi-line string');
+  assert.deepEqual(await hooksOver(PKL(commit(`#"x "${fake}"#`))), noPush, 'inside #"…"#');
+  assert.deepEqual(await hooksOver(PKL(commit(`##"x "#${fake}"##`))), noPush, 'inside ##"…"##, a shorter closer in it');
+  assert.deepEqual(await hooksOver(PKL(commit(`#"""\n${fake}\n"""#`))), noPush, 'inside #"""…"""#');
+  assert.deepEqual(
+    await hooksOver(PKL(`${commit(`"""\nsed -i 's/}$//' file\n"""`)}${push}`)),
+    [],
+    'an unbalanced brace',
+  );
+  assert.deepEqual(await hooksOver(PKL(`${commit('#"sed -i \'s/}$//\'"#')}${push}`)), []);
+});
+
+test('PLX-Repo/Hooks: a hook not written as a key of the hooks block in this file is not seen', async () => {
+  const both = ['hk.pkl wires no `pre-commit` hook', 'hk.pkl wires no `pre-push` hook'];
+  const body = `  ["pre-commit"] ${STEP}\n  ["pre-push"] ${STEP}`;
+  assert.deepEqual(await hooksOver(`hooks = new Mapping {\n${body}\n}\n`), both, 'hooks = new Mapping');
+  const commit = `  ["pre-commit"] ${STEP}\n`;
+  assert.deepEqual(
+    await hooksOver(`local push = new Hook ${STEP}\n${PKL(`${commit}  ["pre-push"] = push`)}`),
+    ['hk.pkl wires no `pre-push` hook'],
+    'a hook assigned from a variable',
+  );
+  assert.deepEqual(await hooksOver(PKL(`${commit}  [#"pre-push"#] ${STEP}`)), ['hk.pkl wires no `pre-push` hook']);
+});
+
+test('PLX-Repo/Hooks: a hook name inside a string, or as a step of another hook, is not a hook', async () => {
+  const commit = `  ["pre-commit"] ${STEP}\n`;
+  const noPush = ['hk.pkl wires no `pre-push` hook'];
+  assert.deepEqual(
+    await hooksOver(PKL(`${commit}  ["post-merge"] { steps { ["s"] { check = "x [\\"pre-push\\"] {" } } }`)),
+    noPush,
+    'in a string',
+  );
+  assert.deepEqual(
+    await hooksOver(PKL(`  ["pre-commit"] { steps { ["pre-push"] { check = "true" } } }`)),
+    noPush,
+    'a step of that name',
+  );
+  assert.deepEqual(await hooksOver(PKL(`${commit}  ["s"] { check = "http://x" }\n  ["pre-push"] ${STEP}`)), []);
+  const other = `other {\n  ["pre-push"] ${STEP}\n}\n${PKL(commit)}`;
+  assert.deepEqual(await hooksOver(other), noPush, 'a key of another block');
 });
 
 // --- compose's spellings -----------------------------------------------------------
@@ -629,11 +777,34 @@ const miseTasks =
     ]);
   };
 
+/** The hk.pkl of the fixture repos: a pre-commit hook, and a pre-push hook that runs both gates. */
+const HK = `hooks {
+  ["pre-commit"] {
+    steps {
+      ["lint"] {
+        check = "mise :lint {{ files }}"
+      }
+    }
+  }
+  ["pre-push"] {
+    steps {
+      ["check"] {
+        check = "mise :check"
+      }
+      ["test"] {
+        check = "mise :test"
+      }
+    }
+  }
+}
+`;
+
 const ws = (): Tree => ({
   'mise.toml': '',
   web: {
     '.git': {},
     'PLEXUS.md': MARKER,
+    'hk.pkl': HK,
     'mise.toml': '',
     apps: {
       site: {
@@ -649,6 +820,7 @@ const ws = (): Tree => ({
     'PLEXUS.md':
       '---\nversion: 0.1.0\ntemplates: [repo-operations]\ntenant: acme\ndeviations: [PLX-Repo/SubVerbs]\n---\n\n- `PLX-Repo/SubVerbs`: the playbooks are checked by `check`.\n',
     'mise.toml': '[tools]\n"npm:@plexus-ms/cli" = "0.1.0"\n',
+    'hk.pkl': HK,
     apps: {
       id: {
         'PLEXUS.md': '---\nprofile: stateful\n---\n',
@@ -660,12 +832,13 @@ const ws = (): Tree => ({
   },
 });
 
-const VERBS = ['dev', 'build', 'verify', 'lint', 'check', 'test'];
+/** What mise lists of a repo whose five verbs and lint exist. */
+const ALL_TASKS = [...VERBS, 'lint'];
 
 async function doctorOver(
   tree: Tree,
   root: string,
-  webTasks: string[] = VERBS,
+  webTasks: string[] = ALL_TASKS,
   tracked: Record<string, string[]> = {},
   around: Tree = {},
   plx?: string,
@@ -673,7 +846,7 @@ async function doctorOver(
   const files: Record<string, string[]> = { '/ws/web': ['PLEXUS.md', 'apps/site/docker/compose.yaml'], ...tracked };
   const git = (cwd: string, args: string[]) =>
     args[0] === 'ls-files' && files[cwd] ? files[cwd].map((f) => `${f}\0`).join('') : undefined;
-  const mise = miseTasks({ '/ws/web': webTasks, '/ws/ops': ['dev', 'build', 'verify', 'check', 'test'] });
+  const mise = miseTasks({ '/ws/web': webTasks, '/ws/ops': VERBS });
   const ctx = new Context({}, fakeIo({ ...around, ws: tree }, git, { mise: (cwd) => mise(cwd) }));
   const { facts, ...examined } = await examine(ctx, root, plx);
   return { ...examined, facts, ...diagnose(facts) };
@@ -683,12 +856,12 @@ const requirements = (report: Awaited<ReturnType<typeof doctorOver>>) =>
   report.units.map((u) => [u.path, u.kind, u.findings.map((f) => f.requirement)]);
 
 test('doctor in a repo fails on a missing build task and passes once it exists', async () => {
-  const verbs = ['dev', 'verify', 'lint', 'check', 'test'];
+  const verbs = ALL_TASKS.filter((v) => v !== 'build');
   const before = await doctorOver(ws(), '/ws/web', verbs);
   assert.deepEqual(
     before.units.map((u) => [u.path, u.kind, u.findings]),
     [
-      ['.', 'repo', [{ requirement: 'PLX-Repo/Verbs', problem: 'no root mise task `build`' }]],
+      ['.', 'repo', [{ requirement: 'PLX-Repo/Verbs', problem: noTask('build') }]],
       ['apps/site', 'app', []],
     ],
   );
@@ -719,7 +892,7 @@ test('a repo that has not crossed over is judged by the plx it pins: what needs 
   const tree = ws();
   // Its markers say nothing yet, so this plx cannot tell the operations repo from another, and its app is third-party or built.
   (tree.ops as Tree)['PLEXUS.md'] = '---\n---\n\n- Third-party apps.\n';
-  const report = await doctorOver(tree, '/ws/ops', VERBS, { '/ws/ops': ['PLEXUS.md', '.copier-answers.yml'] });
+  const report = await doctorOver(tree, '/ws/ops', ALL_TASKS, { '/ws/ops': ['PLEXUS.md', '.copier-answers.yml'] });
   const [repo, app] = report.units;
   assert.deepEqual(
     app?.findings.map((f) => f.requirement),
@@ -727,7 +900,7 @@ test('a repo that has not crossed over is judged by the plx it pins: what needs 
     'no PLX-App/ImageRef or PLX-App/Dockerfile: the app may be third-party',
   );
   assert.match(repo?.hints?.join('\n') ?? '', /has not crossed over.*judged by the plx it pins/);
-  const crossed = await doctorOver(tree, '/ws/ops', VERBS, { '/ws/ops': ['PLEXUS.md'] });
+  const crossed = await doctorOver(tree, '/ws/ops', ALL_TASKS, { '/ws/ops': ['PLEXUS.md'] });
   assert.ok(
     crossed.units[1]?.findings.some((f) => f.requirement === 'PLX-App/ImageRef'),
     'a crossed-over repo is judged',
@@ -828,14 +1001,14 @@ test('(e) git roots beneath make a workspace, whatever lies above; with none ben
   const around: Tree = { '.git': {} };
   const tree = ws();
   tree.notes = { 'todo.md': '- write it down\n' };
-  const workspace = await doctorOver(tree, '/ws', VERBS, {}, around);
+  const workspace = await doctorOver(tree, '/ws', ALL_TASKS, {}, around);
   assert.equal(workspace.inRepo, false);
   assert.equal(workspace.root, '/ws');
   assert.deepEqual(
     workspace.units.map((u) => u.path),
     ['ops', 'ops/apps/id', 'web', 'web/apps/site'],
   );
-  const inside = await doctorOver(tree, '/ws/notes', VERBS, {}, around);
+  const inside = await doctorOver(tree, '/ws/notes', ALL_TASKS, {}, around);
   assert.equal(inside.inRepo, true, 'nothing beneath: the directory is part of the repo above');
   assert.equal(inside.root, '/');
 });
@@ -900,10 +1073,10 @@ test('(h) a symlinked directory in apps/ and a symlinked repo are not followed, 
   const apps = webOf(tree).apps as Tree;
   apps.shared = link('/elsewhere/app');
   apps['notes.txt'] = link('/elsewhere/file.txt');
-  const workspace = await doctorOver(tree, '/ws', VERBS, {}, around);
+  const workspace = await doctorOver(tree, '/ws', ALL_TASKS, {}, around);
   assert.deepEqual(workspace.links, ['mirror', 'web/apps/shared'], 'a link to a plain directory or a file is no unit');
   assert.ok(!workspace.units.some((u) => u.path.startsWith('mirror') || u.path === 'web/apps/shared'));
-  const repo = await doctorOver(tree, '/ws/web', VERBS, {}, around);
+  const repo = await doctorOver(tree, '/ws/web', ALL_TASKS, {}, around);
   assert.deepEqual(repo.links, ['apps/shared']);
 });
 
@@ -957,7 +1130,7 @@ test("a task's alias counts as the task, as `mise run` finds it", async () => {
     JSON.stringify([
       task('//:dev'),
       task('//:build'),
-      task('//:verify'),
+      task('//:e2e'),
       task('//:test'),
       task('//:static', ['//:check']),
       task('biome', ['lint']),
@@ -975,20 +1148,20 @@ test("a task from a file the repo includes from outside counts by its `dir`; a p
     JSON.stringify([
       task('dev', '/ws/web/mise.toml', '/ws/web'),
       task('build', '/shared/tasks.toml', '/ws/web'),
-      task('verify', '/ws/web/../shared/more.toml', '/ws/web'),
+      task('e2e', '/ws/web/../shared/more.toml', '/ws/web'),
       task('lint', '/ws/web/mise/tasks.toml', '/elsewhere'),
       task('check', '/ws/mise.toml', '/ws'),
       task('test', '/ws/web/../mise.toml', '/ws'),
     ]),
   );
   assert.deepEqual(report.units[0]?.findings, [
-    { requirement: 'PLX-Repo/SubVerbs', problem: 'no root mise task `check`' },
-    { requirement: 'PLX-Repo/SubVerbs', problem: 'no root mise task `test`' },
+    { requirement: 'PLX-Repo/Verbs', problem: noTask('check') },
+    { requirement: 'PLX-Repo/Verbs', problem: noTask('test') },
   ]);
 });
 
 test('a task list without `source` fails with one clear message, not every task missing', async () => {
-  const report = await withMise(() => JSON.stringify(VERBS.map((name) => ({ name, global: false }))));
+  const report = await withMise(() => JSON.stringify(ALL_TASKS.map((name) => ({ name, global: false }))));
   assert.deepEqual(report.units[0]?.findings, [
     {
       requirement: 'PLX-Repo/Verbs',
@@ -1146,7 +1319,7 @@ test('doctor reads the plx pin and the tracked markers, and fails the repo for e
   const site = (web.apps as Tree).site as Tree;
   site['PLEXUS.md'] = '---\nprofile: stateless\nversion: 0.131.0\n---\n';
   const tracked = { '/ws/web': ['PLEXUS.md', 'mise.toml', 'apps/site/PLEXUS.md', 'apps/site/docker/compose.yaml'] };
-  const report = await doctorOver(tree, '/ws/web', VERBS, tracked);
+  const report = await doctorOver(tree, '/ws/web', ALL_TASKS, tracked);
   assert.deepEqual(
     report.units.map((u) => [u.path, u.findings]),
     [
@@ -1180,7 +1353,7 @@ test('a repo whose root marker lists the operations template, with no answers fi
   (tree.web as Tree)['PLEXUS.md'] = '---\nversion: 0.131.0\ntemplates: [repo-operations]\n---\n';
   (tree.web as Tree)['mise.toml'] = '[tools]\n"npm:@plexus-ms/cli" = "0.131.0"\n';
   const tracked = { '/ws/web': ['PLEXUS.md', 'mise.toml', 'apps/site/docker/compose.yaml'] };
-  const report = await doctorOver(tree, '/ws/web', VERBS, tracked);
+  const report = await doctorOver(tree, '/ws/web', ALL_TASKS, tracked);
   assert.deepEqual(
     report.units.map((u) => [u.path, u.kind]),
     [
@@ -1197,7 +1370,7 @@ test('a tracked marker that cannot be read is a finding of its repo and stops no
     return tree;
   };
   const tracked = { '/ws/web': ['PLEXUS.md', 'apps/x/PLEXUS.md', 'apps/site/docker/compose.yaml'] };
-  const report = await doctorOver(broken(), '/ws', VERBS, tracked);
+  const report = await doctorOver(broken(), '/ws', ALL_TASKS, tracked);
   assert.deepEqual(
     report.units.filter((u) => u.kind !== 'app').map((u) => [u.path, u.findings.map((f) => f.problem)]),
     [
@@ -1206,7 +1379,7 @@ test('a tracked marker that cannot be read is a finding of its repo and stops no
     ],
   );
   const onCopier = { '/ws/web': [...(tracked['/ws/web'] ?? []), '.copier-answers.yml'] };
-  const skipped = await doctorOver(broken(), '/ws/web', VERBS, onCopier);
+  const skipped = await doctorOver(broken(), '/ws/web', ALL_TASKS, onCopier);
   assert.deepEqual(skipped.units[0]?.findings, []);
 });
 
@@ -1237,7 +1410,7 @@ test('doctor reads which tracked files hold a conflict marker, and fails the rep
     if (args[0] === 'grep') return 'mise.toml\0';
     return undefined;
   };
-  const mise = miseTasks({ '/ws/web': VERBS });
+  const mise = miseTasks({ '/ws/web': ALL_TASKS });
   const ctx = new Context({}, fakeIo({ ws: tree }, git, { mise: (cwd) => mise(cwd) }));
   const { facts } = await examine(ctx, '/ws/web');
   const report = diagnose(facts);
@@ -1456,7 +1629,7 @@ test('doctor reads the templates this plx bundles from disk and runs the marker 
     '---\nversion: 0.131.0\ntemplates: [repo-turbo, ghost]\ntenant: plexus\nci_strategy: cloud\nstray: 1\n---\n';
   web['mise.toml'] = '[tools]\n"npm:@plexus-ms/cli" = "0.131.0"\n';
   const tracked = { '/ws/web': ['PLEXUS.md', 'mise.toml', 'apps/site/docker/compose.yaml'] };
-  const report = await doctorOver(tree, '/ws/web', VERBS, tracked);
+  const report = await doctorOver(tree, '/ws/web', ALL_TASKS, tracked);
   const problems = report.units[0]?.findings.map((f) => f.problem) ?? [];
   assert.ok(
     problems.some((p) => p?.includes('`templates` names `ghost`, which this plx does not bundle')),
@@ -1475,7 +1648,7 @@ test('doctor reads the templates this plx bundles from disk and runs the marker 
 const turboMarker = (answers: string) =>
   marked(`---\nversion: 0.130.0\ntemplates: [repo-turbo]\ntenant: plexus\n${answers}---\n`);
 const problemsOf = async (tree: Tree) =>
-  (await doctorOver(tree, '/ws/web', VERBS, CROSSED, {}, '0.130.0')).units[0]?.findings.map((f) => f.problem);
+  (await doctorOver(tree, '/ws/web', ALL_TASKS, CROSSED, {}, '0.130.0')).units[0]?.findings.map((f) => f.problem);
 
 test("repo-turbo's major is a question of a repo with display versions, and a number", async () => {
   assert.deepEqual(await problemsOf(turboMarker('display_versions: true\nmajor: 1\n')), []);
@@ -1511,12 +1684,12 @@ const marked = (marker: string) => {
 const BROKEN = '---\nversion: 0.130.0\ntemplates: [repo-turbo, ghost]\ntenant: plexus\nstray: 1\n---\n';
 
 test("the marker checks against the templates run where the running plx is the root marker's version", async () => {
-  const report = await doctorOver(marked(BROKEN), '/ws/web', VERBS, CROSSED, {}, '0.130.0');
+  const report = await doctorOver(marked(BROKEN), '/ws/web', ALL_TASKS, CROSSED, {}, '0.130.0');
   assert.ok(report.units[0]?.findings.some((f) => f.problem?.includes('`stray` is neither reserved')));
 });
 
 test("they are skipped, and a line says so, where the running plx is not the root marker's version", async () => {
-  const report = await doctorOver(marked(BROKEN), '/ws/web', VERBS, CROSSED, {}, '0.131.0');
+  const report = await doctorOver(marked(BROKEN), '/ws/web', ALL_TASKS, CROSSED, {}, '0.131.0');
   assert.deepEqual(report.units[0]?.findings, []);
   assert.deepEqual(report.units[0]?.hints, [
     'the markers are not checked against the templates: this plx is 0.131.0, the root marker names version 0.130.0; run the plx that version pins',
@@ -1524,7 +1697,7 @@ test("they are skipped, and a line says so, where the running plx is not the roo
   const unset = await doctorOver(
     marked('---\ntemplates: [repo-turbo]\n---\n'),
     '/ws/web',
-    VERBS,
+    ALL_TASKS,
     CROSSED,
     {},
     '0.131.0',
@@ -1535,10 +1708,10 @@ test("they are skipped, and a line says so, where the running plx is not the roo
 });
 
 test('the bundled templates are read only for a repo in which a marker lists templates', async () => {
-  const listing = await doctorOver(marked(BROKEN), '/ws/web', VERBS, CROSSED, {}, '0.130.0');
+  const listing = await doctorOver(marked(BROKEN), '/ws/web', ALL_TASKS, CROSSED, {}, '0.130.0');
   assert.ok((listing.facts[0] as RepoFacts).templates);
   for (const marker of ['---\nversion: 0.130.0\n---\n', '---\nversion: 0.130.0\ntemplates: []\n---\n']) {
-    const report = await doctorOver(marked(marker), '/ws/web', VERBS, CROSSED, {}, '0.130.0');
+    const report = await doctorOver(marked(marker), '/ws/web', ALL_TASKS, CROSSED, {}, '0.130.0');
     const facts = report.facts[0] as RepoFacts;
     assert.equal(facts.templates, undefined, marker);
     assert.equal(facts.rootAnswers, undefined, marker);
@@ -1547,7 +1720,7 @@ test('the bundled templates are read only for a repo in which a marker lists tem
 
 test("the root marker's resolved answers, defaults included, are read from the templates", async () => {
   const valid = marked('---\nversion: 0.130.0\ntemplates: [repo-turbo]\ntenant: plexus\n---\n');
-  const report = await doctorOver(valid, '/ws/web', VERBS, CROSSED, {}, '0.130.0');
+  const report = await doctorOver(valid, '/ws/web', ALL_TASKS, CROSSED, {}, '0.130.0');
   assert.equal((report.facts[0] as RepoFacts).rootAnswers?.ci_strategy, 'github');
 });
 

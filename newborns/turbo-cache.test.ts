@@ -27,7 +27,7 @@ import { createServer } from 'node:http';
 import { arch, platform } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { awaitingDoctor, born, close, freePort, open, put, relock, sh, tryRun } from './helpers.ts';
+import { born, close, freePort, open, put, relock, sh, tryRun } from './helpers.ts';
 
 const WORKSPACE = join(import.meta.dirname, '..');
 const STEP = join(WORKSPACE, '.github', 'actions', 'turbo-cache');
@@ -221,7 +221,7 @@ describe('a newborn app repo with the two remote caches', () => {
   let sharedUrl = '';
   let sharedLog: string[] = [];
   before(async () => {
-    origin = await awaitingDoctor(await born(join(here, 'web'), ['repo-turbo', 'updates'], { tenant: 'acme' }));
+    origin = await born(join(here, 'web'), ['repo-turbo', 'updates'], { tenant: 'acme' });
     // A package and an app built from it, each writing its build output and printing what it ran.
     const scripts = (name: string) => ({
       build: `mkdir -p dist && echo ${name} > dist/out.txt && echo build-ran ${name}`,

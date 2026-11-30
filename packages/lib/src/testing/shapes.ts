@@ -38,14 +38,6 @@ export const CHOICES: Readonly<Record<'repo-turbo' | 'repo-operations', Choices>
   },
 };
 
-/**
- * What `plx doctor` finds of a repo-turbo repo until it knows the five verbs: it wants a root task `verify`
- * (PLX-Repo/Verbs and PLX-Repo/SubVerbs), twice. A repo that appends this task meets it and nothing else is silenced.
- */
-export const WAITING_FOR_DOCTOR = {
-  task: '\n[tasks.verify]\ndescription = "Waits for plx doctor, which still wants this task"\nrun = "true"\n',
-} as const;
-
 /** Every combination of the choices, one answers object each. */
 export function combinations(choices: Choices): Answers[] {
   return Object.entries(choices).reduce<Answers[]>(

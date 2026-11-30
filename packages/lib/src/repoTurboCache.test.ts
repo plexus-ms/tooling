@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { parse } from 'yaml';
-import { pathsOf, renderBundled, textOf } from './testing/bundled.ts';
+import { pathsOf, renderBundled, runOf, textOf } from './testing/bundled.ts';
 
 const SHAPES = [{}, { publishes_packages: true }];
 const render = (answers: Record<string, unknown> = {}) => renderBundled(['repo-turbo'], { tenant: 'acme', ...answers });
@@ -154,12 +154,6 @@ test('turbow is rendered in every repo, executable, beside mise.toml', async () 
     assert.match(textOf(result, 'turbow'), /^#!\/bin\/sh\n/);
   }
 });
-
-/** What a task runs: its body from `run =` on. */
-const runOf = (mise: string, name: string): string => {
-  const body = new RegExp(`^\\[tasks\\.${name}\\]\\n([\\s\\S]*?)(?=^\\[[a-z]|(?![\\s\\S]))`, 'm').exec(mise)?.[1] ?? '';
-  return body.slice(body.indexOf('run ='));
-};
 
 test('check and test reach Turbo through the shared cache, build and e2e through the trusted one, dev through none', async () => {
   for (const answers of SHAPES) {
