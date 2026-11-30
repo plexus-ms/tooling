@@ -102,9 +102,11 @@ arg "<paths>" var=#true default="." help="Files or directories to lint (defaults
 run = "biome check ${usage_write:+--write} --no-errors-on-unmatched $usage_paths"
 
 [tasks.check-js]
-depends = ["install"]
+depends = ["build"]
 description = "Type-check the packages"
 hide = true
+# After the build, not beside it: under TURBO_FORCE two turbo runs would each
+# rebuild lib/dist, while the other, or plx itself, reads it.
 usage = 'arg "[package]" help="Package to check (defaults to all)"'
 run = 'turbo run check ${usage_package:+--filter=$usage_package}'
 
