@@ -8,9 +8,9 @@
 // this workspace's own build, served by a registry of its own (registry.ts) to
 // the installers that read the scope's registry setting; the libraries of the
 // scope that are not built here, and every other package, come from npm. So the
-// newborn's `plx doctor`, in its own `check` (`verify` where a template still has
-// one), is the plx being cut, and a version whose packages are not on npm yet is
-// tested all the same; `pass` below asserts it of every newborn, whatever the machine has installed. `ship`
+// newborn's `plx doctor`, in its own `check`, is the plx being cut, and a
+// version whose packages are not on npm yet is tested all the same; `pass`
+// below asserts it of every newborn, whatever the machine has installed. `ship`
 // stamps the manifests of the packages and the pins of the templates with one
 // version in one commit; `open` fails if they differ.
 //
@@ -32,12 +32,16 @@
 // package built here: mise installs those, into scratch. Nothing is written to
 // the user's `~/.npmrc` or mise configuration.
 //
+// Remote cache. A newborn's verbs reach no Turbo remote cache unless its test
+// names the server (PLX_TURBO_SHARED, PLX_TURBO_TRUSTED, read by repo-turbo's
+// turbow): never the server the user's machine may run on its fixed port, and
+// in CI no build fails for want of a trusted server.
+//
 // Time limit. A command that outlives LIMIT is killed with everything it
 // started, its whole process group.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  appendFileSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -54,7 +58,6 @@ import {
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
-import { WAITING_FOR_DOCTOR } from '../packages/lib/src/testing/shapes.ts';
 import { PUBLISHED, pack } from './pack.ts';
 import { type Registry, startRegistry } from './registry.ts';
 
@@ -257,6 +260,8 @@ export async function open(name: string, options: { users?: string; registry?: b
     MISE_STATE_DIR: join(dir, 'mise-state'),
     MISE_DATA_DIR: join(dir, 'mise-data'),
     MISE_SYSTEM_DATA_DIR: seeFromUsers(dir, options.users),
+    PLX_TURBO_SHARED: 'none',
+    PLX_TURBO_TRUSTED: 'none',
   };
   world = { dir, env };
   try {
@@ -355,35 +360,12 @@ export async function assertBuilt(dir: string): Promise<void> {
   }
 }
 
-/**
- * `plx doctor` still wants a root task `verify` (PLX-Repo/Verbs and PLX-Repo/SubVerbs), which repo-turbo has no
- * more. The newborn gets a task of that name and meets exactly those two findings, and nothing else is silenced.
- * It first asserts that the doctor finds exactly those two, so that this fails, and is removed, on the day the
- * doctor knows the five verbs.
- */
-export async function awaitingDoctor(dir: string): Promise<string> {
-  await sh('git', ['add', '-A'], dir);
-  const ran = await tryRun('mise', ['exec', '--', 'plx', 'doctor'], dir);
-  const found = ran.output.split('\n').filter((line) => line.startsWith('✗ PLX-'));
-  const expected = ['PLX-Repo/Verbs', 'PLX-Repo/SubVerbs'].map((name) => `✗ ${name} .: no root mise task \`verify\``);
-  if (JSON.stringify(found.sort()) !== JSON.stringify(expected.sort()))
-    throw new Error(
-      `plx doctor knows the five verbs, or finds more than the two verify findings: remove awaitingDoctor.\n${ran.output}`,
-    );
-  appendFileSync(join(dir, 'mise.toml'), WAITING_FOR_DOCTOR.task);
-  return dir;
-}
-
 /** `mise run <task>` in the newborn, which must pass: the built tools, then the task. */
 export async function pass(dir: string, name: string, task: string, env: NodeJS.ProcessEnv = {}): Promise<void> {
   await assertBuilt(dir);
   const ran = await tryRun('mise', ['run', task], dir, env);
   if (!ran.ok) throw new Error(`the newborn ${name} fails its own ${task}:\n${ran.output}`);
 }
-
-/** `mise run verify` in the newborn, which must pass: the verb of the templates that still have one. */
-export const verify = (dir: string, name: string, env: NodeJS.ProcessEnv = {}): Promise<void> =>
-  pass(dir, name, 'verify', env);
 
 /** Writes files below `root`, creating directories; a value that is neither a string nor bytes is written as formatted JSON. */
 export function put(root: string, files: Record<string, unknown>): void {

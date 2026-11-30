@@ -28,3 +28,16 @@ export function generatedFrom(result: RenderResult): [path: string, line: string
       if (line.includes('Generated from')) found.push([path, line]);
   return found;
 }
+
+/** The body of the task `name` in a rendered `mise.toml`, up to the next table. */
+export const taskOf = (mise: string, name: string): string =>
+  new RegExp(`^\\[tasks\\.${name}\\]\\n([\\s\\S]*?)(?=^\\[[a-z]|(?![\\s\\S]))`, 'm').exec(mise)?.[1] ?? '';
+
+/** What a task runs: its body from `run =` on, which leaves out its description. */
+export const runOf = (mise: string, name: string): string => {
+  const body = taskOf(mise, name);
+  return body.slice(body.indexOf('run ='));
+};
+
+/** The names of a rendered `mise.toml`'s tasks. */
+export const tasksOf = (mise: string): string[] => [...mise.matchAll(/^\[tasks\.([\w-]+)\]/gm)].map((m) => m[1] ?? '');

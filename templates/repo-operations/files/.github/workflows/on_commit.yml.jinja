@@ -21,5 +21,5 @@ jobs:
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
       size: small
-      tasks: verify
+      tasks: test
 {% endraw %}

@@ -1,0 +1,8 @@
+# actionlint 1.7.12, the newest, does not know the reference `$/<path>` to an
+# action of the repo that holds the workflow, at the workflow's own commit,
+# which GitHub documents and runners have from 2.336.0. Drop this when an
+# actionlint that knows it is pinned.
+paths:
+  .github/workflows/**/*.yml:
+    ignore:
+      - 'specifying action "\$/[^"]+" in invalid format because ref is missing'

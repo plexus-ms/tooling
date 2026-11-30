@@ -3,13 +3,12 @@
 // through the Context's injected Io, which here records them and runs nothing;
 // git, which the verb reads the enclosing repo with, goes to the real one.
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, existsSync, mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, test } from 'node:test';
 import { apply, Context, diagnose, examine, newSite, realIo, templatesRoot } from './index.ts';
-import { WAITING_FOR_DOCTOR } from './testing/shapes.ts';
 import { git, quietContext, repoWith, scratchDir, templatesAt, text, write } from './testing/siteRepo.ts';
 
 const scratch = scratchDir('new');
@@ -340,6 +339,7 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
     'pnpm-workspace.yaml',
     'renovate.json',
     'turbo.json',
+    'turbow',
   ]);
   assert.deepEqual(
     ran.map((r) => [r.command, ...r.args].join(' ')),
@@ -390,8 +390,6 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
   // The doctor reads what git tracks, and lists the tasks of a mise.toml that `mise trust` (faked above) would have trusted.
   process.env.MISE_TRUSTED_CONFIG_PATHS = target;
   try {
-    // The doctor still wants a `verify` task, which repo-turbo no longer has: it finds that and nothing else.
-    appendFileSync(join(target, 'mise.toml'), WAITING_FOR_DOCTOR.task);
     git(target, 'add', '-A');
     const { facts } = await examine(new Context({}, realIo()), target, bundled.version);
     const report = diagnose(facts);
@@ -683,12 +681,12 @@ test('a repo made from app-nextjs alone, with the tenant it reads, raises no fin
   git(target, 'add', '-A');
   const { facts } = await examine(new Context({}, realIo()), target, bundled.version);
   const report = diagnose(facts);
-  // Such a repo has no mise.toml, so the repo contract's checks fail; what is pinned is that the marker's
-  // keys, the read `tenant` among them, raise no finding against the templates.
+  // Such a repo has no mise.toml and no hk.pkl, so the repo contract's checks fail; what is pinned is that the
+  // marker's keys, the read `tenant` among them, raise no finding against the templates.
   const problems = report.units.flatMap((u) => u.findings.map((f) => f.problem));
-  assert.ok(problems.length > 0, 'the repo contract finds the missing mise.toml');
+  assert.ok(problems.length > 0, 'the repo contract finds the missing mise.toml and hk.pkl');
   assert.deepEqual(
-    problems.filter((p) => !/mise|plx/.test(p)),
+    problems.filter((p) => !/mise|plx|hk\.pkl/.test(p)),
     [],
   );
   assert.equal(report.units.length, 1);

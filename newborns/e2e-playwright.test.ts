@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { awaitingDoctor, born, close, type Launched, launch, open, pass, put, relock, sh, tryRun } from './helpers.ts';
+import { born, close, type Launched, launch, open, pass, put, relock, sh, tryRun } from './helpers.ts';
 
 const SHARED = { PLAYWRIGHT_BROWSERS_PATH: join(import.meta.dirname, '..', 'node_modules', '.cache', 'ms-playwright') };
 
@@ -81,7 +81,6 @@ async function newborn(profile: string, answers: Record<string, string> = {}): P
     });
   }
   await relock(dir);
-  await awaitingDoctor(dir);
   await git(dir, 'add', '-A');
   await git(dir, 'commit', '--no-verify', '-q', '-m', 'born');
   return dir;
