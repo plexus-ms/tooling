@@ -3,12 +3,13 @@
 // through the Context's injected Io, which here records them and runs nothing;
 // git, which the verb reads the enclosing repo with, goes to the real one.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, test } from 'node:test';
 import { apply, Context, diagnose, examine, newSite, realIo, templatesRoot } from './index.ts';
+import { WAITING_FOR_DOCTOR } from './testing/shapes.ts';
 import { git, quietContext, repoWith, scratchDir, templatesAt, text, write } from './testing/siteRepo.ts';
 
 const scratch = scratchDir('new');
@@ -375,7 +376,6 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
     '.gitignore',
     'PLEXUS.md',
     'docker/Dockerfile',
-    'docker/compose.ci.yaml',
     'docker/compose.yaml',
     'next.config.ts',
     'package.json',
@@ -384,11 +384,14 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
     'src/app/layout.tsx',
     'src/app/page.tsx',
     'tsconfig.json',
+    'turbo.json',
   ]);
 
   // The doctor reads what git tracks, and lists the tasks of a mise.toml that `mise trust` (faked above) would have trusted.
   process.env.MISE_TRUSTED_CONFIG_PATHS = target;
   try {
+    // The doctor still wants a `verify` task, which repo-turbo no longer has: it finds that and nothing else.
+    appendFileSync(join(target, 'mise.toml'), WAITING_FOR_DOCTOR.task);
     git(target, 'add', '-A');
     const { facts } = await examine(new Context({}, realIo()), target, bundled.version);
     const report = diagnose(facts);

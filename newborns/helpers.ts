@@ -1,16 +1,16 @@
 // What the newborn tests share. A newborn is a repo or an app that `plx new`
 // creates from the templates the built `plx` bundles, birth commands included,
 // so that each test runs what a tenant runs on the first day: the tools are
-// installed from the network, and `mise run verify` is the newborn's own.
+// installed from the network, and the newborn's own verbs are run.
 //
 // What is tested with what. Every `@plexus-ms` package a newborn installs
 // (the `plx` and `plx-ci` its `mise.toml` pins, and the packages those need) is
 // this workspace's own build, served by a registry of its own (registry.ts) to
 // the installers that read the scope's registry setting; the libraries of the
 // scope that are not built here, and every other package, come from npm. So the
-// newborn's `plx doctor`, in its own `verify`, is the plx being cut, and a
-// version whose packages are not on npm yet is tested all the same; `verify`
-// below asserts it of every newborn, whatever the machine has installed. `ship`
+// newborn's `plx doctor`, in its own `check` (`verify` where a template still has
+// one), is the plx being cut, and a version whose packages are not on npm yet is
+// tested all the same; `pass` below asserts it of every newborn, whatever the machine has installed. `ship`
 // stamps the manifests of the packages and the pins of the templates with one
 // version in one commit; `open` fails if they differ.
 //
@@ -25,7 +25,7 @@
 // install, byte for byte the build (`assertBuilt`). The pnpm cache directory
 // is scratch for the commands this file starts (`plx new`'s birth commands, a
 // lock refresh, `mise run`), through the environment. Not scratch: the pnpm
-// that turbo starts inside a newborn's `verify`, which turbo's strict
+// that turbo starts inside a newborn's verbs, which turbo's strict
 // environment keeps the variable from, and which writes npm's own metadata of
 // the newborn's dependencies to the user's pnpm cache; the user's pnpm store,
 // which is content-addressed, and corepack's cache. None of them receives a
@@ -37,6 +37,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  appendFileSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -50,8 +51,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
+import { WAITING_FOR_DOCTOR } from '../packages/lib/src/testing/shapes.ts';
 import { PUBLISHED, pack } from './pack.ts';
 import { type Registry, startRegistry } from './registry.ts';
 
@@ -63,12 +66,14 @@ const PLX = join(WORKSPACE, 'packages', 'cli', 'dist', 'plx.js');
 /**
  * The environment of the tools a test runs: a hook that runs this leaves
  * GIT_DIR and its siblings set, which would point a newborn's `git init`
- * at the pushing repository, so git's own list of them is removed.
+ * at the pushing repository, so git's own list of them is removed. A forced
+ * run of this workspace (TURBO_FORCE) is this workspace's: a newborn's cache
+ * is new anyway, and its tests read its hits and misses, so it is removed too.
  */
 function cleanEnv(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const local = execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).split('\n');
   const env = { ...process.env };
-  for (const name of local) delete env[name];
+  for (const name of [...local, 'TURBO_FORCE']) delete env[name];
   return { ...env, ...world?.env, ...extra };
 }
 
@@ -86,49 +91,66 @@ export interface Ran {
  */
 export const LIMIT = 10 * 60_000;
 
+/** A command started leading a process group of its own: what it printed so far, the group's kill, and its end. */
+interface Launched {
+  output(): string;
+  kill(): void;
+  /** Its exit code once its output is closed; null where it was killed or could not start. */
+  closed: Promise<number | null>;
+}
+
+/**
+ * Starts a command in a process group of its own and collects what it prints;
+ * the group is killed once the command exits, so that nothing it started
+ * outlives it. A command that cannot start ends with the error as its output.
+ */
+function launch(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Launched {
+  const child = spawn(command, args, { cwd, env: cleanEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  let output = '';
+  const collect = (chunk: Buffer) => {
+    output += chunk;
+  };
+  child.stdout.on('data', collect);
+  child.stderr.on('data', collect);
+  const kill = () => {
+    try {
+      if (child.pid) process.kill(-child.pid, 'SIGKILL');
+    } catch {}
+  };
+  child.on('exit', kill);
+  const closed = new Promise<number | null>((resolve) => {
+    child.on('error', (error) => {
+      output = error.message;
+      resolve(null);
+    });
+    child.on('close', resolve);
+  });
+  return { output: () => output, kill, closed };
+}
+
 /**
  * Runs a command and returns what it printed; a failure, a command killed at
  * its limit included, is returned, never thrown. The command leads a process
  * group of its own, which is killed at the limit and when the command is done,
  * so that nothing it started outlives it.
  */
-export function tryRun(
+export async function tryRun(
   command: string,
   args: string[],
   cwd: string,
   env: NodeJS.ProcessEnv = {},
   limit = LIMIT,
 ): Promise<Ran> {
-  return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd, env: cleanEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-    const killGroup = () => {
-      try {
-        if (child.pid) process.kill(-child.pid, 'SIGKILL');
-      } catch {}
-    };
-    let output = '';
-    let timedOut = false;
-    child.stdout.on('data', (chunk: Buffer) => {
-      output += chunk;
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      output += chunk;
-    });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killGroup();
-    }, limit);
-    child.on('error', (error) => {
-      clearTimeout(timer);
-      resolve({ ok: false, output: error.message });
-    });
-    child.on('exit', () => killGroup());
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (timedOut) resolve({ ok: false, output: `${command} timed out after ${limit} ms and was killed\n${output}` });
-      else resolve({ ok: code === 0, output });
-    });
-  });
+  const run = launch(command, args, cwd, env);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    run.kill();
+  }, limit);
+  const code = await run.closed;
+  clearTimeout(timer);
+  if (timedOut) return { ok: false, output: `${command} timed out after ${limit} ms and was killed\n${run.output()}` };
+  return { ok: code === 0, output: run.output() };
 }
 
 /** Runs a command that must succeed; its output goes with the error otherwise. */
@@ -294,6 +316,9 @@ export async function born(
 /** The newborn's own `mise run <task>`; extra arguments follow the task. */
 export const mise = (dir: string, ...args: string[]) => tryRun('mise', ['run', ...args], dir);
 
+/** The lockfile predates workspace packages added to a newborn; a frozen install (CI=true) would refuse it. */
+export const relock = (dir: string) => sh('mise', ['exec', '--', 'pnpm', 'install', '--lockfile-only'], dir);
+
 /** The tools a newborn's `mise.toml` may pin from the packages built here, with the file of the build each one is. */
 const BUILT = [
   { tool: 'plx', pkg: 'cli', file: 'plx.js' },
@@ -328,17 +353,90 @@ export async function assertBuilt(dir: string): Promise<void> {
   }
 }
 
-/** `mise run verify` in the newborn, which must pass. */
-export async function verify(dir: string, name: string, env: NodeJS.ProcessEnv = {}): Promise<void> {
-  await assertBuilt(dir);
-  const ran = await tryRun('mise', ['run', 'verify'], dir, env);
-  if (!ran.ok) throw new Error(`the newborn ${name} fails its own verify:\n${ran.output}`);
+/**
+ * `plx doctor` still wants a root task `verify` (PLX-Repo/Verbs and PLX-Repo/SubVerbs), which repo-turbo has no
+ * more. The newborn gets a task of that name and meets exactly those two findings, and nothing else is silenced.
+ * It first asserts that the doctor finds exactly those two, so that this fails, and is removed, on the day the
+ * doctor knows the five verbs.
+ */
+export async function awaitingDoctor(dir: string): Promise<string> {
+  await sh('git', ['add', '-A'], dir);
+  const ran = await tryRun('mise', ['exec', '--', 'plx', 'doctor'], dir);
+  const found = ran.output.split('\n').filter((line) => line.startsWith('✗ PLX-'));
+  const expected = ['PLX-Repo/Verbs', 'PLX-Repo/SubVerbs'].map((name) => `✗ ${name} .: no root mise task \`verify\``);
+  if (JSON.stringify(found.sort()) !== JSON.stringify(expected.sort()))
+    throw new Error(
+      `plx doctor knows the five verbs, or finds more than the two verify findings: remove awaitingDoctor.\n${ran.output}`,
+    );
+  appendFileSync(join(dir, 'mise.toml'), WAITING_FOR_DOCTOR.task);
+  return dir;
 }
 
-/** Writes files below `root`, creating directories; a value that is no string is written as formatted JSON. */
+/** `mise run <task>` in the newborn, which must pass: the built tools, then the task. */
+export async function pass(dir: string, name: string, task: string, env: NodeJS.ProcessEnv = {}): Promise<void> {
+  await assertBuilt(dir);
+  const ran = await tryRun('mise', ['run', task], dir, env);
+  if (!ran.ok) throw new Error(`the newborn ${name} fails its own ${task}:\n${ran.output}`);
+}
+
+/** `mise run verify` in the newborn, which must pass: the verb of the templates that still have one. */
+export const verify = (dir: string, name: string, env: NodeJS.ProcessEnv = {}): Promise<void> =>
+  pass(dir, name, 'verify', env);
+
+/** Writes files below `root`, creating directories; a value that is neither a string nor bytes is written as formatted JSON. */
 export function put(root: string, files: Record<string, unknown>): void {
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), typeof content === 'string' ? content : `${JSON.stringify(content, null, 2)}\n`);
+    const raw = typeof content === 'string' || content instanceof Uint8Array;
+    writeFileSync(join(root, path), raw ? content : `${JSON.stringify(content, null, 2)}\n`);
   }
+}
+
+/** A TCP port on loopback that nothing listens on at the time of asking. */
+export function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      server.close(() =>
+        address && typeof address === 'object' ? resolve(address.port) : reject(new Error('no port')),
+      );
+    });
+  });
+}
+
+/** A server a test started, and its stop. */
+export interface Started {
+  stop(): Promise<void>;
+}
+
+/**
+ * Starts a long-running command, a server, leading a process group of its
+ * own, and resolves once `ready` answers true; rejects with what the command
+ * printed when it exits first or LIMIT passes. `stop` kills the whole group.
+ */
+export async function start(
+  command: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  ready: () => Promise<boolean>,
+): Promise<Started> {
+  const run = launch(command, args, cwd, env);
+  let gone = false;
+  void run.closed.then(() => {
+    gone = true;
+  });
+  const stop = async () => {
+    run.kill();
+    await run.closed;
+  };
+  const until = Date.now() + LIMIT;
+  while (!gone && Date.now() < until) {
+    if (await ready().catch(() => false)) return { stop };
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  await stop();
+  throw new Error(`${command} ${args.join(' ')} ${gone ? 'exited' : 'never became ready'} in ${cwd}:\n${run.output()}`);
 }

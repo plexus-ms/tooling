@@ -41,6 +41,10 @@ hk = "latest"
 {%- if not publishes_packages %}
 "npm:@plexus-ms/cli-ci" = { version = "0.133.0", allow_low_downloads = true }
 {%- endif %}
+{%- if postgres %}
+# The database of test and e2e: a real server from a binary, never a container or an emulation.
+"conda:postgresql" = "{{ postgres }}"
+{%- endif %}
 
 [settings]
 # Not a version source: it lets config_roots match a project without a mise config of its own,
@@ -53,6 +57,12 @@ postinstall = "if command -v hk >/dev/null; then hk install --mise; fi && npx co
 
 [env]
 _.path = ["{% raw %}{{config_root}}{% endraw %}/node_modules/.bin"]
+# Turbo hashes these where a turbo.json declares them: the platform on an app's build only, and never in the
+# root's env or globalEnv, which would move the hash of every task; the major in the root's env of test and e2e.
+PLX_PLATFORM = "{% raw %}{{ os() }}-{{ arch() }}{% endraw %}"
+{%- if postgres %}
+PLX_POSTGRES_MAJOR = "{{ postgres.split('.')[0] }}"
+{%- endif %}
 
 {% if not publishes_packages -%}
 [tasks.promote]
@@ -88,13 +98,36 @@ run = '''
 turbo run build ${dir:+--filter="{./$dir}..."}
 '''
 
-[tasks.verify]
-description = "Perform all steps that verify code quality"
-{{ name_arg("verify") }}
-run = [
-    'mise run check ${usage_name:+"$usage_name"}',
-    'mise run test ${usage_name:+"$usage_name"}',
-]
+[tasks.check]
+depends = ["install"]
+description = "Run every static check, executing no test: lint (Biome) and the contracts' checks (plx doctor), repo-wide, then each project's check script"
+{{ name_arg("check") }}
+run = '''
+{{ scoped("check") }}
+mise run lint
+plx doctor
+turbo run check ${dir:+--filter="{./$dir}..."}
+'''
+
+[tasks.test]
+depends = ["install"]
+description = "Run check, then every test that lives beside the code; no built app is needed"
+{{ name_arg("test") }}
+run = '''
+{{ scoped("test") }}
+mise run check ${usage_name:+"$usage_name"}
+turbo run test ${dir:+--filter="{./$dir}..."}
+'''
+
+[tasks.e2e]
+depends = ["install"]
+description = "Run the end-to-end suites, after the workspace packages they depend on are built; it neither checks nor tests"
+{{ name_arg("e2e") }}
+# A name selects the project and the projects that depend on it, since a suite is a package that depends on its app.
+run = '''
+{{ scoped("e2e") }}
+turbo run e2e ${dir:+--filter="...{./$dir}"}
+'''
 
 [tasks.install]
 description = "Install and wire up project dependencies"
@@ -112,23 +145,3 @@ arg "<paths>" var=#true default="." help="Files or directories to lint (defaults
 '''
 # usage shell-quotes var-arg values, so re-parse them via eval instead of bare expansion.
 run = 'eval "set -- $usage_paths"; biome check ${usage_write:+--write} --no-errors-on-unmatched "$@"'
-
-[tasks.check]
-depends = ["install"]
-description = "Run static checks on the codebase: lint and the contracts' checks (plx doctor), repo-wide, then each project's check script"
-{{ name_arg("check") }}
-run = '''
-{{ scoped("check") }}
-mise run lint
-plx doctor
-turbo run check ${dir:+--filter="{./$dir}..."}
-'''
-
-[tasks.test]
-depends = ["install"]
-description = "Run tests on the codebase"
-{{ name_arg("test") }}
-run = '''
-{{ scoped("test") }}
-turbo run test ${dir:+--filter="{./$dir}..."}
-'''

@@ -1850,7 +1850,11 @@ for (const [template, answers, edits] of [
     (dir: string) => {
       const onPr = join(dir, '.github/workflows/on_pr.yml');
       put(onPr, read(onPr).replace('  pull_request:\n', '  pull_request:\n    types: [opened, synchronize]\n'));
-      put(join(dir, 'mise.toml'), `${read(join(dir, 'mise.toml'))}\n[tasks.mine]\nrun = "echo mine"\n`);
+      // Beside [settings], which no change of the template touches: the end of the file is where its tasks change.
+      put(
+        join(dir, 'mise.toml'),
+        read(join(dir, 'mise.toml')).replace('[settings]\n', '[tasks.mine]\nrun = "echo mine"\n\n[settings]\n'),
+      );
     },
   ],
   [
@@ -1882,6 +1886,11 @@ for (const [template, answers, edits] of [
       const onPr = onVersion(name, CURRENT, '.github/workflows/on_pr.yml');
       assert.doesNotMatch(onPr, /^ {2}changeset:$/m, "no job writes the bot's changesets without updates");
       assert.match(onPr, /types: \[opened, synchronize\]/, 'the local edit merged');
+      assert.match(
+        onVersion(name, CURRENT, 'mise.toml'),
+        /^\[tasks\.mine\]\nrun = "echo mine"$/m,
+        'and the local task',
+      );
     }
 
     const { human, applied } = await addUpdates(name, template);
@@ -1889,7 +1898,12 @@ for (const [template, answers, edits] of [
     const end = snapshot(human);
     const expected = { ...start };
     expected['PLEXUS.md'] = {
-      text: setMarkerKeys(start['PLEXUS.md']?.text ?? '', { version: CURRENT, templates: [template, 'updates'] }),
+      // The question repo-turbo has gained since the move is spliced into the marker, as an empty answer.
+      text: setMarkerKeys(start['PLEXUS.md']?.text ?? '', {
+        version: CURRENT,
+        templates: [template, 'updates'],
+        ...(template === 'repo-turbo' ? { postgres: '' } : {}),
+      }),
       executable: false,
     };
     const workflow = start[MOVED[0] ?? ''];
@@ -1897,7 +1911,14 @@ for (const [template, answers, edits] of [
       executable: false,
       text: (workflow?.text ?? '').replace(`templates/${template}: edit`, 'templates/updates: edit'),
     };
-    assert.deepEqual(end, expected);
+    // repo-turbo has changed since the move (its verbs, its hooks, a question more), so what the update took in of it is
+    // no longer the repo as it was: the marker, with that question added, and the files the move concerns are
+    // compared. repo-operations is still as it was.
+    const concerned = (files: typeof end) =>
+      template === 'repo-turbo'
+        ? Object.fromEntries(Object.entries(files).filter(([path]) => path === 'PLEXUS.md' || MOVED.includes(path)))
+        : files;
+    assert.deepEqual(concerned(end), concerned(expected));
   });
 
 test('update: a moved file the repo edited is kept by the update, and meets the template again as a conflict when updates is added', async () => {

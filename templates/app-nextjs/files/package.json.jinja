@@ -4,10 +4,10 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "check": "next typegen && tsc --noEmit"{% if profile == 'stateful' %},
-    "migrate": "echo 'migrate: not written yet. Name the migration command here; the migrate service of docker/compose.yaml runs it in the image, which holds node and the standalone build.' >&2; exit 1",
+    "build": "next build && out=.next/standalone/$(node -p \"require('./.next/required-server-files.json').relativeAppDir\") && cp -R .next/static \"$out/.next/\" && if [ -d public ]; then cp -R public \"$out/\"; fi",
+    "check": "next typegen && tsc --noEmit",
+    "test": "node --test"{% if profile == 'stateful' %},
+    "migrate": "echo 'migrate: not written yet. Name the migration command here; the migrate service of docker/compose.yaml runs it in the image, which holds node and the directory the build leaves, so the build puts in that directory whatever the command needs (outputFileTracingIncludes in next.config.ts, or the build script).' >&2; exit 1",
     "seed": "echo 'seed: not written yet. Name the command here that loads development sample data into a fresh, migrated database.' >&2; exit 1"{% endif %}
   },
   "dependencies": {
