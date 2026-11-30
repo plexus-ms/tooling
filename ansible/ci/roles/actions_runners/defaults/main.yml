@@ -43,7 +43,7 @@ actions_runners_runner_group: Default
 # The slots, by size: `small: { count: 4 }` is the units ci-runner@small-1
 # to ci-runner@small-4, each registering with the label ci-small (§ 8
 # PLX-Delivery: plan, publish, deploy, cleanup and housekeeping are small,
-# check is medium, build and test are large). `memory` is the limit of one
+# test is medium, e2e is large). `memory` is the limit of one
 # slot's container, as `docker run --memory` takes it; under it a job is
 # killed rather than the host starved, and it covers everything the job
 # starts, a browser and a test database included. Empty, or left out,
@@ -123,7 +123,10 @@ actions_runners_registry_secret_key: "{{ lookup('env', 'REGISTRY_SECRET_KEY') | 
 # its packages it needs into its own container, which goes with the job.
 # The medium and large slots run test and e2e and share all four among
 # themselves, a job there able to change what a later one runs: accepted,
-# since none of them holds those secrets. Nothing prunes the caches: a
+# since none of them holds the deploy or publish secrets, though an e2e job
+# holds the keys of the trusted cache, in the cache server it starts, and the
+# app's server-actions key, so a test or e2e job can change what a later e2e
+# job runs while it writes the trusted cache. Nothing prunes the caches: a
 # version no repo pins any more stays until removed by hand. Owned by the
 # image's runner user.
 actions_runners_cache_dir: /var/cache/ci-runner
@@ -230,7 +233,8 @@ actions_runners_disk_alert_percent: 85
 # the operator's on the host, as in `buildctl --addr tcp://127.0.0.1:1234 du`.
 actions_runners_buildkit_version: v0.35.1
 actions_runners_buildkit_sha256: b248c2b91698aafef11818fe8b681dc5e341581f7d5676709ff45ca1f29b0408
-# The port on 127.0.0.1, which the publish job names in its remote driver.
+# The port on 127.0.0.1, which the role hands every slot as BUILDKIT_HOST, where
+# the publish job names it in its remote driver.
 actions_runners_buildkit_port: 1234
 # The most disk the cache may use, BuildKit's maxUsedSpace: bytes with a
 # unit (10GB, as base 1024) or a percentage of the disk (20%); what is above

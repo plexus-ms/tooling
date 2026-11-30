@@ -9,7 +9,7 @@
 // cloud-config itself is documented inline; edit here, nowhere else.
 //
 // The three deadlines, minutes the caller passes (NO_JOB_MINUTES,
-// DEATH_MINUTES, POWEROFF_MINUTES in _verify.yml):
+// DEATH_MINUTES, POWEROFF_MINUTES in _e2e.yml):
 //
 //   no-job    no job has started by then: the instance deletes itself, no mail
 //   death     it mails the alerts address and deletes itself, whatever runs;

@@ -24,7 +24,7 @@
 # test and e2e, which hold none of those secrets, and share the caches among
 # themselves (tests/runner-slot-mounts.sh holds the mounts of each size).
 #
-# From /etc/ci-runner/slot.env: IMAGE and CACHE_DIR; from
+# From /etc/ci-runner/slot.env: IMAGE, CACHE_DIR and BUILDKIT_HOST; from
 # /etc/ci-runner/size-<size>.env: MEMORY, the container's limit, empty for
 # none. The slot's runner config is /run/ci-runner/<slot>.env, minted by
 # ci-runner-jit before this. Hand-runnable as root, after ci-runner-jit:
@@ -53,6 +53,8 @@ if [ "$size" != small ]; then
     -v "$CACHE_DIR/ms-playwright:$home/.cache/ms-playwright"
 fi
 [ -z "$MEMORY" ] || set -- "$@" --memory "$MEMORY"
+# The host's BuildKit service, which a publish job builds its image through.
+[ -z "${BUILDKIT_HOST:-}" ] || set -- "$@" -e "BUILDKIT_HOST=$BUILDKIT_HOST"
 # The host's Connect server, where the role runs one (/etc/ci-runner/connect.env:
 # OP_CONNECT_TOKEN and OP_CONNECT_PORT): the job's secret reads go there.
 if [ -f /etc/ci-runner/connect.env ]; then

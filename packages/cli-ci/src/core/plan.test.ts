@@ -1,67 +1,106 @@
 import assert from 'node:assert/strict';
+import type { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { Context } from '@plexus-ms/lib';
-import { fakeIo, notThere } from '../testing/fakeIo.ts';
-import { deployLegsOf, environmentOf, hashesOf, legsOf, plan, readHashes, verbsOf } from './plan.ts';
+import { REPO } from '../testing/checkout.ts';
+import { fakeIo, notThere, type Tree } from '../testing/fakeIo.ts';
+import { appsOf, deployLegsOf, environmentOf, hashesOf, imageContextOf, legsOf, plan, readHashes } from './plan.ts';
 
 const dryRun = JSON.stringify({
   tasks: [
     { taskId: '@acme/website#build', package: '@acme/website', hash: '0f2a', command: 'next build' },
-    { taskId: '@acme/website#test', package: '@acme/website', hash: 'dc97', command: '<NONEXISTENT>' },
     { taskId: '@acme/my-lib#build', package: '@acme/my-lib', hash: '4b6a' },
     { taskId: '@acme/my-app#build', package: '@acme/my-app', hash: 'c51b', command: 'next build' },
-    { taskId: '@acme/my-app#test', package: '@acme/my-app', hash: '5b05', command: 'pnpm test' },
+    { taskId: '@acme/solver#build', package: '@acme/solver', hash: '9e1d', command: 'make' },
+    { taskId: '@acme/stub#build', package: '@acme/stub', hash: 'aaaa', command: '<NONEXISTENT>' },
     { taskId: '@other/x#build', package: '@other/x', hash: 'ffff', command: 'x' },
+    // The e2e tasks of the same dry run: a suite is a package whose e2e task waits for the app's build.
+    {
+      taskId: '@acme/website-e2e#e2e',
+      package: '@acme/website-e2e',
+      hash: 'e2e1',
+      command: 'playwright test',
+      directory: 'e2e/website',
+      dependencies: ['@acme/website#build'],
+    },
+    {
+      taskId: '@acme/website#e2e',
+      package: '@acme/website',
+      hash: 'e2e2',
+      command: '<NONEXISTENT>',
+      directory: 'apps/website',
+      dependencies: ['@acme/my-lib#build'],
+    },
+    {
+      taskId: '@acme/tools#e2e',
+      package: '@acme/tools',
+      hash: 'e2e3',
+      command: '<NONEXISTENT>',
+      directory: 'e2e/tools',
+      dependencies: ['@acme/my-app#build'],
+    },
   ],
 });
-const packages = { website: '@acme/website', 'my-app': '@acme/my-app' };
+const packages = { website: '@acme/website', 'my-app': '@acme/my-app', solver: '@acme/solver' };
 const hashes = hashesOf(dryRun, packages);
 const run = { runId: '41', attempt: '1' };
 
-test('hashesOf keeps the build hash of each app’s package, and the test hash where the script exists', () => {
+/** What a context narrated so far. */
+function narrated(ctx: Context): string {
+  const chunks: string[] = [];
+  for (let chunk = (ctx.io.stderr as PassThrough).read(); chunk !== null; chunk = (ctx.io.stderr as PassThrough).read())
+    chunks.push(String(chunk));
+  return chunks.join('');
+}
+
+test('hashesOf keeps the build hash of each app’s package, and the directory of the suite whose e2e waits for that build', () => {
+  // The rule `mise run e2e <app>` follows too: Turbo's graph, never a directory's name.
   assert.deepEqual(hashes, [
-    { app: 'website', hash: '0f2a' },
-    { app: 'my-app', hash: 'c51b', test: '5b05' },
+    { app: 'website', hash: '0f2a', suite: 'e2e/website' },
+    { app: 'my-app', hash: 'c51b', suite: '' },
+    { app: 'solver', hash: '9e1d', suite: '' },
   ]);
-  assert.deepEqual(hashesOf(dryRun, { nope: '@acme/nope' }), []);
+  assert.deepEqual(hashesOf(dryRun, { nope: '@acme/nope', stub: '@acme/stub' }), []);
 });
 
-test('readHashes asks each app’s package.json for the name Turbo knows it by', async () => {
+test('readHashes runs the dry run of build with the Turbo the lockfile has, in the environment it is given', async () => {
+  const seen: { args: string[]; cwd: string }[] = [];
+  const io = fakeIo(REPO, undefined, {
+    npx: (cwd, args) => {
+      seen.push({ cwd, args });
+      return dryRun;
+    },
+  });
+  const env = { PLX_PLATFORM: 'linux-x64' };
+  assert.deepEqual(await readHashes(new Context({}, io), '/repo', ['website'], env), [
+    { app: 'website', hash: '0f2a', suite: 'e2e/website' },
+  ]);
+  assert.deepEqual(seen, [{ cwd: '/repo', args: ['--yes', 'turbo@2.11.13', 'run', 'build', 'e2e', '--dry-run=json'] }]);
+});
+
+test('readHashes refuses to run without PLX_PLATFORM, which no build lacks, and runs nothing', async () => {
+  const io = fakeIo(REPO, undefined, { npx: () => assert.fail('no dry run without the platform') });
+  await assert.rejects(readHashes(new Context({}, io), '/repo', ['website'], {}), /PLX_PLATFORM is empty.*mise/s);
+});
+
+test('readHashes refuses a lockfile without Turbo for the workspace root', async () => {
   const io = fakeIo(
-    {
-      repo: {
-        'package.json': JSON.stringify({ devDependencies: { turbo: '2.9.0' } }),
-        apps: { site: { 'package.json': JSON.stringify({ name: '@acme/website' }) } },
-      },
-    },
+    { repo: { ...(REPO.repo as Tree), 'pnpm-lock.yaml': "lockfileVersion: '9.0'\nimporters:\n  .: {}\n" } },
     undefined,
-    {
-      npx: (_cwd, args) => {
-        assert.deepEqual(args, ['--yes', 'turbo@2.9.0', 'run', 'build', 'test', '--dry-run=json']);
-        return dryRun;
-      },
-    },
+    { npx: () => assert.fail('no dry run without a locked Turbo') },
   );
-  assert.deepEqual(await readHashes(new Context({}, io), '/repo', ['site']), [{ app: 'site', hash: '0f2a' }]);
+  await assert.rejects(
+    readHashes(new Context({}, io), '/repo', ['website'], { PLX_PLATFORM: 'linux-x64' }),
+    /pnpm-lock\.yaml locks no turbo/,
+  );
 });
 
-test('a leg names its runner from the strategy: the forge’s, a large slot, or an instance of its own', () => {
-  assert.deepEqual(legsOf(['website'], hashes, 'build', 'hybrid', run), [
-    { app: 'website', hash: '0f2a', runner: 'exo-large-41-website-1', n: 1, build: true, test: '' },
-  ]);
-  assert.equal(legsOf(['website'], hashes, 'build', 'github', run)[0]?.runner, 'ubuntu-latest');
-  assert.equal(legsOf(['website'], hashes, 'build', 'on-prem', run)[0]?.runner, 'ci-large');
-  assert.deepEqual(
-    legsOf(['my-app'], hashes, 'repro', 'hybrid', { runId: '41', attempt: '2' }).map((l) => l.runner),
-    ['exo-large-41-my-app-2-1', 'exo-large-41-my-app-2-2'],
-  );
-  assert.throws(() => legsOf(['nope'], hashes, 'build', 'hybrid', run), /no build hash for nope/);
-});
-
-test('a leg is named after the verbs it mounts', () => {
-  assert.equal(verbsOf({ build: true, test: '5b05' }), 'build, test');
-  assert.equal(verbsOf({ build: true, test: '' }), 'build');
-  assert.equal(verbsOf({ build: false, test: '5b05' }), 'test');
+test('a leg names the runner of its e2e job from the strategy: the forge’s, a large slot, or an instance of its own', () => {
+  assert.equal(legsOf(['website'], hashes, 'hybrid', run)[0]?.runner, 'exo-large-41-website-1');
+  assert.equal(legsOf(['website'], hashes, 'github', run)[0]?.runner, 'ubuntu-latest');
+  assert.equal(legsOf(['website'], hashes, 'on-prem', run)[0]?.runner, 'ci-large');
+  assert.equal(legsOf(['my-app'], hashes, 'hybrid', { runId: '41', attempt: '2' })[0]?.runner, 'exo-large-41-my-app-2');
+  assert.throws(() => legsOf(['nope'], hashes, 'hybrid', run), /no build hash for nope/);
 });
 
 test('the environment follows the branch on a push or a run by hand, and a given one stands in', () => {
@@ -79,91 +118,107 @@ test('deployLegsOf: an app with a target deploys the commit’s image there, one
   });
 });
 
-test('the plan skips what the registry holds, per build and per test, and plans the deploys of an environment', async () => {
-  // The pair holds website's build and nothing of my-app.
-  const io = fakeIo({}, undefined, {
-    curl: (_cwd, args) => (args.at(-1)?.endsWith(':5000/v2/website/manifests/build-0f2a') ? '' : notThere('curl')),
-  });
-  const result = await plan(new Context({}, io), {
-    apps: ['website', 'my-app'],
-    mode: 'build',
-    tests: true,
-    hashes,
-    strategy: 'hybrid',
-    registry: { kind: 'own' },
-    run,
-    deploy: {
-      environment: 'staging',
-      targets: { 'my-app': 'ssh://plexus@host-a' },
-      prefix: 'ghcr.io/acme',
-      sha: 'abc',
+/** A forge registry, as crane sees it, holding the refs given; every look-up is recorded. */
+function forge(holds: string[]) {
+  const asked: string[] = [];
+  const io = fakeIo(REPO, undefined, {
+    crane: (_cwd, args) => {
+      asked.push(args.join(' '));
+      return args[0] === 'digest' && holds.includes(args[1] ?? '') ? 'sha256:abc' : notThere('crane');
     },
   });
-  // One leg, one instance: my-app's build and its test after it.
-  assert.deepEqual(result.legs, [
-    { app: 'my-app', hash: 'c51b', runner: 'exo-large-41-my-app-1', n: 1, build: true, test: '5b05' },
+  return { io, asked };
+}
+
+test('every app gets a leg: its e2e job runs whatever the registry holds, and publish builds only a missing image', async () => {
+  const { io, asked } = forge(['ghcr.io/acme/website:build-0f2a']);
+  const result = await plan(new Context({}, io), '/repo', {
+    apps: ['website', 'my-app', 'solver'],
+    hashes,
+    strategy: 'hybrid',
+    prefix: 'ghcr.io/Acme',
+    run,
+  });
+  assert.deepEqual(asked, [
+    'digest ghcr.io/acme/website:build-0f2a',
+    'digest ghcr.io/acme/my-app:build-c51b',
+    'digest ghcr.io/acme/solver:build-9e1d',
   ]);
-  assert.deepEqual(result.skipped, [{ app: 'website', hash: '0f2a', ref: 'localhost:5000/website:build-0f2a' }]);
-  assert.deepEqual(result.apps, hashes);
+  assert.deepEqual(result.legs, [
+    // The image is there: its e2e job runs all the same, and publish adds the commit's tag.
+    {
+      app: 'website',
+      hash: '0f2a',
+      runner: 'exo-large-41-website-1',
+      suite: 'e2e/website',
+      context: 'output',
+      build: false,
+    },
+    // No suite: its e2e job builds the app into the trusted cache and runs no suite; the image is missing.
+    { app: 'my-app', hash: 'c51b', runner: 'exo-large-41-my-app-1', suite: '', context: 'output', build: true },
+    // A Dockerfile of its own: the image is built from a pruned context, not from the build output.
+    { app: 'solver', hash: '9e1d', runner: 'exo-large-41-solver-1', suite: '', context: 'pruned', build: true },
+  ]);
+  assert.equal(result.environment, '');
+  assert.deepEqual(result.deploys, []);
+});
+
+test('the plan says which images exist and which publish will build', async () => {
+  const { io } = forge(['ghcr.io/acme/website:build-0f2a']);
+  const ctx = new Context({}, io);
+  await plan(ctx, '/repo', { apps: ['website', 'my-app'], hashes, strategy: 'github', prefix: 'ghcr.io/acme', run });
+  assert.equal(
+    narrated(ctx),
+    [
+      'website: ghcr.io/acme/website:build-0f2a exists; publish tags it',
+      'my-app: ghcr.io/acme/my-app:build-c51b is missing; publish builds it',
+      '',
+    ].join('\n'),
+  );
+});
+
+test('a look-up that cannot run is the job’s fault, never a missing image', async () => {
+  const io = fakeIo(REPO, undefined, { crane: () => undefined });
+  await assert.rejects(
+    plan(new Context({}, io), '/repo', { apps: ['website'], hashes, strategy: 'github', prefix: 'ghcr.io/acme', run }),
+    /could not look up ghcr.io\/acme\/website:build-0f2a/,
+  );
+});
+
+test('with an environment the plan adds the deploys of the apps with a target there', async () => {
+  const { io } = forge([]);
+  const result = await plan(new Context({}, io), '/repo', {
+    apps: ['website', 'my-app'],
+    hashes,
+    strategy: 'on-prem',
+    prefix: 'ghcr.io/acme',
+    run,
+    deploy: { environment: 'staging', targets: { 'my-app': 'ssh://plexus@host-a' }, sha: 'abc' },
+  });
+  assert.deepEqual(
+    result.legs.map((l) => [l.app, l.runner, l.build]),
+    [
+      ['website', 'ci-large', true],
+      ['my-app', 'ci-large', true],
+    ],
+  );
   assert.equal(result.environment, 'staging');
   assert.deepEqual(result.deploys, [{ app: 'my-app', host: 'ssh://plexus@host-a', image: 'ghcr.io/acme/my-app:abc' }]);
 });
 
-test('an app whose build the registry holds and whose test it does not gets a leg that only tests', async () => {
-  const io = fakeIo({}, undefined, {
-    curl: (_cwd, args) => (args.at(-1)?.includes('/manifests/build-') ? '' : notThere('curl')),
+test('the apps are the directories under apps/, and a checkout without apps/ says so in one line', async () => {
+  assert.deepEqual(await appsOf(new Context({}, fakeIo(REPO)), '/repo'), ['my-app', 'solver', 'website']);
+  await assert.rejects(appsOf(new Context({}, fakeIo({ repo: {} })), '/repo'), (error: Error) => {
+    assert.equal(error.message, '/repo has no apps/: the plan reads the apps of an app repo there');
+    return true;
   });
-  const result = await plan(new Context({}, io), {
-    apps: ['website', 'my-app'],
-    mode: 'build',
-    tests: true,
-    hashes,
-    strategy: 'hybrid',
-    registry: { kind: 'own' },
-    run,
-  });
-  assert.deepEqual(result.legs, [
-    { app: 'my-app', hash: 'c51b', runner: 'exo-large-41-my-app-1', n: 1, build: false, test: '5b05' },
-  ]);
-  assert.equal(result.skipped.length, 2);
-  // Without --test and in repro mode no leg tests.
-  const builds = await plan(new Context({}, io), {
-    apps: ['my-app'],
-    mode: 'repro',
-    tests: true,
-    hashes,
-    strategy: 'hybrid',
-    registry: { kind: 'own' },
-    run,
-  });
-  assert.deepEqual(
-    builds.legs.map((l) => [l.n, l.build, l.test]),
-    [
-      [1, true, ''],
-      [2, true, ''],
-    ],
-  );
 });
 
-test('with the forge’s registry the look-up is crane’s, and without an environment nothing deploys', async () => {
-  const asked: string[] = [];
-  const io = fakeIo({}, undefined, {
-    crane: (_cwd, args) => {
-      asked.push(args.join(' '));
-      return args[1]?.endsWith(':build-0f2a') ? 'sha256:abc' : notThere('crane');
-    },
-  });
-  const result = await plan(new Context({}, io), {
-    apps: ['website'],
-    mode: 'build',
-    tests: true,
-    hashes,
-    strategy: 'github',
-    registry: { kind: 'ghcr', prefix: 'ghcr.io/plexus-ms-tenant' },
-    run,
-  });
-  assert.deepEqual(asked, ['digest ghcr.io/plexus-ms-tenant/website:build-0f2a']);
-  assert.deepEqual(result.legs, []);
-  assert.deepEqual(result.deploys, []);
-  assert.equal(result.environment, '');
+test('an app without a marker builds from a pruned context; a marker that does not parse is an error that names it', async () => {
+  const tree = structuredClone(REPO);
+  const apps = (tree.repo as Tree).apps as Tree;
+  delete (apps.website as Tree)['PLEXUS.md'];
+  assert.equal(await imageContextOf(new Context({}, fakeIo(tree)), '/repo', 'website'), 'pruned');
+  (apps.website as Tree)['PLEXUS.md'] = '---\ntemplates: [app-nextjs\n  - nope\n---\n';
+  await assert.rejects(imageContextOf(new Context({}, fakeIo(tree)), '/repo', 'website'), /apps\/website\/PLEXUS\.md/);
 });

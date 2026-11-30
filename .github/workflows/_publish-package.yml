@@ -51,7 +51,7 @@ jobs:
     # hk, so hk's hooks would fire on anything changesets/action commits or
     # pushes through the git CLI. Wrong in both directions: pre-push cannot
     # resolve the tag objects `changeset publish` creates, and re-running
-    # the checks here only repeats what the check job already ran.
+    # the checks here only repeats what the test job already ran.
     env:
       HK_SKIP_HOOK: pre-commit,pre-push
     steps:

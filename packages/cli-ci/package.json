@@ -1,7 +1,7 @@
 {
   "name": "@plexus-ms/cli-ci",
   "version": "0.133.0",
-  "description": "plx-ci, the CI verbs of Plexus: throwaway runners on a cloud, a registry on object storage, reproducible image builds, and their teardown",
+  "description": "plx-ci, the CI verbs of Plexus: the plan of a run, the publish of an app's image, throwaway runners on a cloud and their teardown, and a registry on object storage",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "bin": {
