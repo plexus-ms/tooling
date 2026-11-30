@@ -3,7 +3,16 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!docs/**", "!docker/compose*.yaml"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!**/{README,AGENTS,PLEXUS}.md",
+        "!docs/**",
+        "!docker/compose*.yaml",
+        "!**/*.{test,spec}.*",
+        "!**/{__tests__,__snapshots__}/**",
+        "!tests/**",
+        "!{vitest,playwright,jest}*.config.*"
+      ],
       "outputs": [{% if not publishes_packages %}".next/**", "!.next/cache/**", {% endif %}"dist/**"]
     },
     "check": {
@@ -11,9 +20,16 @@
       "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!docs/**", "!docker/compose*.yaml"]
     },
     "test": {
-      "dependsOn": ["build"],
+      "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!docs/**"],
-      "passThroughEnv": ["CI", "DATABASE_URL", "E2E_*", "PLAYWRIGHT_*", "PW_TEST_*"]
+      "env": ["PLX_POSTGRES_MAJOR"],
+      "passThroughEnv": ["CI"]
+    },
+    "e2e": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!docs/**"],
+      "env": ["PLX_POSTGRES_MAJOR"],
+      "passThroughEnv": ["CI", "PLAYWRIGHT_BROWSERS_PATH"]
     },
     "dev": {
       "cache": false,
