@@ -8,8 +8,11 @@
 // commit's tag. A leg also says what publish makes the image from, `output`,
 // the directory the app's build leaves (an app from app-nextjs, by its
 // marker), or `pruned`, a pruned context its Dockerfile builds itself from (§
-// 4 PLX-Delivery); and the directory of the app's E2E suite, empty for none,
-// for its e2e job's browser. Each leg names the runner of its e2e job, from
+// 4 PLX-Delivery), which publish is handed; and the directory of the app's
+// E2E suite, empty for none, for its e2e job's browser. A suite is what
+// `mise run e2e <app>` runs: a package whose e2e task Turbo has wait for the
+// app's build, read from the same dry run, of `build` and `e2e`; the e2e
+// tasks' hashes are not used. Each leg names the runner of its e2e job, from
 // the strategy: the forge's, a large slot, or, under hybrid, the one label of
 // an instance `hybrid create-instances` then creates for it. With a deploy
 // asked for, the plan also says which environment the run deploys into and
@@ -29,25 +32,56 @@ import { parseAllDocuments } from 'yaml';
 import { craneDigest, imageName } from './registry.ts';
 import { runnerOf, type Strategy } from './strategy.ts';
 
-/** One app's build hash, Turbo's hash of its package's build task. */
+/** One app's build hash, Turbo's hash of its package's build task, and the directory of its E2E suite, empty for none. */
 export interface Hash {
   app: string;
   hash: string;
+  suite: string;
 }
 
 /** Turbo's marker for a task whose script the package does not define. */
 const NONEXISTENT = '<NONEXISTENT>';
 
-/** The build hashes from Turbo's dry run (`turbo run build --dry-run=json`), per app, by its package's name. */
+/**
+ * The build hashes from Turbo's dry run (`turbo run build e2e --dry-run=json`),
+ * per app, by its package's name, and the directory of the first package
+ * whose e2e task waits for that build.
+ */
 export function hashesOf(dryRun: string, packages: Record<string, string>): Hash[] {
   const data = JSON.parse(dryRun) as {
-    tasks?: { taskId: string; package: string; hash: string; command?: string }[];
+    tasks?: {
+      taskId: string;
+      package: string;
+      hash: string;
+      command?: string;
+      directory?: string;
+      dependencies?: string[];
+    }[];
   };
   const tasks = (data.tasks ?? []).filter((t) => t.command !== NONEXISTENT);
   return Object.entries(packages).flatMap(([app, name]) => {
     const build = tasks.find((t) => t.package === name && t.taskId.endsWith('#build'));
-    return build ? [{ app, hash: build.hash }] : [];
+    if (!build) return [];
+    const suites = tasks
+      .filter((t) => t.taskId.endsWith('#e2e') && t.dependencies?.includes(build.taskId))
+      .map((t) => t.directory ?? '')
+      .sort();
+    return [{ app, hash: build.hash, suite: suites[0] ?? '' }];
   });
+}
+
+/** The apps of a checkout: the directories under apps/, sorted. */
+export async function appsOf(ctx: Context, dir: string): Promise<string[]> {
+  let entries: { name: string; directory: boolean }[];
+  try {
+    entries = await ctx.readDir(`${dir}/apps`);
+  } catch {
+    throw new UsageError(`${dir} has no apps/: the plan reads the apps of an app repo there`);
+  }
+  return entries
+    .filter((e) => e.directory)
+    .map((e) => e.name)
+    .sort();
 }
 
 /** The name of an app's package, `apps/<app>/package.json`: what Turbo calls it. */
@@ -75,7 +109,7 @@ export async function turboOf(ctx: Context, dir: string): Promise<string> {
   throw new UsageError('pnpm-lock.yaml locks no turbo for the workspace root, which the repo’s verbs run');
 }
 
-/** The build hashes of `apps`, from the dry run of the Turbo the lockfile has, in `env`, the repo's mise environment. */
+/** The build hashes and suites of `apps`, from the dry run of the Turbo the lockfile has, in `env`, the repo's mise environment. */
 export async function readHashes(
   ctx: Context,
   dir: string,
@@ -89,7 +123,7 @@ export async function readHashes(
   const packages: Record<string, string> = {};
   for (const app of apps) packages[app] = await packageName(ctx, dir, app);
   const turbo = await turboOf(ctx, dir);
-  const out = await ctx.read('npx', ['--yes', turbo, 'run', 'build', '--dry-run=json'], { cwd: dir, env });
+  const out = await ctx.read('npx', ['--yes', turbo, 'run', 'build', 'e2e', '--dry-run=json'], { cwd: dir, env });
   return hashesOf(out, packages);
 }
 
@@ -98,34 +132,18 @@ export type ImageContext = 'output' | 'pruned';
 
 /** An app's image context: `output` where its marker lists the template app-nextjs, whose Dockerfile only copies the build output; `pruned` otherwise. */
 export async function imageContextOf(ctx: Context, dir: string, app: string): Promise<ImageContext> {
+  const path = `apps/${app}/${MARKER_FILE}`;
   let marker: string;
   try {
-    marker = await ctx.readFile(`${dir}/apps/${app}/${MARKER_FILE}`);
+    marker = await ctx.readFile(`${dir}/${path}`);
   } catch {
     return 'pruned';
   }
-  return (parseMarkerConfig(marker).templates ?? []).includes('app-nextjs') ? 'output' : 'pruned';
-}
-
-/** The directory of the E2E suite of the package `name`, `e2e/<dir>`: a package there with an `e2e` script that depends on it; empty for none. */
-export async function suiteOf(ctx: Context, dir: string, name: string): Promise<string> {
-  let entries: { name: string; directory: boolean }[] = [];
   try {
-    entries = await ctx.readDir(`${dir}/e2e`);
-  } catch {
-    return '';
+    return (parseMarkerConfig(marker).templates ?? []).includes('app-nextjs') ? 'output' : 'pruned';
+  } catch (error) {
+    throw new UsageError(`${path}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  for (const entry of entries.filter((e) => e.directory).sort((a, b) => a.name.localeCompare(b.name))) {
-    let pkg: { scripts?: Record<string, string>; dependencies?: object; devDependencies?: object };
-    try {
-      pkg = JSON.parse(await ctx.readFile(`${dir}/e2e/${entry.name}/package.json`));
-    } catch {
-      continue;
-    }
-    if (pkg.scripts?.e2e && (name in (pkg.dependencies ?? {}) || name in (pkg.devDependencies ?? {})))
-      return `e2e/${entry.name}`;
-  }
-  return '';
 }
 
 /** The run a plan is for; names the instances under hybrid. */
@@ -157,16 +175,12 @@ export interface DeployLeg {
 }
 
 /** The runner of each app's e2e job, before the checkout and the registry are read. */
-export function legsOf(
-  apps: string[],
-  hashes: Hash[],
-  strategy: Strategy,
-  run: Run,
-): Omit<Leg, 'suite' | 'context' | 'build'>[] {
+export function legsOf(apps: string[], hashes: Hash[], strategy: Strategy, run: Run): Omit<Leg, 'context' | 'build'>[] {
   return apps.map((app) => {
-    const hash = hashes.find((h) => h.app === app)?.hash;
-    if (!hash) throw new UsageError(`no build hash for ${app}; is it an app package of the workspace?`);
-    return { app, hash, runner: runnerOf(strategy, 'large', `exo-large-${run.runId}-${app}-${run.attempt}`) };
+    const found = hashes.find((h) => h.app === app);
+    if (!found) throw new UsageError(`no build hash for ${app}; is it an app package of the workspace?`);
+    const runner = runnerOf(strategy, 'large', `exo-large-${run.runId}-${app}-${run.attempt}`);
+    return { app, hash: found.hash, runner, suite: found.suite };
   });
 }
 
@@ -229,7 +243,6 @@ export async function plan(ctx: Context, dir: string, options: PlanOptions): Pro
     ctx.say(`${leg.app}: ${ref} ${build ? 'is missing; publish builds it' : 'exists; publish tags it'}`);
     result.legs.push({
       ...leg,
-      suite: await suiteOf(ctx, dir, await packageName(ctx, dir, leg.app)),
       context: await imageContextOf(ctx, dir, leg.app),
       build,
     });

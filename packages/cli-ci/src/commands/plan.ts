@@ -20,7 +20,7 @@ import { appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { readDeployTargets, targetsIn } from '@plexus-ms/lib';
 import type { Command } from 'commander';
-import { environmentOf, plan, readHashes } from '../core/plan.ts';
+import { appsOf, environmentOf, plan, readHashes } from '../core/plan.ts';
 import { contextOf } from '../program.ts';
 import { imagePrefix, need, settings, withStrategy } from './shared.ts';
 
@@ -47,13 +47,7 @@ export function register(program: Command): void {
       const s = settings(opts);
       const dir = resolve(opts.dir);
       const env = process.env;
-      const all =
-        apps.length > 0
-          ? apps
-          : (await ctx.readDir(`${dir}/apps`))
-              .filter((e) => e.directory)
-              .map((e) => e.name)
-              .sort();
+      const all = apps.length > 0 ? apps : await appsOf(ctx, dir);
       const environment = opts.deploy
         ? environmentOf(env.GITHUB_EVENT_NAME ?? '', env.GITHUB_REF_NAME ?? '', opts.environment)
         : '';
