@@ -1,16 +1,16 @@
 // What the newborn tests share. A newborn is a repo or an app that `plx new`
 // creates from the templates the built `plx` bundles, birth commands included,
 // so that each test runs what a tenant runs on the first day: the tools are
-// installed from the network, and `mise run verify` is the newborn's own.
+// installed from the network, and the newborn's own verbs are run.
 //
 // What is tested with what. Every `@plexus-ms` package a newborn installs
 // (the `plx` and `plx-ci` its `mise.toml` pins, and the packages those need) is
 // this workspace's own build, served by a registry of its own (registry.ts) to
 // the installers that read the scope's registry setting; the libraries of the
 // scope that are not built here, and every other package, come from npm. So the
-// newborn's `plx doctor`, in its own `verify`, is the plx being cut, and a
-// version whose packages are not on npm yet is tested all the same; `verify`
-// below asserts it of every newborn, whatever the machine has installed. `ship`
+// newborn's `plx doctor`, in its own `check` (`verify` where a template still has
+// one), is the plx being cut, and a version whose packages are not on npm yet is
+// tested all the same; `pass` below asserts it of every newborn, whatever the machine has installed. `ship`
 // stamps the manifests of the packages and the pins of the templates with one
 // version in one commit; `open` fails if they differ.
 //
@@ -25,7 +25,7 @@
 // install, byte for byte the build (`assertBuilt`). The pnpm cache directory
 // is scratch for the commands this file starts (`plx new`'s birth commands, a
 // lock refresh, `mise run`), through the environment. Not scratch: the pnpm
-// that turbo starts inside a newborn's `verify`, which turbo's strict
+// that turbo starts inside a newborn's verbs, which turbo's strict
 // environment keeps the variable from, and which writes npm's own metadata of
 // the newborn's dependencies to the user's pnpm cache; the user's pnpm store,
 // which is content-addressed, and corepack's cache. None of them receives a
@@ -37,6 +37,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  appendFileSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -53,6 +54,7 @@ import {
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
+import { WAITING_FOR_DOCTOR } from '../packages/lib/src/testing/shapes.ts';
 import { PUBLISHED, pack } from './pack.ts';
 import { type Registry, startRegistry } from './registry.ts';
 
@@ -346,12 +348,35 @@ export async function assertBuilt(dir: string): Promise<void> {
   }
 }
 
-/** `mise run verify` in the newborn, which must pass. */
-export async function verify(dir: string, name: string, env: NodeJS.ProcessEnv = {}): Promise<void> {
-  await assertBuilt(dir);
-  const ran = await tryRun('mise', ['run', 'verify'], dir, env);
-  if (!ran.ok) throw new Error(`the newborn ${name} fails its own verify:\n${ran.output}`);
+/**
+ * `plx doctor` still wants a root task `verify` (PLX-Repo/Verbs and PLX-Repo/SubVerbs), which repo-turbo has no
+ * more. The newborn gets a task of that name and meets exactly those two findings, and nothing else is silenced.
+ * It first asserts that the doctor finds exactly those two, so that this fails, and is removed, on the day the
+ * doctor knows the five verbs.
+ */
+export async function awaitingDoctor(dir: string): Promise<string> {
+  await sh('git', ['add', '-A'], dir);
+  const ran = await tryRun('mise', ['exec', '--', 'plx', 'doctor'], dir);
+  const found = ran.output.split('\n').filter((line) => line.startsWith('✗ PLX-'));
+  const expected = ['PLX-Repo/Verbs', 'PLX-Repo/SubVerbs'].map((name) => `✗ ${name} .: no root mise task \`verify\``);
+  if (JSON.stringify(found.sort()) !== JSON.stringify(expected.sort()))
+    throw new Error(
+      `plx doctor knows the five verbs, or finds more than the two verify findings: remove awaitingDoctor.\n${ran.output}`,
+    );
+  appendFileSync(join(dir, 'mise.toml'), WAITING_FOR_DOCTOR.task);
+  return dir;
 }
+
+/** `mise run <task>` in the newborn, which must pass: the built tools, then the task. */
+export async function pass(dir: string, name: string, task: string, env: NodeJS.ProcessEnv = {}): Promise<void> {
+  await assertBuilt(dir);
+  const ran = await tryRun('mise', ['run', task], dir, env);
+  if (!ran.ok) throw new Error(`the newborn ${name} fails its own ${task}:\n${ran.output}`);
+}
+
+/** `mise run verify` in the newborn, which must pass: the verb of the templates that still have one. */
+export const verify = (dir: string, name: string, env: NodeJS.ProcessEnv = {}): Promise<void> =>
+  pass(dir, name, 'verify', env);
 
 /** Writes files below `root`, creating directories; a value that is neither a string nor bytes is written as formatted JSON. */
 export function put(root: string, files: Record<string, unknown>): void {

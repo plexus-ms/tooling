@@ -10,12 +10,16 @@ hooks {
         check = "mise :lint {{ files }}"
         fix = "mise :lint --write {{ files }}"
       }
+      ["check"] {
+        depends = "lint"
+        check = "mise :check"
+      }
     }
   }
   ["pre-push"] {
     steps {
-      ["check"] {
-        check = "mise :check"
+      ["test"] {
+        check = "mise :test"
       }
     }
   }

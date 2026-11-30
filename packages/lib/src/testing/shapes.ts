@@ -23,6 +23,7 @@ export const CHOICES: Readonly<Record<'repo-turbo' | 'repo-operations', Choices>
     major: [1, 3],
     pr_reviewers: ['', 'alice', 'alice, bob'],
     update_max_age: [7, 0],
+    postgres: ['', '18.6'],
   },
   'repo-operations': {
     tenant: ['acme'],
@@ -36,6 +37,14 @@ export const CHOICES: Readonly<Record<'repo-turbo' | 'repo-operations', Choices>
     update_max_age: [7, 0],
   },
 };
+
+/**
+ * What `plx doctor` finds of a repo-turbo repo until it knows the five verbs: it wants a root task `verify`
+ * (PLX-Repo/Verbs and PLX-Repo/SubVerbs), twice. A repo that appends this task meets it and nothing else is silenced.
+ */
+export const WAITING_FOR_DOCTOR = {
+  task: '\n[tasks.verify]\ndescription = "Waits for plx doctor, which still wants this task"\nrun = "true"\n',
+} as const;
 
 /** Every combination of the choices, one answers object each. */
 export function combinations(choices: Choices): Answers[] {
