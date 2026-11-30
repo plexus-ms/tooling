@@ -5,7 +5,8 @@
 // what it depends on, and refuses an unknown one. A package repo also has what
 // a release needs: a workspace package with a pending changeset passes
 // `verify`, scoped to it by name, and `changeset version` takes the changeset
-// in. Created by `plx new`; it needs the network (`mise install`, `pnpm add`).
+// in, with a changelog that `verify` then accepts. Created by `plx new`; it needs
+// the network (`mise install`, `pnpm add`).
 //
 //   mise run newborn          # every template
 //   KEEP=1 mise run newborn   # leave the newborns in place and say where
@@ -104,5 +105,7 @@ for (const [name, answers] of [
     assert.ok(scoped.ok, scoped.output);
     await sh('mise', ['exec', '--', 'pnpm', 'exec', 'changeset', 'version'], dir);
     assert.match(read(dir, 'packages/demo/package.json'), /"version": "0\.2\.0"/);
+    assert.match(read(dir, 'packages/demo/CHANGELOG.md'), /^## 0\.2\.0\n\n### Minor Changes\n\n- A first change\.$/m);
+    await verify(dir, name);
   });
 }
