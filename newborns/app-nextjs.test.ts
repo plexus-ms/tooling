@@ -135,11 +135,28 @@ test("the build ID is the hash of the app's build, and a build outside Turbo or 
     PLATFORM,
   );
   assert.equal(outside.ok, false, outside.output);
-  assert.match(outside.output, /TURBO_HASH/);
+  assert.match(outside.output, /TURBO_HASH= PLX_PLATFORM=\S/);
   const bare = ['exec', '--', 'env', '-u', 'PLX_PLATFORM', 'turbo', 'run', 'build', '--filter=@acme/stateless'];
   const unplatformed = await tryRun('mise', bare, repo);
   assert.equal(unplatformed.ok, false, unplatformed.output);
-  assert.match(unplatformed.output, /PLX_PLATFORM/);
+  assert.match(unplatformed.output, /TURBO_HASH=[0-9a-f]{16} PLX_PLATFORM=$/m);
+});
+
+test('the build does not type-check, so a hit and a miss of one hash agree, and check does', async () => {
+  const typo = join(repo, 'apps', 'stateless', 'src', 'typo.test.ts');
+  put(repo, { 'apps/stateless/src/typo.test.ts': "export const n: number = 'not a number';\n" });
+  await sh('git', ['add', '-A'], repo);
+  try {
+    assert.match(await sh('mise', ['run', 'build', 'stateless'], repo, PLATFORM), /cache miss/);
+    rmSync(join(repo, 'apps', 'stateless', '.next'), { recursive: true, force: true });
+    assert.match(await sh('mise', ['run', 'build', 'stateless'], repo, PLATFORM), /cache hit/);
+    const check = await tryRun('mise', ['run', 'check', 'stateless'], repo);
+    assert.equal(check.ok, false, check.output);
+    assert.match(check.output, /typo\.test\.ts.*TS2322/);
+  } finally {
+    rmSync(typo, { force: true });
+    await sh('git', ['add', '-A'], repo);
+  }
 });
 
 test('the repo around the apps passes its own verify', async () => {
