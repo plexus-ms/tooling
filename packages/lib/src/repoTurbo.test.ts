@@ -170,3 +170,122 @@ test('a generated file says its template lives in tooling', async () => {
 test('no turbo input names an answers file', async () => {
   assert.doesNotMatch(textOf(await render(), 'turbo.json'), /answers/);
 });
+
+// The five verbs, the task graph and the hooks (§ 1 and § 6 of the decisions, PLX-Repo).
+
+/** The body of the task `name` in a rendered `mise.toml`, up to the next table. */
+const taskOf = (mise: string, name: string): string =>
+  new RegExp(`^\\[tasks\\.${name}\\]\\n([\\s\\S]*?)(?=^\\[[a-z]|(?![\\s\\S]))`, 'm').exec(mise)?.[1] ?? '';
+
+/** What a task runs: its body from `run =` on, which leaves out its description. */
+const runOf = (mise: string, name: string): string => {
+  const body = taskOf(mise, name);
+  return body.slice(body.indexOf('run ='));
+};
+
+/** The names of a rendered `mise.toml`'s tasks. */
+const tasksOf = (mise: string): string[] => [...mise.matchAll(/^\[tasks\.([\w-]+)\]/gm)].map((m) => m[1] ?? '');
+
+/** The tasks of a rendered `turbo.json`. */
+const turboOf = (result: Awaited<ReturnType<typeof render>>) =>
+  JSON.parse(textOf(result, 'turbo.json')).tasks as Record<
+    string,
+    { dependsOn?: string[]; inputs?: string[]; env?: string[]; passThroughEnv?: string[]; cache?: boolean }
+  >;
+
+const SHAPES = [{}, { publishes_packages: true }];
+
+test('a repo has the five verbs as root tasks, each taking an optional name, and no verify', async () => {
+  for (const answers of SHAPES) {
+    const mise = textOf(await render(answers), 'mise.toml');
+    const tasks = tasksOf(mise);
+    for (const verb of ['dev', 'build', 'check', 'test', 'e2e']) {
+      assert.ok(tasks.includes(verb), `${verb} ${JSON.stringify(answers)}`);
+      assert.match(taskOf(mise, verb), /^usage = .*\[name\]/m, verb);
+    }
+    assert.ok(!tasks.includes('verify'), 'no verify task');
+  }
+});
+
+test('no rendered file but the workflows mentions verify', async () => {
+  for (const answers of SHAPES) {
+    const result = await render(answers);
+    for (const path of pathsOf(result))
+      if (!path.startsWith('.github/workflows/')) assert.doesNotMatch(textOf(result, path), /verify/i, path);
+  }
+});
+
+test('check is lint, then plx doctor, then the check of Turbo', async () => {
+  for (const answers of SHAPES) {
+    const run = runOf(textOf(await render(answers), 'mise.toml'), 'check');
+    const at = (needle: RegExp) => run.search(needle);
+    assert.ok(at(/mise run lint/) >= 0 && at(/plx doctor/) > at(/mise run lint/), 'doctor after lint');
+    assert.ok(at(/turbo run check/) > at(/plx doctor/), 'turbo after doctor');
+    assert.doesNotMatch(run, /turbo run (test|build|e2e)/);
+  }
+});
+
+test('test runs check, then the test of Turbo, in a run of its own', async () => {
+  for (const answers of SHAPES) {
+    const run = runOf(textOf(await render(answers), 'mise.toml'), 'test');
+    assert.ok(run.search(/mise run check/) >= 0 && run.search(/turbo run test/) > run.search(/mise run check/), run);
+    assert.doesNotMatch(run, /turbo run (check|build|e2e)/);
+  }
+});
+
+test('e2e runs the e2e of Turbo alone: it neither tests nor checks', async () => {
+  for (const answers of SHAPES) {
+    const run = runOf(textOf(await render(answers), 'mise.toml'), 'e2e');
+    assert.match(run, /turbo run e2e/);
+    assert.doesNotMatch(run, /mise run (test|check)|turbo run (check|test|build)/);
+  }
+});
+
+test('the dependsOn of the graph hold data dependencies only', async () => {
+  for (const answers of SHAPES) {
+    const tasks = turboOf(await render(answers));
+    for (const task of ['build', 'check', 'test', 'e2e']) assert.deepEqual(tasks[task]?.dependsOn, ['^build'], task);
+    assert.equal(tasks.dev?.cache, false);
+    assert.equal(tasks.dev?.dependsOn, undefined);
+  }
+});
+
+test('test files are no input of build, and are an input of check and test', async () => {
+  const tasks = turboOf(await render());
+  assert.deepEqual(
+    tasks.build?.inputs?.filter((input) => input.startsWith('!') && /test|spec|tests|vitest/.test(input)),
+    ['!**/*.{test,spec}.*', '!**/{__tests__,__snapshots__}/**', '!tests/**', '!{vitest,playwright,jest}*.config.*'],
+  );
+  for (const task of ['check', 'test', 'e2e'])
+    assert.ok(!tasks[task]?.inputs?.some((input) => /test|spec|vitest/.test(input)), task);
+});
+
+test('the platform is mise’s, in the env of no task of the root and in the global env of no one', async () => {
+  const result = await render();
+  assert.match(textOf(result, 'mise.toml'), /^PLX_PLATFORM = "\{\{ ?os\(\) ?\}\}-\{\{ ?arch\(\) ?\}\}"$/m);
+  assert.doesNotMatch(textOf(result, 'turbo.json'), /PLX_PLATFORM|globalEnv|globalPassThroughEnv/);
+});
+
+test('the PostgreSQL major is an input of test and e2e, and no passthrough variable changes what is tested', async () => {
+  const result = await render();
+  const tasks = turboOf(result);
+  const major = /^PLX_POSTGRES_MAJOR = "(\d+)"$/m.exec(textOf(result, 'mise.toml'));
+  assert.ok(major, 'one declaration of the major, in mise’s env');
+  for (const task of ['test', 'e2e']) assert.ok(tasks[task]?.env?.includes('PLX_POSTGRES_MAJOR'), task);
+  for (const task of ['build', 'check']) assert.ok(!tasks[task]?.env?.includes('PLX_POSTGRES_MAJOR'), task);
+  for (const task of ['test', 'e2e'])
+    for (const name of tasks[task]?.passThroughEnv ?? [])
+      assert.doesNotMatch(name, /DATABASE|URL|E2E_|POSTGRES/, `${task} passes ${name} through`);
+});
+
+test('pre-commit fixes lint on the staged files, then checks; pre-push tests', async () => {
+  const hk = textOf(await render(), 'hk.pkl');
+  const hook = (name: string) => new RegExp(`\\["${name}"\\] \\{([\\s\\S]*?)\\n  \\}`).exec(hk)?.[1] ?? '';
+  const commit = hook('pre-commit');
+  assert.match(commit, /fix = "mise :lint --write \{\{ files \}\}"/);
+  assert.ok(commit.indexOf('["check"]') > commit.indexOf('["lint"]'), 'check follows lint');
+  assert.match(commit, /\["check"\] \{[^}]*mise :check/);
+  const push = hook('pre-push');
+  assert.match(push, /mise :test/);
+  assert.doesNotMatch(push, /mise :check/);
+});
