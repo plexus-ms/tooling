@@ -1,4 +1,4 @@
-// A newborn app of the Next.js template passes its repo's own `verify`: the
+// A newborn app of the Next.js template passes its repo's own `test`: the
 // repo is a newborn of the Turborepo template with updates beside it, an app
 // of each profile is created inside it by `plx new`, taking the tenant from
 // the repo's marker.
@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { born, close, open, plxNew, sh, tryRun, verify } from './helpers.ts';
+import { awaitingDoctor, born, close, open, pass, plxNew, sh, tryRun } from './helpers.ts';
 
 let here = '';
 let repo = '';
@@ -17,7 +17,7 @@ const PROFILES = ['stateless', 'stateful'];
 
 before(async () => {
   here = await open('app-nextjs');
-  repo = await born(join(here, 'acme'), ['repo-turbo', 'updates'], { tenant: 'acme' });
+  repo = await awaitingDoctor(await born(join(here, 'acme'), ['repo-turbo', 'updates'], { tenant: 'acme' }));
   for (const profile of PROFILES)
     await born(join(repo, 'apps', profile), ['app-nextjs'], { name: `@acme/${profile}`, profile });
 });
@@ -44,8 +44,8 @@ for (const profile of PROFILES) {
   });
 }
 
-test('the repo around the apps passes its own verify', async () => {
+test('the repo around the apps passes its own test, which includes check', async () => {
   // The lockfile predates the apps, and under CI=true the check's frozen install refuses it.
   await sh('mise', ['exec', '--', 'pnpm', 'install', '--lockfile-only'], repo);
-  await verify(repo, 'acme');
+  await pass(repo, 'acme', 'test');
 });
