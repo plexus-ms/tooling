@@ -47,6 +47,11 @@ function dryRun(s: {
       }),
       // A task the package does not define: always MISS, never work.
       task('@acme/website#e2e', 'e2e2', '<NONEXISTENT>', s.nonexistent ?? 'MISS', { directory: 'apps/website' }),
+      // A package that waits for website's build and has no e2e of its own: no suite, never work.
+      task('@acme/docs#e2e', 'e2e5', '<NONEXISTENT>', s.nonexistent ?? 'MISS', {
+        directory: 'docs',
+        dependencies: ['@acme/website#build'],
+      }),
       task('@acme/my-app#build', 'c51b', 'next build', s.myApp),
       task('@acme/my-app#e2e', 'e2e3', '<NONEXISTENT>', s.nonexistent ?? 'MISS', { directory: 'apps/my-app' }),
       task('@acme/solver#build', '9e1d', 'make', s.solver),
