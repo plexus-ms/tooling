@@ -340,6 +340,7 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
     'pnpm-workspace.yaml',
     'renovate.json',
     'turbo.json',
+    'turbow',
   ]);
   assert.deepEqual(
     ran.map((r) => [r.command, ...r.args].join(' ')),

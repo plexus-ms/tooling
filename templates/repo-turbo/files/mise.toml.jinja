@@ -95,7 +95,7 @@ description = "Build the production artifacts, an app after the workspace packag
 {{ name_arg("build") }}
 run = '''
 {{ scoped("build") }}
-turbo run build ${dir:+--filter="{./$dir}..."}
+./turbow trusted run build ${dir:+--filter="{./$dir}..."}
 '''
 
 [tasks.check]
@@ -106,7 +106,7 @@ run = '''
 {{ scoped("check") }}
 mise run lint
 plx doctor
-turbo run check ${dir:+--filter="{./$dir}..."}
+./turbow shared run check ${dir:+--filter="{./$dir}..."}
 '''
 
 [tasks.test]
@@ -116,7 +116,7 @@ description = "Run check, then every test that lives beside the code; no built a
 run = '''
 {{ scoped("test") }}
 mise run check ${usage_name:+"$usage_name"}
-turbo run test ${dir:+--filter="{./$dir}..."}
+./turbow shared run test ${dir:+--filter="{./$dir}..."}
 '''
 
 [tasks.e2e]
@@ -126,7 +126,7 @@ description = "Run the end-to-end suites, after the workspace packages they depe
 # A name selects the project and the projects that depend on it, since a suite is a package that depends on its app.
 run = '''
 {{ scoped("e2e") }}
-turbo run e2e ${dir:+--filter="...{./$dir}"}
+./turbow trusted run e2e ${dir:+--filter="...{./$dir}"}
 '''
 
 [tasks.install]
