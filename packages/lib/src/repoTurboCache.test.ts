@@ -245,20 +245,18 @@ test('in a job, build and e2e reach the trusted server the job started, with the
   assert.match(alone.said.join('\n'), /without a remote cache/);
 });
 
-test('TURBO_FORCE stays what it was, a run that reads no cache and writes the caches it has', async () => {
+test('TURBO_FORCE reaches Turbo as it was given, which forces whatever TURBO_CACHE says, in every case', async () => {
   const dir = checkout(REMOTE);
-  const force = { TURBO_FORCE: 'true' };
-  assert.equal(
-    (await turbowIn(dir, 'shared', { ...force, PLX_TURBO_SHARED: answering })).turbo?.env.TURBO_CACHE,
-    'local:w,remote:w',
-  );
-  assert.equal(
-    (await turbowIn(dir, 'shared', { ...force, PLX_TURBO_SHARED: 'none' })).turbo?.env.TURBO_CACHE,
-    'local:w',
-  );
-  const trusted = await turbowIn(dir, 'trusted', { ...force, ...JOB, PLX_TURBO_TRUSTED: answering });
-  assert.equal(trusted.turbo?.env.TURBO_CACHE, 'remote:w');
-  assert.equal(trusted.turbo?.env.TURBO_FORCE, undefined, 'the cache setting says it all');
+  for (const force of ['true', '1'])
+    for (const [cache, env, setting] of [
+      ['shared', { PLX_TURBO_SHARED: 'none' }, 'local:rw'],
+      ['shared', { PLX_TURBO_SHARED: answering }, 'local:rw,remote:rw'],
+      ['trusted', { ...JOB, PLX_TURBO_TRUSTED: answering }, 'remote:rw'],
+    ] as const) {
+      const ran = await turbowIn(dir, cache, { ...env, TURBO_FORCE: force });
+      assert.equal(ran.turbo?.env.TURBO_FORCE, force, `${force} ${cache} ${setting}`);
+      assert.equal(ran.turbo?.env.TURBO_CACHE, setting, `${force} ${cache}`);
+    }
 });
 
 test('in a job without the trusted server, build and e2e fail and say why; they never fall back to the shared one', async () => {
