@@ -316,6 +316,9 @@ export async function born(
 /** The newborn's own `mise run <task>`; extra arguments follow the task. */
 export const mise = (dir: string, ...args: string[]) => tryRun('mise', ['run', ...args], dir);
 
+/** The lockfile predates workspace packages added to a newborn; a frozen install (CI=true) would refuse it. */
+export const relock = (dir: string) => sh('mise', ['exec', '--', 'pnpm', 'install', '--lockfile-only'], dir);
+
 /** The tools a newborn's `mise.toml` may pin from the packages built here, with the file of the build each one is. */
 const BUILT = [
   { tool: 'plx', pkg: 'cli', file: 'plx.js' },
