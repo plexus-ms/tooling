@@ -118,7 +118,7 @@ function steps(): Record<string, { env?: Record<string, string>; 'continue-on-er
 
 test('the server binds loopback whatever the job’s environment holds', () => {
   const server = steps().server;
-  assert.match(server?.uses ?? '', /^brunojppb\/turbo-cache-server@[0-9a-f]{40} /);
+  assert.match(server?.uses ?? '', /^brunojppb\/turbo-cache-server@[0-9a-f]{40}$/);
   assert.equal(server?.env?.HOST, '127.0.0.1');
 });
 

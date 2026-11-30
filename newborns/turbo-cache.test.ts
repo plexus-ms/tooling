@@ -264,6 +264,9 @@ describe('a newborn app repo with the two remote caches', () => {
     return told.env;
   }
 
+  /** A task's miss as Turbo prints it, in a job of the forge as a group of the log. */
+  const missed = (task: string) => new RegExp(`(?:${task}: |::group::${task}\\n)cache miss, executing`);
+
   /** A developer's machine: no job of the forge, though CI may be set there too. */
   const machine = () => ({ GITHUB_ACTIONS: '', CI: 'true', PLX_TURBO_SHARED: sharedUrl, PLX_TURBO_TRUSTED: '' });
 
@@ -302,17 +305,16 @@ describe('a newborn app repo with the two remote caches', () => {
       put(linked, { '.turbo/config.json': { apiUrl: `http://127.0.0.1:${port}`, teamSlug: 'linked' } });
       put(here, { 'turbo-login/turborepo/config.json': { token: 'a-login-token' } });
       const env = { ...machine(), PLX_TURBO_SHARED: 'none', TURBO_CONFIG_DIR_PATH: join(here, 'turbo-login') };
-      // The control: Turbo alone sends the linked team's artifacts with the login token.
-      const alone = await tryRun('mise', ['exec', '--', 'turbo', 'run', 'check', '--force'], linked, env);
-      assert.ok(alone.ok, alone.output);
-      assert.ok(hits > 0, 'Turbo alone reaches the linked server');
-      hits = 0;
       for (const task of ['check', 'test', 'build', 'e2e']) {
         const ran = await verb(linked, task, env);
         assert.match(ran, /turbow: without a remote cache/, task);
         assert.match(ran, /Remote caching disabled/, task);
       }
       assert.equal(hits, 0, 'no request reached the linked server');
+      // The control: Turbo alone sends the linked team's artifacts with the login token.
+      const alone = await tryRun('mise', ['exec', '--', 'turbo', 'run', 'check', '--force'], linked, env);
+      assert.ok(alone.ok, alone.output);
+      assert.ok(hits > 0, 'Turbo alone reaches the linked server');
     } finally {
       await new Promise<void>((resolve) => listener.close(() => resolve()));
     }
@@ -337,11 +339,11 @@ describe('a newborn app repo with the two remote caches', () => {
     const job = await clone(origin, 'one-checkout', 'https://github.com/acme/one-checkout');
     const env = { GITHUB_ACTIONS: 'true', CI: 'true', ...(await jobServer('shared')), ...(await jobServer('trusted')) };
     const tested = await verb(job, 'test', env);
-    assert.match(tested, /lib:build: cache miss, executing/, 'the test built lib, into the local cache');
+    assert.match(tested, missed('lib:build'), 'the test built lib, into the local cache');
     const built = await verb(job, 'build', env);
     assert.doesNotMatch(built, /cache hit/, 'nothing replayed');
-    assert.match(built, /lib:build: cache miss, executing/);
-    assert.match(built, /site:build: cache miss, executing/);
+    assert.match(built, missed('lib:build'));
+    assert.match(built, missed('site:build'));
     assert.equal((await keys(TRUSTED_BUCKET, 'acme-one-checkout')).length, 2, 'both builds reached the trusted bucket');
   });
 

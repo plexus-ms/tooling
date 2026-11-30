@@ -18,10 +18,12 @@
 #             environment: PLX_TURBO_SHARED or PLX_TURBO_TRUSTED with the
 #             server's address and PLX_TURBO_<CACHE>_TOKEN with the job's token
 #             when the keys were read (KEYS, the outcome of the read: `success`)
-#             and the server started on PORT with TOKEN; else the variable is
-#             `none`, and the step says in one line why the job runs without
-#             that remote cache: no vault to read (`skipped`), or no item in it
-#             that could be read (`failure`, the step above says why).
+#             and the server came up (SERVER, the outcome of its start) on PORT
+#             with TOKEN; else the variable is `none`, and the step says why the
+#             job runs without that remote cache, in one line of the log and in
+#             one warning on the run: no vault to read (`skipped`), an item it
+#             could not read (`failure`, the step above says why), or a server
+#             that did not come up. No job fails over its cache.
 #
 # Run by hand, a phase needs only GITHUB_OUTPUT and GITHUB_ENV to name files.
 set -euo pipefail
@@ -56,23 +58,22 @@ case ${1:-} in
     } >>"$GITHUB_OUTPUT"
     ;;
   announce)
+    if [ "${KEYS:-}" = success ] && [ "${SERVER:-}" = success ]; then
+      {
+        echo "$var=http://127.0.0.1:${PORT:?}"
+        echo "${var}_TOKEN=${TOKEN:?}"
+      } >>"$GITHUB_ENV"
+      echo "The $CACHE remote cache: a server on 127.0.0.1:$PORT."
+      exit 0
+    fi
     case ${KEYS:-} in
-      success)
-        {
-          echo "$var=http://127.0.0.1:${PORT:?}"
-          echo "${var}_TOKEN=${TOKEN:?}"
-        } >>"$GITHUB_ENV"
-        echo "The $CACHE remote cache: a server on 127.0.0.1:$PORT."
-        ;;
-      skipped)
-        echo "$var=none" >>"$GITHUB_ENV"
-        echo "Turbo runs without the $CACHE remote cache: this job has no vault to read its keys from."
-        ;;
-      *)
-        echo "$var=none" >>"$GITHUB_ENV"
-        echo "Turbo runs without the $CACHE remote cache: the vault ${VAULT:-} has no item $item that could be read (the step above says why)."
-        ;;
+      skipped) cause="This job has no vault to read the item $item from." ;;
+      success) cause="The cache server did not come up on 127.0.0.1:${PORT:-} (the step above says why)." ;;
+      *) cause="The step could not read the item $item from the vault ${VAULT:-} (the step above says why)." ;;
     esac
+    echo "$var=none" >>"$GITHUB_ENV"
+    echo "Turbo runs without the $CACHE remote cache: $cause"
+    echo "::warning title=Turbo runs without the $CACHE remote cache::$cause"
     ;;
   *)
     echo "usage: turbo-cache.sh plan|announce" >&2
