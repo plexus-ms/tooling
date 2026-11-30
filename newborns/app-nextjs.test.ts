@@ -16,20 +16,7 @@ import { cpSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import {
-  awaitingDoctor,
-  born,
-  close,
-  freePort,
-  open,
-  pass,
-  plxNew,
-  put,
-  relock,
-  sh,
-  start,
-  tryRun,
-} from './helpers.ts';
+import { born, close, freePort, open, pass, plxNew, put, relock, sh, start, tryRun } from './helpers.ts';
 
 let here = '';
 let repo = '';
@@ -46,7 +33,7 @@ const output = (app: string) => join(repo, 'apps', app, '.next', 'standalone');
 
 before(async () => {
   here = await open('app-nextjs');
-  repo = await awaitingDoctor(await born(join(here, 'acme'), ['repo-turbo', 'updates'], { tenant: 'acme' }));
+  repo = await born(join(here, 'acme'), ['repo-turbo', 'updates'], { tenant: 'acme' });
   for (const profile of PROFILES)
     await born(join(repo, 'apps', profile), ['app-nextjs'], { name: `@acme/${profile}`, profile });
   // The stateful app has no public/ until its image test, so that a build without one is shown too.

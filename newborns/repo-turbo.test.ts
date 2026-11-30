@@ -21,7 +21,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { awaitingDoctor, born, close, mise, open, pass, put, relock, sh, tryRun } from './helpers.ts';
+import { born, close, mise, open, pass, put, relock, sh, tryRun } from './helpers.ts';
 
 let here = '';
 before(async () => {
@@ -29,11 +29,11 @@ before(async () => {
 });
 after(close);
 
-/** A newborn, which has no `verify` task: a `verify` is added as `plx doctor` still wants one. */
+/** A newborn, which has no `verify` task. */
 async function newborn(name: string, answers: Record<string, string> = {}): Promise<string> {
   const dir = await born(join(here, name), ['repo-turbo', 'updates'], { tenant: 'acme', ...answers });
   assert.doesNotMatch(read(dir, 'mise.toml'), /^\[tasks\.verify\]/m, 'a repo is born without verify');
-  return await awaitingDoctor(dir);
+  return dir;
 }
 
 const read = (dir: string, file: string) => readFileSync(join(dir, file), 'utf8');
