@@ -1897,7 +1897,11 @@ for (const [template, answers, edits] of [
       executable: false,
       text: (workflow?.text ?? '').replace(`templates/${template}: edit`, 'templates/updates: edit'),
     };
-    assert.deepEqual(end, expected);
+    // repo-turbo's template has changed since the move (its changesets configuration), so what the update took in of it is
+    // no longer the repo as it was: the marker and the files the move concerns are compared.
+    const concerned = (files: typeof end) =>
+      Object.fromEntries(Object.entries(files).filter(([path]) => path === 'PLEXUS.md' || MOVED.includes(path)));
+    assert.deepEqual(concerned(end), concerned(expected));
   });
 
 test('update: a moved file the repo edited is kept by the update, and meets the template again as a conflict when updates is added', async () => {
