@@ -375,7 +375,7 @@ async function hooksOver(pkl: string | undefined, testRuns = 'mise run check\ntu
     ...(name === 'test' ? { run: [testRuns] } : {}),
   });
   const git = (cwd: string, args: string[]) => (args[0] === 'ls-files' && cwd === '/ws/web' ? '' : undefined);
-  const ctx = new Context({}, fakeIo(tree, git, { mise: () => JSON.stringify(ALL_TASKS.map(task)) }));
+  const ctx = new Context({}, fakeIo({ ws: tree }, git, { mise: () => JSON.stringify(ALL_TASKS.map(task)) }));
   return diagnose((await examine(ctx, '/ws/web')).facts).units[0]?.findings.map((f) => f.problem);
 }
 
