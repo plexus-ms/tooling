@@ -159,6 +159,11 @@ test('the build does not type-check, so a hit and a miss of one hash agree, and 
   }
 });
 
+test("an app's tests run by the repo's verb, and pass while it has none", async () => {
+  for (const profile of PROFILES)
+    assert.match(await sh('mise', ['run', 'test', profile], repo, PLATFORM), new RegExp(`@acme/${profile}:test`));
+});
+
 test('the repo around the apps passes its own verify', async () => {
   // The lockfile predates the apps, and under CI=true the check's frozen install refuses it.
   await sh('mise', ['exec', '--', 'pnpm', 'install', '--lockfile-only'], repo);
