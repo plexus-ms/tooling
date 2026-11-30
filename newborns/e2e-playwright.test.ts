@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { born, close, git, type Launched, launch, open, pass, put, relock, sh, tryRun } from './helpers.ts';
+import { born, close, git, type Launched, launch, open, pass, put, relock, sh, tryRun, until } from './helpers.ts';
 
 const SHARED = { PLAYWRIGHT_BROWSERS_PATH: join(import.meta.dirname, '..', 'node_modules', '.cache', 'ms-playwright') };
 
@@ -182,15 +182,6 @@ async function mentioning(text: string): Promise<string[]> {
   return ps.split('\n').filter((line) => line.includes(text));
 }
 
-/** Resolves once `check` holds, polling; rejects after `seconds`. */
-async function until(what: string, seconds: number, check: () => Promise<boolean> | boolean): Promise<void> {
-  for (const end = Date.now() + seconds * 1000; Date.now() < end; ) {
-    if (await check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-  throw new Error(`${what}: not within ${seconds} s`);
-}
-
 describe('a repo with a stateful app, its suite and the answer postgres', () => {
   let clone = '';
   before(async () => {
@@ -259,10 +250,14 @@ describe('a repo with a stateful app, its suite and the answer postgres', () => 
         void run.closed.then(() => {
           ended = true;
         });
-        await until('the specs run', 300, () => {
-          assert.ok(!ended, `the run ended before its specs ran:\n${run.output()}`);
-          return /Running \d+ tests/.test(run.output());
-        });
+        await until(
+          'the specs run',
+          () => {
+            assert.ok(!ended, `the run ended before its specs ran:\n${run.output()}`);
+            return /Running \d+ tests/.test(run.output());
+          },
+          300_000,
+        );
         const port = /http:\/\/127\.0\.0\.1:(\d+)/.exec(run.output())?.[1];
         assert.ok(port, run.output());
         const answers = () =>
@@ -277,9 +272,11 @@ describe('a repo with a stateful app, its suite and the answer postgres', () => 
         );
         await kill(run);
         await Promise.race([run.closed, new Promise((resolve) => setTimeout(resolve, 120_000))]);
-        await until(`after ${how}, the server and the database are gone`, 30, async () => {
-          return !(await answers()) && (await mentioning(tmp)).length === 0;
-        });
+        await until(
+          `after ${how}, the server and the database are gone`,
+          async () => !(await answers()) && (await mentioning(tmp)).length === 0,
+          30_000,
+        );
       } finally {
         run.kill();
         rmSync(join(clone, 'e2e', 'stateful', 'specs', 'slow.spec.ts'), { force: true });

@@ -424,11 +424,29 @@ export async function start(
     run.kill();
     await run.closed;
   };
-  const until = Date.now() + LIMIT;
-  while (!gone && Date.now() < until) {
-    if (await ready().catch(() => false)) return { stop };
+  try {
+    await until(`${command} ready`, async () => {
+      if (gone) throw new Error(`${command} exited`);
+      return ready().catch(() => false);
+    });
+    return { stop };
+  } catch {
+    await stop();
+    throw new Error(
+      `${command} ${args.join(' ')} ${gone ? 'exited' : 'never became ready'} in ${cwd}:\n${run.output()}`,
+    );
+  }
+}
+
+/**
+ * Resolves once `check` answers true, asking every 200 ms; rejects, naming
+ * `what`, once `limit` milliseconds have passed. A check that throws ends the
+ * wait with its error.
+ */
+export async function until(what: string, check: () => boolean | Promise<boolean>, limit = LIMIT): Promise<void> {
+  for (const end = Date.now() + limit; Date.now() < end; ) {
+    if (await check()) return;
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  await stop();
-  throw new Error(`${command} ${args.join(' ')} ${gone ? 'exited' : 'never became ready'} in ${cwd}:\n${run.output()}`);
+  throw new Error(`${what}: not within ${limit} ms`);
 }
