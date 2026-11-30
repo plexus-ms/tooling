@@ -92,7 +92,9 @@ export interface Ran {
 export const LIMIT = 10 * 60_000;
 
 /** A command started leading a process group of its own: what it printed so far, the group's kill, and its end. */
-interface Launched {
+export interface Launched {
+  /** The command's process id, which leads the group; undefined where it could not start. */
+  pid: number | undefined;
   output(): string;
   kill(): void;
   /** Its exit code once its output is closed; null where it was killed or could not start. */
@@ -104,7 +106,7 @@ interface Launched {
  * the group is killed once the command exits, so that nothing it started
  * outlives it. A command that cannot start ends with the error as its output.
  */
-function launch(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Launched {
+export function launch(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Launched {
   const child = spawn(command, args, { cwd, env: cleanEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   let output = '';
   const collect = (chunk: Buffer) => {
@@ -125,7 +127,7 @@ function launch(command: string, args: string[], cwd: string, env: NodeJS.Proces
     });
     child.on('close', resolve);
   });
-  return { output: () => output, kill, closed };
+  return { pid: child.pid, output: () => output, kill, closed };
 }
 
 /**
