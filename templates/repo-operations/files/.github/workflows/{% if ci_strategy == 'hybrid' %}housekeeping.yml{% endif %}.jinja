@@ -1,7 +1,7 @@
 {% raw %}name: housekeeping
 
 # Generated from plexus-ms/tooling, templates/repo-operations: edit the template, never this file.
-# The daily housekeeping of the tenant's CI: its throwaway instances, its registry buckets (§ 8 PLX-Delivery).
+# The daily housekeeping of the tenant's CI: its throwaway instances (§ 8 PLX-Delivery).
 
 on:
   schedule:
@@ -15,14 +15,12 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   housekeeping:
     uses: plexus-ms/tooling/.github/workflows/_housekeeping.yml@0.133.0
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
-      registry: {% endraw %}{{ 'own' if ci_registry == 'own' else 'none' }}{% raw %}
       dry-run: ${{ inputs.dry_run || false }}
       alerts-email: '{% endraw %}{{ alerts_email }}{% raw %}'
     secrets:

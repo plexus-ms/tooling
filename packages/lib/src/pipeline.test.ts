@@ -9,8 +9,11 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { type Answers, readTree, render as renderTrees } from '@plexus-ms/cli-template';
 import { parse } from 'yaml';
+import { templatesRoot } from './templatesRoot.ts';
 import { pathsOf, renderBundled, textOf } from './testing/bundled.ts';
+import { CHOICES, distinct } from './testing/shapes.ts';
 
 const WORKFLOWS = join(import.meta.dirname, '..', '..', '..', '.github', 'workflows');
 
@@ -208,4 +211,87 @@ test('_e2e.yml: the plan asks the trusted cache, the large jobs are the apps wit
   assert.equal(workflow.on.workflow_call.outputs.apps?.value, '${{ jobs.plan.outputs.apps }}');
   const publish = reusable('_publish-deploy.yml').jobs.publish;
   assert.match(publish?.if ?? '', /inputs\.apps != '\[\]'/);
+});
+
+// The callers a template renders against the reusable workflows of this repo: actionlint checks this repo's
+// own workflows and never a rendered file, and the test setup has no place that lints rendered files, so the
+// YAML of both sides is read here.
+
+interface Declared {
+  required?: boolean;
+  default?: unknown;
+}
+interface Callable {
+  on: { workflow_call: { inputs?: Record<string, Declared>; secrets?: Record<string, Declared> } };
+}
+
+/** What a caller owes and may pass a reusable workflow: its declared inputs and secrets, and the names it requires. */
+function contractOf(name: string): {
+  inputs: string[];
+  secrets: string[];
+  required: string[];
+  requiredSecrets: string[];
+} {
+  const { inputs = {}, secrets = {} } = (parse(readFileSync(join(WORKFLOWS, name), 'utf8')) as Callable).on
+    .workflow_call;
+  const owed = (declared: Record<string, Declared>) =>
+    Object.entries(declared)
+      .filter(([, d]) => d.required === true && d.default === undefined)
+      .map(([key]) => key);
+  return {
+    inputs: Object.keys(inputs),
+    secrets: Object.keys(secrets),
+    required: owed(inputs),
+    requiredSecrets: owed(secrets),
+  };
+}
+
+test('every caller a template renders passes what the reusable workflow declares, and everything it requires', async () => {
+  const templates = [
+    ['repo-turbo', CHOICES['repo-turbo']],
+    ['repo-operations', CHOICES['repo-operations']],
+  ] as const;
+  let callers = 0;
+  for (const [repo, choices] of templates) {
+    const alone = [await readTree(join(templatesRoot(), repo))];
+    const beside = [...alone, await readTree(join(templatesRoot(), 'updates'))];
+    for (const { answers, result } of distinct(choices, (a: Answers) => renderTrees(beside, a))) {
+      for (const path of pathsOf(result).filter((p) => p.startsWith('.github/workflows/'))) {
+        const jobs = (parse(textOf(result, path)) as { jobs: Record<string, Job & { secrets?: unknown }> }).jobs;
+        for (const [name, job] of Object.entries(jobs)) {
+          const workflow = /^plexus-ms\/tooling\/\.github\/workflows\/([^@]+)@/.exec(job.uses ?? '')?.[1];
+          if (!workflow) continue;
+          callers++;
+          const where = `${repo} ${JSON.stringify(answers)}: ${path} job ${name} calls ${workflow}`;
+          const contract = contractOf(workflow);
+          const passed = Object.keys(job.with ?? {});
+          assert.deepEqual(
+            passed.filter((key) => !contract.inputs.includes(key)),
+            [],
+            `${where} with an input it does not declare`,
+          );
+          assert.deepEqual(
+            contract.required.filter((key) => !passed.includes(key)),
+            [],
+            `${where} without an input it requires`,
+          );
+          if (typeof job.secrets === 'object' && job.secrets !== null) {
+            const given = Object.keys(job.secrets);
+            assert.deepEqual(
+              given.filter((key) => !contract.secrets.includes(key)),
+              [],
+              `${where} with a secret it does not declare`,
+            );
+            assert.deepEqual(
+              contract.requiredSecrets.filter((key) => !given.includes(key)),
+              [],
+              `${where} without a secret it requires`,
+            );
+          } else if (job.secrets !== 'inherit')
+            assert.deepEqual(contract.requiredSecrets, [], `${where} without a secret it requires`);
+        }
+      }
+    }
+  }
+  assert.ok(callers > 20, `${callers} callers read`);
 });

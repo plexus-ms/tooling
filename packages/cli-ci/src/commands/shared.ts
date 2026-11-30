@@ -8,7 +8,6 @@ import type { Command } from 'commander';
 import type { RunIdentity } from '../core/destroyInstances.ts';
 import { Exo } from '../core/exoscale.ts';
 import { GitHubRunners } from '../core/github.ts';
-import { type Registry, registryOf } from '../core/registry.ts';
 import { type Settings, settingsOf } from '../core/strategy.ts';
 
 export function need(name: string, env: NodeJS.ProcessEnv = process.env): string {
@@ -34,7 +33,7 @@ export function githubOf(ctx: Context, env: NodeJS.ProcessEnv = process.env): Gi
   return env.RUNNER_TOKEN ? new GitHubRunners(ctx, need('GITHUB_REPOSITORY', env), env.RUNNER_TOKEN) : undefined;
 }
 
-/** The owner of the repo, the prefix of the bucket names. */
+/** The owner of the repo, the default prefix of the image names. */
 export const ownerOf = (repo: string): string => repo.split('/')[0] ?? repo;
 
 /** The option every universal command takes; the environment answers without it. */
@@ -42,7 +41,7 @@ export function withStrategy(command: Command): Command {
   return command.option('--strategy <strategy>', 'github, on-prem or hybrid (default: CI_STRATEGY, else github)');
 }
 
-/** The repo's three answers: --strategy before CI_STRATEGY, then CI_REGISTRY and CI_OVERLAY. */
+/** The repo's two answers: --strategy before CI_STRATEGY, then CI_OVERLAY. */
 export function settings(opts: { strategy?: string }, env: NodeJS.ProcessEnv = process.env): Settings {
   return settingsOf(env, opts.strategy);
 }
@@ -50,9 +49,4 @@ export function settings(opts: { strategy?: string }, env: NodeJS.ProcessEnv = p
 /** Where the published images live: IMAGE_PREFIX, else ghcr.io/<owner of GITHUB_REPOSITORY>. */
 export function imagePrefix(env: NodeJS.ProcessEnv = process.env): string {
   return env.IMAGE_PREFIX || `ghcr.io/${ownerOf(need('GITHUB_REPOSITORY', env))}`;
-}
-
-/** Where the candidates live, from the settings. */
-export function registryFor(s: Settings, env: NodeJS.ProcessEnv = process.env): Registry {
-  return registryOf(s.registry, s.registry === 'ghcr' ? imagePrefix(env) : '');
 }
