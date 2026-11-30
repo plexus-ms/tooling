@@ -8,7 +8,7 @@ const root = process.env.PLX_UMBRELLA_ROOT || fileURLToPath(new URL('../../', im
 const nextConfig: NextConfig = {
   output: 'standalone',
   // The build ID is Turbo's hash of this app's build task, which carries the platform (turbo.json).
-  // A build started outside Turbo, or outside mise, which sets PLX_PLATFORM, would get another ID.
+  // A build started outside Turbo, or outside mise, which sets PLX_PLATFORM, throws here instead.
   generateBuildId: () => {
     const { TURBO_HASH, PLX_PLATFORM } = process.env;
     if (!TURBO_HASH || !PLX_PLATFORM)
