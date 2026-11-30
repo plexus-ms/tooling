@@ -25,7 +25,7 @@
 // build hash: publish builds no image and the deploy restarts nothing. Needs
 // Docker and the network, as the newborns do.
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { born, close, freePort, git, open, put, relock, sh, tryRun } from './helpers.ts';
@@ -142,7 +142,10 @@ interface Run {
 /** The pipeline of a push of `sha` to develop: the jobs of on_push, in their order. */
 async function pipeline(sha: string): Promise<Run> {
   const ci = { GITHUB_SHA: sha, GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'develop' };
-  const test = await step(await checkout(sha), ['mise', 'run', 'test']);
+  const testJob = await checkout(sha);
+  const test = await step(testJob, ['mise', 'run', 'test']);
+  // The test job needs no built app (§ 1.5 of the verbs), a suite's app included.
+  assert.equal(existsSync(join(testJob, 'apps', 'web', '.next', 'standalone')), false, 'the test job built the app');
 
   const planned = await checkout(sha);
   const inventory = join(here, 'operations', 'inventory');
@@ -200,6 +203,23 @@ async function pipeline(sha: string): Promise<Run> {
 
 /** The digest the registry holds under `ref`. */
 const digestOf = async (ref: string) => (await sh('mise', ['exec', CRANE, '--', 'crane', 'digest', ref], here)).trim();
+
+/** The tasks a Turbo dry run of `task` would run, by id: those whose package has the script. */
+async function planned(dir: string, task: string): Promise<string[]> {
+  const out = await step(dir, ['mise', 'exec', '--', 'turbo', 'run', task, '--dry=json']);
+  const dry = JSON.parse(out.slice(out.indexOf('{')));
+  return dry.tasks
+    .filter((t: { command: string }) => t.command !== '<NONEXISTENT>')
+    .map((t: { taskId: string }) => t.taskId)
+    .sort();
+}
+
+test('check and test build no app, a suite’s app included, and e2e builds the app before its suite', async () => {
+  const dir = await checkout(await gitOk(origin, 'rev-parse', 'HEAD'));
+  await step(dir, ['mise', 'run', 'install']);
+  for (const task of ['check', 'test']) assert.ok(!(await planned(dir, task)).includes('@acme/web#build'), task);
+  assert.deepEqual(await planned(dir, 'e2e'), ['@acme/web#build', '@acme/web-e2e#e2e']);
+});
 
 let first: Run;
 let firstSha = '';
