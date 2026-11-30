@@ -1,19 +1,5 @@
-// The suite's global setup: it starts the app as its image runs it, from the directory the app's build leaves, and
-// hands the specs its address. It never builds: `mise e2e` builds the app first, as the suite depends on it.
-//
-// 1. The app is found through the workspace dependency, never by a relative path, and its build output,
-//    `.next/standalone`, must exist; without it the run fails, saying so.
-// 2. Chromium must start from Playwright's shared cache; without it the run fails with the command that installs it.
-// 3. The output is copied to a temporary directory, since a running server writes into its own directory.
-// 4. Where the app's marker states the stateful profile: a throwaway PostgreSQL from the binary the repo pins
-//    (@plexus-ms/test-postgres, at the major PLX_POSTGRES_MAJOR names), a database of its own, the app's `migrate`
-//    run in the copy as the image runs it, and its `seed` run in the app's directory, the development command it is;
-//    each, and the server, gets that database as DATABASE_URL.
-// 5. The standalone server on a free port of 127.0.0.1, ready once /healthz answers. It exits at the end of its
-//    stdin, which this process holds, so that it never outlives this process, however that ends; the database's
-//    supervisor does the same.
-//
-// The returned teardown stops what was started and removes the copy.
+// The suite's global setup: it starts the app's build output as its image runs it, a stateful app's database, migrate
+// and seed first, and hands the specs the address; it never builds, as `mise e2e` builds the app before the suite.
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
@@ -28,6 +14,7 @@ import { chromium } from '@playwright/test';
 const APP = '{{ app }}';
 
 export default async function setup(): Promise<() => Promise<void>> {
+  // Through the workspace dependency, never by a relative path.
   const app = path.dirname(createRequire(import.meta.url).resolve(`${APP}/package.json`));
   const output = path.join(app, '.next', 'standalone');
   if (!existsSync(output))
@@ -48,12 +35,14 @@ export default async function setup(): Promise<() => Promise<void>> {
     for (const stop of stops.reverse()) await stop();
   };
   try {
+    // A copy, since a running server writes into its own directory.
     const copy = await mkdtemp(path.join(tmpdir(), 'plx-e2e-'));
     stops.push(() => rm(copy, { recursive: true, force: true }));
     await cp(output, copy, { recursive: true, verbatimSymlinks: true });
     const server = within(copy, app);
     const env: NodeJS.ProcessEnv = { ...process.env };
     if (await stateful(app)) {
+      // From the binary the repo pins; migrate runs in the copy as the image runs it, seed in the app as a developer does.
       const { createDatabase, startPostgres } = await import('@plexus-ms/test-postgres');
       const postgres = await startPostgres({ major: Number(process.env.PLX_POSTGRES_MAJOR) });
       stops.push(postgres.stop);
@@ -62,6 +51,7 @@ export default async function setup(): Promise<() => Promise<void>> {
       await run(['npm', 'run', 'seed'], app, env);
     }
     const port = await freePort();
+    // The server exits at the end of its stdin, which this process holds, so that it never outlives this process.
     const guard = "process.stdin.on('end', () => process.exit()).resume(); require('./server.js');";
     const started = spawn(process.execPath, ['-e', guard], {
       cwd: server,
@@ -69,8 +59,9 @@ export default async function setup(): Promise<() => Promise<void>> {
       stdio: ['pipe', 'inherit', 'inherit'],
     });
     stops.push(() => end(started));
-    process.env.PLX_E2E_BASE_URL = `http://127.0.0.1:${port}`;
-    await ready(`${process.env.PLX_E2E_BASE_URL}/healthz`, started);
+    const address = `http://127.0.0.1:${port}`;
+    await ready(`${address}/healthz`, started);
+    process.env.PLX_E2E_BASE_URL = address;
   } catch (error) {
     await teardown();
     throw error;
@@ -78,7 +69,7 @@ export default async function setup(): Promise<() => Promise<void>> {
   return teardown;
 }
 
-/** The app's directory in the output, which mirrors the workspace from its root: the shortest end of the app's path that holds the server. */
+/** The app's directory in the output, which mirrors the workspace: the shortest end of the app's path with a server. */
 function within(output: string, app: string): string {
   const parts = app.split(path.sep);
   for (let at = parts.length - 1; at > 0; at--) {
