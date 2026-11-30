@@ -18,5 +18,10 @@ crane = "0.22.1"
 "github:exoscale/cli" = { version = "1.103.2", bin = "exo" }
 
 [settings]
+# Trust for a project's config is the content's, never automatic, never by CI
+# and never by --yes, so only MISE_TRUSTED_CONFIG_PATHS (the job's checkout
+# under _work) loads without a `mise trust`, and no trust mise grants on its
+# own is written where another job sharing mise's directories would read it.
+paranoid = ["config"]
 # The image's mise moves with the image, by its pin: no warning about a newer one in every job's log.
 disable_update_warning = true

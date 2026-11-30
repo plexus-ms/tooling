@@ -15,12 +15,14 @@
 #   the runner       GitHub's Actions runner and the libraries it needs, run
 #                    as the user runner (1001), with sudo where the engine
 #                    allows it (a slot's no-new-privileges does not)
-#   node, pnpm       node from the base; pnpm through corepack, at the
-#                    version a repo's packageManager names
+#   node, pnpm       node from the base; pnpm and yarn through corepack, at
+#                    the version a repo's packageManager names, downloaded
+#                    into ~/.cache/node/corepack
 #   mise             and, from mise.toml beside this file (mise's system
 #                    config), plx-ci at the Plexus version, the vault's CLI,
 #                    gh, crane and exo, the tools the small jobs installed
-#                    for themselves
+#                    for themselves; ci-mise-install beside it is a job's
+#                    mise-action here
 #   docker's client  with buildx, for an image build against a BuildKit
 #                    elsewhere; no daemon, since no job here needs one
 #   packages         git for actions/checkout, jq, unzip, zstd for the cache
@@ -35,7 +37,14 @@
 # both dispatch by the config of the directory a command runs in. A version
 # the image lacks installs into mise's directories under ~/.local/share,
 # ~/.local/state and ~/.cache, which a runner host shares between its slots,
-# all three, so that two jobs installing one version wait on mise's own lock.
+# all three, so that two jobs installing one version wait on mise's own lock;
+# corepack's and Playwright's downloads are shared the same way.
+#
+# mise loads a project's config only under ~/_work, where the runner checks
+# a job's repo out: mise.toml turns on paranoid mode for config, which ends
+# mise's trust of everything under CI and of whatever a command it runs
+# would trust implicitly, and MISE_TRUSTED_CONFIG_PATHS names _work. Any
+# other config is refused at once, with no prompt and no trust recorded.
 #
 # Left out on purpose:
 #
@@ -70,7 +79,7 @@ RUN useradd --create-home --uid 1001 --shell /bin/bash runner \
  && echo "${RUNNER_SHA256}  runner.tgz" | sha256sum -c - \
  && tar -xzf runner.tgz && rm runner.tgz \
  && apt-get update && ./bin/installdependencies.sh && rm -rf /var/lib/apt/lists/* \
- && mkdir -p .local/share/mise .local/state/mise .cache/mise .cache/ms-playwright \
+ && mkdir -p .local/share/mise .local/state/mise .cache/mise .cache/ms-playwright .cache/node/corepack \
  && chown -R runner:runner /home/runner
 
 # renovate: datasource=github-releases depName=docker/cli
@@ -95,9 +104,12 @@ RUN apt-get update \
  && npx --yes "playwright@${PLAYWRIGHT_VERSION}" install-deps chromium \
  && rm -rf /var/lib/apt/lists/* /root/.npm
 
-# corepack's shims for pnpm, which fetch the version a repo names on first use.
+# corepack's shims for pnpm and yarn, which fetch the version a repo names on
+# first use. All of them: a job's own `corepack enable` rewrites only a link
+# that differs, so it then has nothing to write in /usr/local/bin, which the
+# runner user may not.
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-RUN corepack enable pnpm
+RUN corepack enable
 
 # renovate: datasource=github-releases depName=jdx/mise
 ARG MISE_VERSION=v2026.11.8
@@ -106,10 +118,12 @@ RUN curl -fsSL -o /usr/local/bin/mise "https://github.com/jdx/mise/releases/down
  && echo "${MISE_SHA256}  /usr/local/bin/mise" | sha256sum -c - \
  && chmod 0755 /usr/local/bin/mise
 COPY mise.toml /etc/mise/config.toml
+COPY --chmod=0755 ci-mise-install /usr/local/bin/ci-mise-install
 RUN mise install --system && mise reshim --system && rm -rf /root/.cache /root/.local /root/.npm
 # The data directory's shims first, then the system's: either dispatches by
 # the config of the directory a command runs in. A job's checkout is under
-# _work, which mise trusts without asking, as mise-action does on the forge.
+# _work, the one place mise loads a project's config from (above); MISE_YES
+# answers mise's other questions, as mise-action has it on the forge.
 ENV PATH=/home/runner/.local/share/mise/shims:/usr/local/share/mise/shims:$PATH \
     MISE_TRUSTED_CONFIG_PATHS=/home/runner/_work MISE_YES=1
 

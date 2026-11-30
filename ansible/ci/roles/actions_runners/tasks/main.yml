@@ -118,7 +118,7 @@
     owner: "{{ actions_runners_runner_uid }}"
     group: "{{ actions_runners_runner_uid }}"
     mode: "0755"
-  loop: ["", pnpm-store, mise, mise/data, mise/state, mise/cache, ms-playwright]
+  loop: ["", pnpm-store, mise, mise/data, mise/state, mise/cache, corepack, ms-playwright]
 
 - name: Pull the runner image
   when: not actions_runners_image_build

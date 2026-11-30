@@ -10,7 +10,8 @@
 # The caches every slot shares, bind-mounted from CACHE_DIR: the pnpm store;
 # mise's data, state and cache directories, where a repo's pins install (its
 # node, its PostgreSQL), all three so that two jobs installing one version
-# wait on mise's own lock; and Playwright's browsers.
+# wait on mise's own lock; corepack's downloads of pnpm; and Playwright's
+# browsers.
 #
 # From /etc/ci-runner/slot.env: IMAGE and CACHE_DIR; from
 # /etc/ci-runner/size-<size>.env: MEMORY, the container's limit, empty for
@@ -35,6 +36,7 @@ set -- --rm --init --name "ci-runner-$instance" --network host \
   -v "$CACHE_DIR/mise/data:$home/.local/share/mise" \
   -v "$CACHE_DIR/mise/state:$home/.local/state/mise" \
   -v "$CACHE_DIR/mise/cache:$home/.cache/mise" \
+  -v "$CACHE_DIR/corepack:$home/.cache/node/corepack" \
   -v "$CACHE_DIR/ms-playwright:$home/.cache/ms-playwright"
 [ -z "$MEMORY" ] || set -- "$@" --memory "$MEMORY"
 # The host's Connect server, where the role runs one (/etc/ci-runner/connect.env:

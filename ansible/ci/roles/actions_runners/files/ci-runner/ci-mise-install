@@ -1,0 +1,27 @@
+#!/bin/sh
+# What jdx/mise-action does for a job on the forge's runners, for a job in the
+# environment image (the reusable workflows call it where runner.environment
+# is not github-hosted), without what the image already has: no download of
+# mise, and no restore of the forge's cache into mise's directories, which a
+# runner host shares between its slots. In the directory of the repo's
+# config, run as a step:
+#
+#   ci-mise-install [TOOL...]
+#
+# installs the repo's pins, all of them or the TOOLs named, with
+# `mise install`, then hands the later steps the repo's environment the way
+# mise-action does: the values mise marks for redaction masked, every
+# variable of `mise env` but PATH into GITHUB_ENV, and the PATH entries mise
+# manages (the tools' and the config's `_.path`) into GITHUB_PATH, last
+# first, since the runner puts each line it reads in front of the rest.
+set -eu
+: "${GITHUB_ENV:?a step of a GitHub Actions job sets GITHUB_ENV}" "${GITHUB_PATH:?and GITHUB_PATH}"
+
+mise install "$@"
+
+mise env --redacted --json | jq -r '.[] | "::add-mask::" + .'
+# A delimiter no value holds, as the runner's multiline syntax requires.
+delimiter="mise_env_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+mise env --json | jq -r --arg d "$delimiter" \
+  'to_entries[] | select(.key != "PATH") | "\(.key)<<\($d)\n\(.value)\n\($d)"' >>"$GITHUB_ENV"
+mise env --paths | tac >>"$GITHUB_PATH"

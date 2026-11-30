@@ -102,6 +102,7 @@ actions_runners_registry_secret_key: "{{ lookup('env', 'REGISTRY_SECRET_KEY') | 
 # (content-addressed, files added by atomic rename); mise's data, state and
 # cache directories, where a repo's pins the image lacks install, its node
 # and its PostgreSQL among them (mise locks a version while it installs it);
+# corepack's downloads of the pnpm a repo names (each moved into place whole);
 # and Playwright's browsers, whose version follows each repo (Playwright
 # locks the directory while it installs). Nothing prunes them: a version no
 # repo pins any more stays until removed by hand. Owned by the image's
