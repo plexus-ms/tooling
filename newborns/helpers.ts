@@ -158,6 +158,14 @@ export async function tryRun(
   return { ok: code === 0, output: run.output() };
 }
 
+/** git with an identity and no signing, as a newborn has neither; unfailing, as `tryRun` is. */
+export const git = (dir: string, ...args: string[]) =>
+  tryRun(
+    'git',
+    ['-c', 'commit.gpgsign=false', '-c', 'user.name=newborn', '-c', 'user.email=newborn@example.invalid', ...args],
+    dir,
+  );
+
 /** Runs a command that must succeed; its output goes with the error otherwise. */
 export async function sh(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {}): Promise<string> {
   const ran = await tryRun(command, args, cwd, env);

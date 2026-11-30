@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { born, close, type Launched, launch, open, pass, put, relock, sh, tryRun } from './helpers.ts';
+import { born, close, git, type Launched, launch, open, pass, put, relock, sh, tryRun } from './helpers.ts';
 
 const SHARED = { PLAYWRIGHT_BROWSERS_PATH: join(import.meta.dirname, '..', 'node_modules', '.cache', 'ms-playwright') };
 
@@ -28,13 +28,11 @@ before(async () => {
 });
 after(close);
 
-/** git with an identity and no signing, as a newborn has neither. */
-const git = (dir: string, ...args: string[]) =>
-  sh(
-    'git',
-    ['-c', 'commit.gpgsign=false', '-c', 'user.name=newborn', '-c', 'user.email=newborn@example.invalid', ...args],
-    dir,
-  );
+/** `git` that must succeed. */
+async function gitOk(dir: string, ...args: string[]): Promise<void> {
+  const ran = await git(dir, ...args);
+  assert.ok(ran.ok, ran.output);
+}
 
 /** What the stateful app's author writes: a migrate and a seed, run with the database in DATABASE_URL, and a page that reads it. */
 function authored(app: string): void {
@@ -81,15 +79,15 @@ async function newborn(profile: string, answers: Record<string, string> = {}): P
     });
   }
   await relock(dir);
-  await git(dir, 'add', '-A');
-  await git(dir, 'commit', '--no-verify', '-q', '-m', 'born');
+  await gitOk(dir, 'add', '-A');
+  await gitOk(dir, 'commit', '--no-verify', '-q', '-m', 'born');
   return dir;
 }
 
 /** A fresh clone of `dir`, its tools installed, as a checkout on another machine. */
 async function fresh(dir: string, name: string): Promise<string> {
   const clone = join(here, name);
-  await git(here, 'clone', '-q', dir, clone);
+  await gitOk(here, 'clone', '-q', dir, clone);
   await sh('sh', ['-c', 'mise trust && mise install'], clone);
   return clone;
 }
@@ -164,13 +162,13 @@ describe('a repo with a stateless app and its suite', () => {
       assert.ok(first[e2e] && first[build], JSON.stringify(first));
       const spec = join(clone, 'e2e', 'stateless', 'specs', 'home.spec.ts');
       put(clone, { 'e2e/stateless/specs/home.spec.ts': `${readFileSync(spec, 'utf8')}// edited\n` });
-      await git(clone, 'add', '-A');
+      await gitOk(clone, 'add', '-A');
       const specEdited = await hashes(clone, '@acme/stateless-e2e');
       assert.notEqual(specEdited[e2e], first[e2e]);
       assert.equal(specEdited[build], first[build]);
       const page = join(clone, 'apps', 'stateless', 'src', 'app', 'page.tsx');
       put(clone, { 'apps/stateless/src/app/page.tsx': `${readFileSync(page, 'utf8')}// edited\n` });
-      await git(clone, 'add', '-A');
+      await gitOk(clone, 'add', '-A');
       const appEdited = await hashes(clone, '@acme/stateless-e2e');
       assert.notEqual(appEdited[e2e], specEdited[e2e]);
       assert.notEqual(appEdited[build], specEdited[build]);
