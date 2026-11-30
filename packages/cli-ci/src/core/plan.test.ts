@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { Context } from '@plexus-ms/lib';
 import { REPO } from '../testing/checkout.ts';
 import { fakeIo, notThere, type Tree } from '../testing/fakeIo.ts';
-import { deployLegsOf, environmentOf, hashesOf, legsOf, plan, readHashes } from './plan.ts';
+import { appsOf, deployLegsOf, environmentOf, hashesOf, imageContextOf, legsOf, plan, readHashes } from './plan.ts';
 
 const dryRun = JSON.stringify({
   tasks: [
@@ -14,6 +14,31 @@ const dryRun = JSON.stringify({
     { taskId: '@acme/solver#build', package: '@acme/solver', hash: '9e1d', command: 'make' },
     { taskId: '@acme/stub#build', package: '@acme/stub', hash: 'aaaa', command: '<NONEXISTENT>' },
     { taskId: '@other/x#build', package: '@other/x', hash: 'ffff', command: 'x' },
+    // The e2e tasks of the same dry run: a suite is a package whose e2e task waits for the app's build.
+    {
+      taskId: '@acme/website-e2e#e2e',
+      package: '@acme/website-e2e',
+      hash: 'e2e1',
+      command: 'playwright test',
+      directory: 'e2e/website',
+      dependencies: ['@acme/website#build'],
+    },
+    {
+      taskId: '@acme/website#e2e',
+      package: '@acme/website',
+      hash: 'e2e2',
+      command: '<NONEXISTENT>',
+      directory: 'apps/website',
+      dependencies: ['@acme/my-lib#build'],
+    },
+    {
+      taskId: '@acme/tools#e2e',
+      package: '@acme/tools',
+      hash: 'e2e3',
+      command: '<NONEXISTENT>',
+      directory: 'e2e/tools',
+      dependencies: ['@acme/my-app#build'],
+    },
   ],
 });
 const packages = { website: '@acme/website', 'my-app': '@acme/my-app', solver: '@acme/solver' };
@@ -28,11 +53,12 @@ function narrated(ctx: Context): string {
   return chunks.join('');
 }
 
-test('hashesOf keeps the build hash of each app’s package and nothing else', () => {
+test('hashesOf keeps the build hash of each app’s package, and the directory of the suite whose e2e waits for that build', () => {
+  // The rule `mise run e2e <app>` follows too: Turbo's graph, never a directory's name.
   assert.deepEqual(hashes, [
-    { app: 'website', hash: '0f2a' },
-    { app: 'my-app', hash: 'c51b' },
-    { app: 'solver', hash: '9e1d' },
+    { app: 'website', hash: '0f2a', suite: 'e2e/website' },
+    { app: 'my-app', hash: 'c51b', suite: '' },
+    { app: 'solver', hash: '9e1d', suite: '' },
   ]);
   assert.deepEqual(hashesOf(dryRun, { nope: '@acme/nope', stub: '@acme/stub' }), []);
 });
@@ -47,9 +73,9 @@ test('readHashes runs the dry run of build with the Turbo the lockfile has, in t
   });
   const env = { PLX_PLATFORM: 'linux-x64' };
   assert.deepEqual(await readHashes(new Context({}, io), '/repo', ['website'], env), [
-    { app: 'website', hash: '0f2a' },
+    { app: 'website', hash: '0f2a', suite: 'e2e/website' },
   ]);
-  assert.deepEqual(seen, [{ cwd: '/repo', args: ['--yes', 'turbo@2.11.13', 'run', 'build', '--dry-run=json'] }]);
+  assert.deepEqual(seen, [{ cwd: '/repo', args: ['--yes', 'turbo@2.11.13', 'run', 'build', 'e2e', '--dry-run=json'] }]);
 });
 
 test('readHashes refuses to run without PLX_PLATFORM, which no build lacks, and runs nothing', async () => {
@@ -178,4 +204,21 @@ test('with an environment the plan adds the deploys of the apps with a target th
   );
   assert.equal(result.environment, 'staging');
   assert.deepEqual(result.deploys, [{ app: 'my-app', host: 'ssh://plexus@host-a', image: 'ghcr.io/acme/my-app:abc' }]);
+});
+
+test('the apps are the directories under apps/, and a checkout without apps/ says so in one line', async () => {
+  assert.deepEqual(await appsOf(new Context({}, fakeIo(REPO)), '/repo'), ['my-app', 'solver', 'website']);
+  await assert.rejects(appsOf(new Context({}, fakeIo({ repo: {} })), '/repo'), (error: Error) => {
+    assert.equal(error.message, '/repo has no apps/: the plan reads the apps of an app repo there');
+    return true;
+  });
+});
+
+test('an app without a marker builds from a pruned context; a marker that does not parse is an error that names it', async () => {
+  const tree = structuredClone(REPO);
+  const apps = (tree.repo as Tree).apps as Tree;
+  delete (apps.website as Tree)['PLEXUS.md'];
+  assert.equal(await imageContextOf(new Context({}, fakeIo(tree)), '/repo', 'website'), 'pruned');
+  (apps.website as Tree)['PLEXUS.md'] = '---\ntemplates: [app-nextjs\n  - nope\n---\n';
+  await assert.rejects(imageContextOf(new Context({}, fakeIo(tree)), '/repo', 'website'), /apps\/website\/PLEXUS\.md/);
 });
