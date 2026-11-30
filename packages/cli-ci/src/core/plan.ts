@@ -6,19 +6,21 @@
 // or the image is there and publish adds the commit's tag; what publish makes
 // it from, `output`, the directory the app's build leaves (an app from
 // app-nextjs, by its marker), or `pruned`, a pruned context its Dockerfile
-// builds itself from (§ 4 PLX-Delivery); the directory of the app's E2E
-// suite, empty for none, for the large job's browser; and `large`, whether
-// the app gets a large job, its e2e job. A suite is what `mise run e2e <app>`
-// runs: a package whose e2e task Turbo has wait for the app's build.
+// builds itself from (§ 4 PLX-Delivery); the directories of the app's E2E
+// suites, none or several, for the large job's browsers; and `large`, whether
+// the app gets a large job, its e2e job. The suites are what `mise run e2e
+// <app>` runs: the packages whose e2e task Turbo has wait for the app's build.
 //
 // An app's large job has work when a task it would run is a MISS in the
-// trusted cache and its result is needed. The suite's e2e, where the app has a
-// suite, is always needed; the app's build output is needed when the app has
-// a suite, which starts it, and when the image is missing and is built from
-// the output, which publish restores. So an app with a suite gets a large job
-// when its build or its suite's e2e is a MISS; one without a suite, built from
-// the output, when its image is missing and its build is a MISS; one with a
-// Dockerfile of its own and no suite never, since its publish builds itself.
+// trusted cache and its result is needed. The e2e of each of the app's suites
+// is always needed; the app's build output is needed when the app has one or
+// more suites, which start it, and when the image is missing and is built from
+// the output, which publish restores. So an app with suites gets a large job
+// when its build or the e2e of any of its suites is a MISS; one without a
+// suite, built from the output, when its image is missing and its build is a
+// MISS; one with a Dockerfile of its own and no suite never, since its publish
+// builds itself. A MISS is Turbo's word: an entry not found, or a cache that
+// did not answer for it, and the plan's line for the app says no more.
 // A task the package does not define (`<NONEXISTENT>`) is no MISS that asks
 // for a job. What the plan cannot find out counts as work: without a turbow
 // to name the cache, with the cache `none` or no cache step, with a dry run
@@ -60,19 +62,21 @@ import { parseAllDocuments } from 'yaml';
 import { craneDigest, imageName } from './registry.ts';
 import { runnerOf, type Strategy } from './strategy.ts';
 
-/** Whether the trusted cache holds an app's build, and its suite's e2e (true where it has no suite: nothing to hold). */
+/** Whether the trusted cache holds an app's build, and the e2e of every one of its suites (true where it has none). */
 export interface Cached {
   build: boolean;
   e2e: boolean;
 }
 
-/** One app's build hash, Turbo's hash of its package's build task, the directory of its E2E suite, and what the cache holds. */
+/** One app's build hash, Turbo's hash of its package's build task, the directories of its E2E suites, and what the cache holds. */
 export interface Hash {
   app: string;
   hash: string;
-  suite: string;
-  /** Absent where the dry run said nothing of the cache: every task unknown. */
+  suites: string[];
+  /** Absent where the dry run said nothing of the cache for one of these tasks: every one of them unknown. */
   cached?: Cached;
+  /** With `cached`: whether the cache holds each task, `build` and each suite's directory, in that order. */
+  hits?: Record<string, boolean>;
 }
 
 /** Turbo's marker for a task whose script the package does not define. */
@@ -99,9 +103,10 @@ function tasksOf(dryRun: string): { tasks: DryTask[]; unknown?: string } {
 
 /**
  * The build hashes from Turbo's dry run (`turbo run build e2e --dry-run=json`),
- * per app, by its package's name; the directory of the first package whose
- * e2e task waits for that build; and whether the cache holds the two, where
- * the dry run gives both a cache status.
+ * per app, by its package's name; the directories of the packages whose e2e
+ * task waits for that build, its suites, sorted; and whether the cache holds
+ * the build and each suite's e2e, where the dry run gives every one of them a
+ * cache status.
  */
 export function hashesOf(dryRun: string, packages: Record<string, string>): Hash[] {
   const { tasks } = tasksOf(dryRun);
@@ -111,11 +116,15 @@ export function hashesOf(dryRun: string, packages: Record<string, string>): Hash
     const suites = tasks
       .filter((t) => t.taskId.endsWith('#e2e') && t.dependencies?.includes(build.taskId))
       .sort((x, y) => (x.directory ?? '').localeCompare(y.directory ?? ''));
-    const suite = suites[0];
     const hit = (t: DryTask) => t.cache?.status === 'HIT';
-    const known = told(build) && (!suite || told(suite));
-    const cached = known ? { cached: { build: hit(build), e2e: suite ? hit(suite) : true } } : {};
-    return [{ app, hash: build.hash, suite: suite?.directory ?? '', ...cached }];
+    const known = told(build) && suites.every(told);
+    const cached = known
+      ? {
+          cached: { build: hit(build), e2e: suites.every(hit) },
+          hits: Object.fromEntries([['build', hit(build)], ...suites.map((t) => [t.directory ?? t.taskId, hit(t)])]),
+        }
+      : {};
+    return [{ app, hash: build.hash, suites: suites.map((t) => t.directory ?? ''), ...cached }];
   });
 }
 
@@ -158,6 +167,9 @@ export async function turboOf(ctx: Context, dir: string): Promise<string> {
   throw new UsageError('pnpm-lock.yaml locks no turbo for the workspace root, which the repo’s verbs run');
 }
 
+/** A hash with nothing known of the cache. */
+const forgotten = ({ cached: _, hits: __, ...hash }: Hash): Hash => hash;
+
 /** The hashes, and why the plan could not ask the trusted cache, empty where it could. */
 export interface Hashes {
   hashes: Hash[];
@@ -186,7 +198,7 @@ export async function readHashes(
   const dry = ['run', 'build', 'e2e', '--dry-run=json'];
   const unasked = async (why: string): Promise<Hashes> => {
     const out = await ctx.read('npx', ['--yes', turbo, ...dry], { cwd: dir, env });
-    return { hashes: hashesOf(out, packages).map(({ cached: _, ...hash }) => hash), why };
+    return { hashes: hashesOf(out, packages).map(forgotten), why };
   };
   try {
     await ctx.readFile(`${dir}/turbow`);
@@ -211,7 +223,7 @@ export async function readHashes(
     const line = await said();
     const without = /^without a remote cache: (.*)$/.exec(line)?.[1];
     const why = without ?? (await unavailable());
-    if (why !== undefined) return { hashes: hashesOf(out, packages).map(({ cached: _, ...h }) => h), why };
+    if (why !== undefined) return { hashes: hashesOf(out, packages).map(forgotten), why };
     const { unknown } = tasksOf(out);
     if (unknown !== undefined)
       return {
@@ -221,7 +233,12 @@ export async function readHashes(
     return { hashes: hashesOf(out, packages), why: '' };
   } catch (error) {
     if (!(error instanceof ExecError)) throw error;
-    return unasked((await said()) || `turbow failed: ${error.message.split('\n')[0]}`);
+    // turbow's own words, its last line: the reason it gives, or what failed under it.
+    const last = (await lines())
+      .filter((l) => l.trim() !== '')
+      .at(-1)
+      ?.replace(/^turbow:\s*/, '');
+    return unasked(`turbow failed: ${last ?? error.message.split('\n')[0]}`);
   } finally {
     await ctx.stage(step('rm', ['-rf', shim]));
   }
@@ -259,8 +276,8 @@ export interface Leg {
   hash: string;
   /** The runner the app's e2e job asks for. */
   runner: string;
-  /** The directory of the app's E2E suite, empty for none. */
-  suite: string;
+  /** The directories of the app's E2E suites, none for none. */
+  suites: string[];
   /** What publish makes the image from. */
   context: ImageContext;
   /** The forge's registry lacks `build-<hash>`: publish builds the image; else it tags the one there. */
@@ -287,7 +304,7 @@ export function legsOf(
     const found = hashes.find((h) => h.app === app);
     if (!found) throw new UsageError(`no build hash for ${app}; is it an app package of the workspace?`);
     const runner = runnerOf(strategy, 'large', `exo-large-${run.runId}-${app}-${run.attempt}`);
-    return { app, hash: found.hash, runner, suite: found.suite };
+    return { app, hash: found.hash, runner, suites: found.suites };
   });
 }
 
@@ -349,9 +366,9 @@ export async function plan(ctx: Context, dir: string, options: PlanOptions): Pro
     const build = (await craneDigest(ctx, ref)) === undefined;
     ctx.say(`${leg.app}: ${ref} ${build ? 'is missing; publish builds it' : 'exists; publish tags it'}`);
     const context = await imageContextOf(ctx, dir, leg.app);
-    const cached = hashes.find((h) => h.app === leg.app)?.cached;
-    const large = hasWork({ suite: leg.suite, context, build }, cached);
-    ctx.say(`${leg.app}: ${holds(leg.suite, cached)}; ${large ? 'a large job' : 'no large job'}`);
+    const found = hashes.find((h) => h.app === leg.app);
+    const large = hasWork({ suites: leg.suites, context, build }, found?.cached);
+    ctx.say(`${leg.app}: ${holds(found?.hits)}; ${large ? 'a large job' : 'no large job'}`);
     result.legs.push({ ...leg, context, build, large });
   }
   if (options.deploy?.environment) {
@@ -364,20 +381,22 @@ export async function plan(ctx: Context, dir: string, options: PlanOptions): Pro
 }
 
 /** Whether an app's large job has work (see the top): a task it would run is a MISS, or unknown, and its result is needed. */
-export function hasWork(leg: Pick<Leg, 'suite' | 'context' | 'build'>, cached: Cached | undefined): boolean {
+export function hasWork(leg: Pick<Leg, 'suites' | 'context' | 'build'>, cached: Cached | undefined): boolean {
   const buildMiss = !cached?.build;
-  if (leg.suite) return buildMiss || !cached?.e2e;
+  if (leg.suites.length > 0) return buildMiss || !cached?.e2e;
   return leg.context === 'output' && leg.build && buildMiss;
 }
 
-/** What the trusted cache holds of an app, as the plan says it. */
-function holds(suite: string, cached: Cached | undefined): string {
-  if (!cached) return 'the trusted cache was not asked';
-  if (!suite) return `the trusted cache ${cached.build ? 'holds' : 'lacks'} its build`;
-  if (cached.build && cached.e2e) return 'the trusted cache holds its build and its suite’s e2e';
-  if (cached.build) return 'the trusted cache holds its build, not its suite’s e2e';
-  if (cached.e2e) return 'the trusted cache holds its suite’s e2e, not its build';
-  return 'the trusted cache holds neither its build nor its suite’s e2e';
+/**
+ * What the dry run said of an app's tasks, as the plan says it: Turbo's HIT or
+ * MISS for each, a MISS being an entry not found, or a cache that did not
+ * answer for it (a server that answers 500 gives a MISS without a warning).
+ */
+function holds(hits: Record<string, boolean> | undefined): string {
+  if (!hits) return 'the trusted cache was not asked';
+  const said = Object.entries(hits).map(([task, hit]) => `${task} ${hit ? 'HIT' : 'MISS'}`);
+  const miss = Object.values(hits).includes(false) ? ' (a MISS: not found, or not answered)' : '';
+  return `in the trusted cache, ${said.join(', ')}${miss}`;
 }
 
 /** The outputs of a plan for the workflow: the large jobs' matrix, every app for publish, the deploys, the environment. */

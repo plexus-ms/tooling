@@ -19,9 +19,10 @@ name: _e2e
 #
 # An app gets an e2e job where it has work: the plan asks the trusted cache,
 # in its dry run, whether it holds the tasks the job would run, and gives the
-# job to an app with a suite whose build or suite's e2e is a MISS, and to an
-# app without a suite, built from the output, whose image is missing and whose
-# build is a MISS; an app with a Dockerfile of its own and no suite gets none
+# job to an app with suites whose build or the e2e of any of whose suites is a
+# MISS, and to an app without a suite, built from the output, whose image is
+# missing and whose build is a MISS; an app with a Dockerfile of its own and
+# no suite gets none
 # (plx-ci's core/plan.ts states the rule). What the plan cannot find out, as
 # where the cache step announced no server or a pull request from a fork has
 # no secrets, counts as work, and its log says why. A run in which no app has
@@ -34,8 +35,11 @@ name: _e2e
 #
 # The plan job is within § 5.3: it starts the trusted cache alone, and its dry
 # run only asks it, a HEAD request per task, restoring and writing nothing; it
-# installs no package, runs no verb, check or test, and builds nothing, so no
-# output of any cache enters its tree, and its result is hashes and statuses.
+# installs mise's tools (node, plx-ci) and no package of the repo, runs no
+# verb, check or test, and builds nothing, so no output of any cache enters
+# its tree, and its result is hashes and statuses. It runs the checkout's
+# ./turbow, which names the trusted cache, with the server's address and the
+# job's token in its environment.
 #
 # The e2e job neither checks
 # nor tests (the test job did) and reaches the trusted cache alone, from a
@@ -381,15 +385,17 @@ jobs:
           APP: ${{ matrix.app }}
           NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${{ steps.key.outputs.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY }}
         run: mise run build "$APP"
-      # Chromium at the version the suite's Playwright pins, into the cache
-      # the medium and large slots share; with its system libraries on the
-      # forge's runners (the environment image carries them).
-      - name: The suite's browser
-        if: ${{ matrix.suite != '' }}
+      # Chromium at the version each suite's Playwright pins, in each suite's
+      # directory, since two suites may pin two versions, whose browsers
+      # differ; into the cache the medium and large slots share; with its
+      # system libraries on the forge's runners (the environment image carries
+      # them).
+      - name: The suites' browsers
+        if: ${{ join(matrix.suites, '') != '' }}
         env:
-          SUITE: ${{ matrix.suite }}
+          SUITES: ${{ join(matrix.suites, ' ') }}
           WITH_DEPS: ${{ runner.environment == 'github-hosted' && 'yes' || '' }}
-        run: cd "$SUITE" && pnpm exec playwright install ${WITH_DEPS:+--with-deps} chromium
+        run: for suite in $SUITES; do (cd "$suite" && pnpm exec playwright install ${WITH_DEPS:+--with-deps} chromium); done
       - name: E2E
         env:
           APP: ${{ matrix.app }}

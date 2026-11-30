@@ -80,7 +80,7 @@ export function register(program: Command): void {
         [
           ...r.legs.map(
             (l) =>
-              `${l.large ? `e2e ${l.runner}` : 'no e2e'} ${l.app} ${l.hash} ${l.suite || '(no suite)'}; publish ${l.build ? `builds from ${l.context === 'output' ? 'the build output' : 'a pruned context'}` : 'tags'}`,
+              `${l.large ? `e2e ${l.runner}` : 'no e2e'} ${l.app} ${l.hash} ${l.suites.join(' ') || '(no suite)'}; publish ${l.build ? `builds from ${l.context === 'output' ? 'the build output' : 'a pruned context'}` : 'tags'}`,
           ),
           ...r.deploys.map((l) => `deploy ${l.app} ${l.host} ${l.image}`),
         ].join('\n'),
