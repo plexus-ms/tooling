@@ -403,7 +403,8 @@ test('PLX-Repo/Hooks: a hook name inside a string, or as a step of another hook,
     'a step of that name',
   );
   assert.deepEqual(await hooksOver(PKL(`${commit}  ["s"] { check = "http://x" }\n  ["pre-push"] ${STEP}`)), []);
-  assert.deepEqual(await hooksOver(`["pre-push"] ${STEP}\n${PKL(commit)}`), noPush, 'outside the hooks block');
+  const other = `other {\n  ["pre-push"] ${STEP}\n}\n${PKL(commit)}`;
+  assert.deepEqual(await hooksOver(other), noPush, 'a key of another block');
 });
 
 // --- compose's spellings -----------------------------------------------------------
