@@ -3,7 +3,7 @@ name: _publish-deploy
 # Mounts publish and deploy for an app repo (§§ 1, 2, 4 and 8 PLX-Delivery):
 # every app's image under its commit in the forge's registry, then each
 # deployed into the run's environment. The tenant's on_push.yml runs it on a
-# push to an environment branch after _test.yml and _e2e.yml, whose jobs it
+# push to an environment branch after _check.yml and _e2e.yml, whose jobs it
 # needs, and hands it what the plan of _e2e.yml said: the apps, the
 # environment, and where each app deploys.
 #

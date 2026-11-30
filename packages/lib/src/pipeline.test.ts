@@ -55,7 +55,7 @@ test('an app repo’s on_commit runs the test job alone', async () => {
   for (const ci_strategy of STRATEGIES) {
     const jobs = await jobsOf({ ci_strategy }, 'on_commit');
     assert.deepEqual(Object.keys(jobs), ['test']);
-    assert.equal(called(jobs.test), '_test.yml');
+    assert.equal(called(jobs.test), '_check.yml');
     assert.equal(jobs.test?.with?.tasks ?? 'test', 'test');
   }
 });
@@ -64,7 +64,7 @@ test('an app repo’s on_pr runs test, then e2e per app, and publishes and deplo
   for (const ci_strategy of STRATEGIES) {
     const jobs = await jobsOf({ ci_strategy }, 'on_pr');
     assert.deepEqual(Object.keys(jobs), ['test', 'e2e']);
-    assert.equal(called(jobs.test), '_test.yml');
+    assert.equal(called(jobs.test), '_check.yml');
     assert.equal(called(jobs.e2e), '_e2e.yml');
     assert.deepEqual(needsOf(jobs.e2e), ['test']);
     assert.notEqual(jobs.e2e?.with?.deploy, true);
@@ -75,7 +75,7 @@ test('an app repo’s on_push runs test, e2e per app, then publish and deploy, w
   for (const display_versions of [false, true]) {
     const jobs = await jobsOf({ display_versions }, 'on_push');
     assert.deepEqual(Object.keys(jobs), ['test', 'e2e', 'publish-deploy']);
-    assert.equal(called(jobs.test), '_test.yml');
+    assert.equal(called(jobs.test), '_check.yml');
     assert.equal(called(jobs.e2e), '_e2e.yml');
     assert.deepEqual(needsOf(jobs.e2e), ['test']);
     assert.equal(jobs.e2e?.with?.deploy, true);
@@ -92,12 +92,12 @@ test('an app repo’s on_push runs test, e2e per app, then publish and deploy, w
 
 test('a package repo’s on_pr is test and the changeset guard, its on_push test then publish', async () => {
   const pr = await jobsOf({ publishes_packages: true }, 'on_pr');
-  assert.equal(called(pr.test), '_test.yml');
+  assert.equal(called(pr.test), '_check.yml');
   assert.equal(pr.test?.with?.tasks, 'test');
   assert.ok('changeset-status' in pr);
   const push = await jobsOf({ publishes_packages: true }, 'on_push');
   assert.deepEqual(Object.keys(push), ['test', 'publish']);
-  assert.equal(called(push.test), '_test.yml');
+  assert.equal(called(push.test), '_check.yml');
   assert.equal(called(push.publish), '_publish-package.yml');
   assert.deepEqual(needsOf(push.publish), ['test']);
 });
@@ -119,12 +119,12 @@ const caches = (job: Job | undefined): unknown[] =>
 /** The command lines of a job's steps, joined. */
 const runs = (job: Job | undefined): string => (job?.steps ?? []).map((s) => s.run ?? '').join('\n');
 
-test('_test.yml runs the repo’s test on a medium runner with the shared cache', () => {
-  const workflow = reusable('_test.yml');
+test('_check.yml runs the repo’s test on a medium runner with the shared cache', () => {
+  const workflow = reusable('_check.yml');
   assert.equal(workflow.on.workflow_call.inputs.tasks?.default, 'test');
   assert.equal(workflow.on.workflow_call.inputs.size?.default, 'medium');
-  assert.deepEqual(Object.keys(workflow.jobs), ['test']);
-  assert.deepEqual(caches(workflow.jobs.test), ['shared']);
+  assert.deepEqual(Object.keys(workflow.jobs), ['check']);
+  assert.deepEqual(caches(workflow.jobs.check), ['shared']);
 });
 
 test('_e2e.yml plans, then per app builds the app and runs its suites on a large runner with the trusted cache alone', () => {

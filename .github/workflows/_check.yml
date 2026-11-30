@@ -1,4 +1,4 @@
-name: _test
+name: _check
 
 # Mounts the test job (§§ 1 and 2 PLX-Delivery): the repo's own mise tasks,
 # by default `test`, which runs `check` first, repo-wide, on a medium runner,
@@ -61,7 +61,7 @@ on:
 # have to name the larger set, and every caller would then have to grant it.
 
 jobs:
-  test:
+  check:
     runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || format('ci-{0}', inputs.size) }}
     steps:
       - uses: actions/checkout@v7

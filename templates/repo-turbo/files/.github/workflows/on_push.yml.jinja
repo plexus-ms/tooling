@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   test:
-    uses: plexus-ms/tooling/.github/workflows/_test.yml@0.133.0
+    uses: plexus-ms/tooling/.github/workflows/_check.yml@0.133.0
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
       tasks: test{% endraw %}{% if private_packages_scope %}
@@ -64,7 +64,7 @@ jobs:
     concurrency:
       group: on_push-test-${{ github.ref }}
       cancel-in-progress: true
-    uses: plexus-ms/tooling/.github/workflows/_test.yml@0.133.0
+    uses: plexus-ms/tooling/.github/workflows/_check.yml@0.133.0
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}{% endraw %}{% if private_packages_scope %}
       private-packages: true{% endif %}{% raw %}

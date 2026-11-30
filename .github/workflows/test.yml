@@ -1,7 +1,7 @@
 name: test
 
 # Mounts the verbs on this repo's own events (§ 2 PLX-Delivery), through this
-# repo's own reusable _test.yml with the verbs as its tasks: `test` on every
+# repo's own reusable _check.yml with the verbs as its tasks: `test` on every
 # push, which includes `check` (`mise test` runs it first) and is the same
 # `mise test` the pre-push hook runs, and on a pull request `test`, then `e2e`,
 # the newborn tests, which need the network, a local registry and Docker. The
@@ -24,6 +24,6 @@ concurrency:
 
 jobs:
   test:
-    uses: ./.github/workflows/_test.yml
+    uses: ./.github/workflows/_check.yml
     with:
       tasks: ${{ github.event_name == 'pull_request' && 'test e2e' || 'test' }}

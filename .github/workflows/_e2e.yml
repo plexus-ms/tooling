@@ -4,7 +4,7 @@ name: _e2e
 # in front of it: per app, on a large runner, the app's build and the suites
 # that need it, the repo's own `mise run build <app>`, then `mise run e2e
 # <app>`, against the trusted cache. The tenant's on_pr.yml and on_push.yml
-# run it after _test.yml, which gates it: a commit that fails its test plans,
+# run it after _check.yml, which gates it: a commit that fails its test plans,
 # builds and launches nothing. The logic is plx-ci's (@plexus-ms/cli-ci,
 # pinned in the caller's mise.toml) and the repo's verbs; every step here is
 # one invocation.

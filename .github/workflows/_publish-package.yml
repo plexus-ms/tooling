@@ -6,7 +6,7 @@ name: _publish-package
 # push that merges that PR it publishes. To npm that is token-less through
 # OIDC trusted publishing, with provenance; to the forge's package registry,
 # where a tenant keeps its private packages, with the job's own token. The
-# caller runs this after _test.yml in the same run; the verb does not check
+# caller runs this after _check.yml in the same run; the verb does not check
 # again.
 #
 # With `snapshot`, nothing is versioned on the trunk: the pending changesets
