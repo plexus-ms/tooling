@@ -183,9 +183,11 @@
 - name: The BuildKit service
   ansible.builtin.include_tasks: buildkit.yml
 
-# What a slot's container is made of: the image for every slot and the
-# cache directory a medium or large slot mounts from, the memory limit per
-# size. ci-runner-slot reads both at the start of
+# What a slot's container is made of: the image for every slot, the
+# cache directory a medium or large slot mounts from, and where the host's
+# BuildKit service listens, which every slot's jobs are told as BUILDKIT_HOST
+# (a publish builds through it), from the one variable the service's
+# configuration takes its port from; the memory limit per size. ci-runner-slot reads both at the start of
 # a container, and the JIT script reads where to register, so a change to any
 # of them restarts the slots (the handler): a job in flight on this host
 # fails and is run again by hand, which a configure run on a runner host
@@ -200,6 +202,7 @@
     content: |
       IMAGE={{ actions_runners_image }}
       CACHE_DIR={{ actions_runners_cache_dir }}
+      BUILDKIT_HOST=tcp://127.0.0.1:{{ actions_runners_buildkit_port }}
   notify: Restart the slots
 
 - name: Write each size's limit

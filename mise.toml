@@ -171,7 +171,7 @@ hide = true
 run = "pnpm plx doctor"
 
 [tasks.check-ops]
-description = "actionlint over the workflows; ansible-lint over the collections (their Galaxy dependencies installed on first use), a syntax check of their playbooks and of a playbook that lists every role; the runner image on the apps' runtime base; what each size of slot mounts"
+description = "actionlint over the workflows; ansible-lint over the collections (their Galaxy dependencies installed on first use), a syntax check of their playbooks and of a playbook that lists every role; the runner image on the apps' runtime base; what each size of slot mounts, and that every slot is told where the BuildKit service listens"
 hide = true
 run = [
     'actionlint',
@@ -182,6 +182,7 @@ run = [
     './tests/all-roles-listed.sh',
     './tests/runner-image-base.sh',
     './tests/runner-slot-mounts.sh',
+    './tests/runner-slot-buildkit.sh',
 ]
 # ANSIBLE_HOME keeps ansible-lint's cache and every collections path inside the
 # project, so a plexus.* collection installed user-wide (a tenant's pin) never
