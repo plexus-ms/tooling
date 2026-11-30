@@ -162,10 +162,17 @@ jobs:
             echo "With the service account."
           fi
       - uses: actions/checkout@v7
+      # mise and the repo's pins: on the forge's runners from mise-action; in the
+      # environment image of a slot or an instance (actions_runners), which
+      # carries mise and the common tools, the pins it lacks install here.
       - uses: jdx/mise-action@v5
-        if: ${{ inputs.tooling-ref == '' }}
+        if: ${{ inputs.tooling-ref == '' && runner.environment == 'github-hosted' }}
         with:
           install_args: node npm:@plexus-ms/cli-ci
+      - if: ${{ inputs.tooling-ref == '' && runner.environment != 'github-hosted' }}
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: mise install node npm:@plexus-ms/cli-ci
       - uses: actions/checkout@v7
         if: ${{ inputs.tooling-ref != '' }}
         with:
@@ -224,17 +231,17 @@ jobs:
       - name: Read the relay's port from the vault
         if: ${{ inputs.strategy == 'hybrid' }}
         run: echo "SMTP_PORT=$(op read "op://${VAULT}/smtp-relay/port")" >> "$GITHUB_ENV"
-      # Into the job's home, not /usr/local: a small or medium slot of a runner
-      # host (actions_runners) runs with no-new-privileges, so sudo is no option.
+      # On the forge's runners only: the environment image of a slot or an
+      # instance carries it (actions_runners).
       - name: Install exo
-        if: ${{ inputs.strategy == 'hybrid' }}
+        if: ${{ runner.environment == 'github-hosted' && inputs.strategy == 'hybrid' }}
         run: |
           mkdir -p "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           curl -fsSL "https://github.com/exoscale/cli/releases/download/v${EXO_VERSION}/exoscale-cli_${EXO_VERSION}_linux_amd64.tar.gz" | tar -xz -C "$HOME/.local/bin" exo
-      # Into the job's home, not /usr/local: a small or medium slot of a runner
-      # host (actions_runners) runs with no-new-privileges, so sudo is no option.
+      # On the forge's runners only: the environment image of a slot or an
+      # instance carries it (actions_runners).
       - name: Install crane
-        if: ${{ inputs.registry == 'ghcr' }}
+        if: ${{ runner.environment == 'github-hosted' && inputs.registry == 'ghcr' }}
         run: |
           mkdir -p "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           curl -fsSL "https://github.com/google/go-containerregistry/releases/download/v${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" | tar -xz -C "$HOME/.local/bin" crane
@@ -326,10 +333,17 @@ jobs:
             echo "With the service account."
           fi
       - uses: actions/checkout@v7
+      # mise and the repo's pins: on the forge's runners from mise-action; in the
+      # environment image of a slot or an instance (actions_runners), which
+      # carries mise and the common tools, the pins it lacks install here.
       - uses: jdx/mise-action@v5
-        if: ${{ inputs.tooling-ref == '' }}
+        if: ${{ inputs.tooling-ref == '' && runner.environment == 'github-hosted' }}
         with:
           install_args: node npm:@plexus-ms/cli-ci
+      - if: ${{ inputs.tooling-ref == '' && runner.environment != 'github-hosted' }}
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: mise install node npm:@plexus-ms/cli-ci
       - uses: actions/checkout@v7
         if: ${{ inputs.tooling-ref != '' }}
         with:
@@ -367,7 +381,7 @@ jobs:
       # plx-ci test finds the candidate with crane, which reads the login
       # docker writes below; into the job's home, as in plan.
       - name: Install crane
-        if: ${{ inputs.registry == 'ghcr' && matrix.test != '' }}
+        if: ${{ runner.environment == 'github-hosted' && inputs.registry == 'ghcr' && matrix.test != '' }}
         run: |
           mkdir -p "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           curl -fsSL "https://github.com/google/go-containerregistry/releases/download/v${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" | tar -xz -C "$HOME/.local/bin" crane
@@ -391,9 +405,10 @@ jobs:
       - name: The registry
         run: plx-ci registry
       # The specs and their dependencies, the app's own; Chromium's headless
-      # shell, which is all a headless spec launches, with its system libraries
-      # at the Playwright version the lockfile pins. Started here in the
-      # background, so that it runs beside the build, and awaited below.
+      # shell, which is all a headless spec launches, at the Playwright version
+      # the lockfile pins, with its system libraries on the forge's runners
+      # (the environment image carries them). Started here in the background,
+      # so that it runs beside the build, and awaited below.
       - name: Start installing the app's dependencies and the browser
         if: ${{ matrix.test != '' }}
         run: |
@@ -403,7 +418,7 @@ jobs:
               set -e
               corepack enable
               pnpm install --frozen-lockfile --filter "{./apps/${{ matrix.app }}}..."
-              pnpm --filter "./apps/${{ matrix.app }}" exec playwright install --with-deps --only-shell chromium
+              pnpm --filter "./apps/${{ matrix.app }}" exec playwright install ${{ runner.environment == 'github-hosted' && '--with-deps' || '' }} --only-shell chromium
             )
             echo $? > "$RUNNER_TEMP/install.exit"
           } > "$RUNNER_TEMP/install.log" 2>&1 &
@@ -454,10 +469,17 @@ jobs:
             echo "With the service account."
           fi
       - uses: actions/checkout@v7
+      # mise and the repo's pins: on the forge's runners from mise-action; in the
+      # environment image of a slot or an instance (actions_runners), which
+      # carries mise and the common tools, the pins it lacks install here.
       - uses: jdx/mise-action@v5
-        if: ${{ inputs.tooling-ref == '' }}
+        if: ${{ inputs.tooling-ref == '' && runner.environment == 'github-hosted' }}
         with:
           install_args: node npm:@plexus-ms/cli-ci
+      - if: ${{ inputs.tooling-ref == '' && runner.environment != 'github-hosted' }}
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: mise install node npm:@plexus-ms/cli-ci
       - uses: actions/checkout@v7
         if: ${{ inputs.tooling-ref != '' }}
         with:
@@ -492,9 +514,10 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-administration: write
-      # Into the job's home, not /usr/local: a small or medium slot of a runner
-      # host (actions_runners) runs with no-new-privileges, so sudo is no option.
+      # On the forge's runners only: the environment image of a slot or an
+      # instance carries it (actions_runners).
       - name: Install exo
+        if: ${{ runner.environment == 'github-hosted' }}
         run: |
           mkdir -p "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           curl -fsSL "https://github.com/exoscale/cli/releases/download/v${EXO_VERSION}/exoscale-cli_${EXO_VERSION}_linux_amd64.tar.gz" | tar -xz -C "$HOME/.local/bin" exo

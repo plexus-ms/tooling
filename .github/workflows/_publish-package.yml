@@ -79,7 +79,15 @@ jobs:
             printf '@%s:registry=https://npm.pkg.github.com\n' "$scope"
           } > "$RUNNER_TEMP/npmrc"
           echo "NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/npmrc" >> "$GITHUB_ENV"
+      # mise and the repo's pins: on the forge's runners from mise-action; in the
+      # environment image of a slot or an instance (actions_runners), which
+      # carries mise and the common tools, the pins it lacks install here.
       - uses: jdx/mise-action@v5
+        if: ${{ runner.environment == 'github-hosted' }}
+      - if: ${{ runner.environment != 'github-hosted' }}
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: mise install
       - run: pnpm install --frozen-lockfile
       # Build every package in dependency order before publishing: `changeset
       # publish` runs the packages' `prepack` hooks alphabetically, so a

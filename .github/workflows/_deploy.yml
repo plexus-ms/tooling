@@ -131,8 +131,16 @@ jobs:
       # The caller's repo (the app's source repo) — cwd for the verb, which
       # reads apps/<app>/ relative here. Same SHA the image was built from.
       - uses: actions/checkout@v7
-      # The caller's tools, plx among them.
+      # The caller's tools, plx among them: on the forge's runners from
+      # mise-action; in the environment image of a slot or an instance
+      # (actions_runners), which carries mise and the common tools, the pins it
+      # lacks install here.
       - uses: jdx/mise-action@v5
+        if: ${{ runner.environment == 'github-hosted' }}
+      - if: ${{ runner.environment != 'github-hosted' }}
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: mise install
       - uses: actions/checkout@v7
         if: ${{ inputs.tooling-ref != '' }}
         with:

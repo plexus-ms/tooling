@@ -35,7 +35,15 @@ jobs:
       matrix: ${{ steps.run.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
+      # mise and the repo's pins: on the forge's runners from mise-action; in the
+      # environment image of a slot or an instance (actions_runners), which
+      # carries mise and the common tools, the pins it lacks install here.
       - uses: jdx/mise-action@v5
+        if: ${{ runner.environment == 'github-hosted' }}
+      - if: ${{ runner.environment != 'github-hosted' }}
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: mise install
       - id: run
         # The assignment is a line of its own so that a failing verb fails the step.
         run: |
