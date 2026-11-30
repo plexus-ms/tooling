@@ -127,7 +127,9 @@ test('a missing image of an app from app-nextjs: a fresh restore of its output t
   const args = build?.args.join(' ') ?? '';
   assert.match(args, /--build-arg APP=website/);
   assert.match(args, /--tag ghcr\.io\/acme\/website:build-0f2a --tag ghcr\.io\/acme\/website:deadbeef/);
-  assert.match(args, /--output type=image,push=true,rewrite-timestamp=true,oci-mediatypes=true/);
+  // No rewrite-timestamp: the runner's Docker of the forge refuses it beside the unpack of its image store.
+  assert.match(args, /--output type=image,push=true,oci-mediatypes=true /);
+  assert.doesNotMatch(args, /rewrite-timestamp/);
   assert.match(args, /--provenance=false --sbom=false/);
   // No layer cache, no key and no package token: the build output holds what the image runs.
   assert.doesNotMatch(args, /--cache-from|--cache-to|:cache|--secret|BUILD_HASH/);
