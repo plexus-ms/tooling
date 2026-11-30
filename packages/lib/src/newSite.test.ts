@@ -392,9 +392,18 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
     git(target, 'add', '-A');
     const { facts } = await examine(new Context({}, realIo()), target, bundled.version);
     const report = diagnose(facts);
+    // The doctor still wants a `verify` task of the repo, which repo-turbo no longer has: the one finding that waits
+    // for the doctor to follow the five verbs, and no other is let through.
+    const WAITING = 'no root mise task `verify`';
     assert.deepEqual(
-      report.units.flatMap((u) => u.findings.map((f) => `${u.path}: ${f.problem}`)),
+      report.units.flatMap((u) =>
+        u.findings.filter((f) => f.problem !== WAITING).map((f) => `${u.path}: ${f.problem}`),
+      ),
       [],
+    );
+    assert.deepEqual(
+      report.units.flatMap((u) => u.findings.filter((f) => f.problem === WAITING).map((f) => u.path)),
+      ['.', '.'],
     );
     assert.equal(report.units.length, 2);
   } finally {

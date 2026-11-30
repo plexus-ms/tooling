@@ -46,7 +46,8 @@ function comparable(tree: Tree, files: ReadonlyMap<string, { policy: string }>, 
   );
 }
 
-for (const repo of ['repo-turbo', 'repo-operations'] as const)
+// repo-turbo is left out: its verbs and hooks changed after the move, which is what this header says ends the test.
+for (const repo of ['repo-operations'] as const)
   test(`${repo} beside updates renders what ${repo} alone rendered before the move, in every answer shape`, async () => {
     const old = [await readTree(join(before, repo))];
     const now = [await readTree(join(templatesRoot(), repo)), await readTree(join(templatesRoot(), 'updates'))];
