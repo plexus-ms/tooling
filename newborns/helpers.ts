@@ -333,8 +333,18 @@ export async function assertBuilt(dir: string): Promise<void> {
 /**
  * `plx doctor` still wants a root task `verify` (PLX-Repo/Verbs and PLX-Repo/SubVerbs), which repo-turbo has no
  * more. The newborn gets a task of that name and meets exactly those two findings, and nothing else is silenced.
+ * It first asserts that the doctor finds exactly those two, so that this fails, and is removed, on the day the
+ * doctor knows the five verbs.
  */
-export function awaitingDoctor(dir: string): string {
+export async function awaitingDoctor(dir: string): Promise<string> {
+  await sh('git', ['add', '-A'], dir);
+  const ran = await tryRun('mise', ['exec', '--', 'plx', 'doctor'], dir);
+  const found = ran.output.split('\n').filter((line) => line.startsWith('✗ PLX-'));
+  const expected = ['PLX-Repo/Verbs', 'PLX-Repo/SubVerbs'].map((name) => `✗ ${name} .: no root mise task \`verify\``);
+  if (JSON.stringify(found.sort()) !== JSON.stringify(expected.sort()))
+    throw new Error(
+      `plx doctor knows the five verbs, or finds more than the two verify findings: remove awaitingDoctor.\n${ran.output}`,
+    );
   appendFileSync(join(dir, 'mise.toml'), WAITING_FOR_DOCTOR.task);
   return dir;
 }

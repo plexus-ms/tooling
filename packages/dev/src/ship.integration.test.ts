@@ -1898,7 +1898,12 @@ for (const [template, answers, edits] of [
     const end = snapshot(human);
     const expected = { ...start };
     expected['PLEXUS.md'] = {
-      text: setMarkerKeys(start['PLEXUS.md']?.text ?? '', { version: CURRENT, templates: [template, 'updates'] }),
+      // The question repo-turbo has gained since the move is spliced into the marker, as an empty answer.
+      text: setMarkerKeys(start['PLEXUS.md']?.text ?? '', {
+        version: CURRENT,
+        templates: [template, 'updates'],
+        ...(template === 'repo-turbo' ? { postgres: '' } : {}),
+      }),
       executable: false,
     };
     const workflow = start[MOVED[0] ?? ''];
@@ -1906,11 +1911,12 @@ for (const [template, answers, edits] of [
       executable: false,
       text: (workflow?.text ?? '').replace(`templates/${template}: edit`, 'templates/updates: edit'),
     };
-    // repo-turbo has changed since the move (its verbs, its hooks, a question more in the marker), so what the update
-    // took in of it is no longer the repo as it was: the files the move concerns are what is compared. repo-operations is still as it was.
+    // repo-turbo has changed since the move (its verbs, its hooks, a question more), so what the update took in of it is
+    // no longer the repo as it was: the marker, with that question added, and the files the move concerns are
+    // compared. repo-operations is still as it was.
     const concerned = (files: typeof end) =>
       template === 'repo-turbo'
-        ? Object.fromEntries(Object.entries(files).filter(([path]) => MOVED.includes(path)))
+        ? Object.fromEntries(Object.entries(files).filter(([path]) => path === 'PLEXUS.md' || MOVED.includes(path)))
         : files;
     assert.deepEqual(concerned(end), concerned(expected));
   });

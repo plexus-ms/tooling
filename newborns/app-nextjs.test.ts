@@ -17,7 +17,7 @@ const PROFILES = ['stateless', 'stateful'];
 
 before(async () => {
   here = await open('app-nextjs');
-  repo = awaitingDoctor(await born(join(here, 'acme'), ['repo-turbo', 'updates'], { tenant: 'acme' }));
+  repo = await awaitingDoctor(await born(join(here, 'acme'), ['repo-turbo', 'updates'], { tenant: 'acme' }));
   for (const profile of PROFILES)
     await born(join(repo, 'apps', profile), ['app-nextjs'], { name: `@acme/${profile}`, profile });
 });

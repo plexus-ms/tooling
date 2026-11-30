@@ -32,7 +32,7 @@ after(close);
 async function newborn(name: string, answers: Record<string, string> = {}): Promise<string> {
   const dir = await born(join(here, name), ['repo-turbo', 'updates'], { tenant: 'acme', ...answers });
   assert.doesNotMatch(read(dir, 'mise.toml'), /^\[tasks\.verify\]/m, 'a repo is born without verify');
-  return awaitingDoctor(dir);
+  return await awaitingDoctor(dir);
 }
 
 const read = (dir: string, file: string) => readFileSync(join(dir, file), 'utf8');
@@ -122,28 +122,30 @@ describe('an app repo', () => {
       assert.match(unknown.output, /no app or package demo-none/, `${verb} says why`);
     }
   });
+});
 
-  test('editing a test file moves the hash of test and leaves the hash of build', async () => {
-    put(dir, {
-      'packages/hashed/package.json': {
-        name: 'hashed',
-        version: '0.0.0',
-        private: true,
-        scripts: { build: 'echo built', check: 'echo checked', test: 'echo tested' },
-      },
-      'packages/hashed/src/index.ts': 'export const answer = 42;\n',
-      'packages/hashed/src/index.test.ts': 'export const first = 1;\n',
-    });
-    await relock(dir);
-    const before = await hashes(dir, 'hashed', ['build', 'test']);
-    put(dir, { 'packages/hashed/src/index.test.ts': 'export const first = 2;\n' });
-    const after = await hashes(dir, 'hashed', ['build', 'test']);
-    assert.notEqual(after['hashed#test'], before['hashed#test'], 'the test file is an input of test');
-    assert.equal(after['hashed#build'], before['hashed#build'], 'and of no build');
-    put(dir, { 'packages/hashed/src/index.ts': 'export const answer = 43;\n' });
-    const edited = await hashes(dir, 'hashed', ['build', 'test']);
-    assert.notEqual(edited['hashed#build'], after['hashed#build'], 'a source file still moves the build');
+test('in a repo with one app, editing a test file moves the hash of test and leaves the hash of build', async () => {
+  // A repo of its own: the app has no marker or compose file, which only a run of plx doctor would ask for.
+  const dir = await newborn('one-app');
+  put(dir, {
+    'apps/hashed/package.json': {
+      name: 'hashed',
+      version: '0.0.0',
+      private: true,
+      scripts: { build: 'echo built', check: 'echo checked', test: 'echo tested' },
+    },
+    'apps/hashed/src/index.ts': 'export const answer = 42;\n',
+    'apps/hashed/src/index.test.ts': 'export const first = 1;\n',
   });
+  await relock(dir);
+  const before = await hashes(dir, 'hashed', ['build', 'test']);
+  put(dir, { 'apps/hashed/src/index.test.ts': 'export const first = 2;\n' });
+  const after = await hashes(dir, 'hashed', ['build', 'test']);
+  assert.notEqual(after['hashed#test'], before['hashed#test'], 'the test file is an input of test');
+  assert.equal(after['hashed#build'], before['hashed#build'], 'and of no build');
+  put(dir, { 'apps/hashed/src/index.ts': 'export const answer = 43;\n' });
+  const edited = await hashes(dir, 'hashed', ['build', 'test']);
+  assert.notEqual(edited['hashed#build'], after['hashed#build'], 'a source file still moves the build');
 });
 
 test('mise e2e works first in a fresh clone: it installs what it needs', async () => {
