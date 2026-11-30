@@ -11,8 +11,8 @@
 //
 // The checks are static: they read the marker, `docker/compose.yaml`, the
 // task list as mise reports it, the hooks of `hk.pkl`, an app's `package.json`,
-// and git's list of tracked files. They never reach a host or a running app, and need no
-// compendium: the requirement names a deviation may list come from the index
+// and git's list of tracked files. They never reach a host or a running app,
+// and need no compendium: the requirement names a deviation may list come from the index
 // this plx carries (standardIndex.ts). A deviation the marker lists silences
 // its check; a deviation without a reason in the marker's body, or naming no
 // requirement, is a finding of its own. Findings are reported, never fixed.
@@ -64,7 +64,7 @@
 // read from the `hooks` block of `hk.pkl` as a repo's template writes it
 // (hookCommands), the `check` command of every step of a hook, and a hook runs
 // a task when a command names it (`mise :t`, `mise run t`) or a task it names
-// runs it, by `depends` or by a `mise` line of its `run` (taskCalls). That
+// runs it, by `depends` or by a `mise` line of its `run` (`rootTasks`). That
 // lets the pre-push hook of a repo whose `test` runs `check` first run `test`
 // alone. Which hook steps run, with which files, is hk's business; the check
 // asks that a pre-commit hook is wired and that the pre-push hook reaches
@@ -169,7 +169,7 @@ export type Facts = RepoFacts | AppFacts;
 // Each returns what is wrong, one line per problem; an empty list passes.
 
 /** The repo verbs, in the order of the gates: one list for the check and for anything that names them. */
-export const VERBS = ['dev', 'build', 'check', 'test', 'e2e'] as const;
+const VERBS = ['dev', 'build', 'check', 'test', 'e2e'] as const;
 
 /** The two verbs the pre-push hook must reach. */
 const GATES = ['check', 'test'];
