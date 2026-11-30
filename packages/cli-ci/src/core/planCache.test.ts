@@ -134,6 +134,8 @@ test('hashesOf reads whether the cache holds an app’s build and the e2e of all
   assert.deepEqual(myApp?.cached, { build: false, e2e: true });
   // A Turbo whose dry run gives no cache field for a task: unknown, never a hit.
   assert.equal(hashesOf(dryRun({ websiteE2e: 'HIT' }), packages)[0]?.cached, undefined);
+  // The second suite without a status: the app's statuses are unknown, not a MISS the cache answered.
+  assert.equal(hashesOf(dryRun({ ...ALL_HIT, websiteSmoke: undefined }), packages)[0]?.cached, undefined);
 });
 
 test('an app with two suites gets a large job when the e2e of either is a MISS or unknown, and none when both are HITs', async () => {
