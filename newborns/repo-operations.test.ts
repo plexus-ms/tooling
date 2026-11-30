@@ -17,7 +17,6 @@ const SHAPES: [string, Record<string, string>][] = [
   ['github', {}],
   ['hybrid', { infrastructure: 'true', ci_strategy: 'hybrid', pr_reviewers: 'reviewer-a,reviewer-b' }],
   ['on-prem', { ci_strategy: 'on-prem', ci_overlay: 'netbird' }],
-  ['own-registry', { ci_registry: 'own' }],
 ];
 
 /** The verbs a repo answers with a verdict, each from the checkout as it is. */

@@ -34,13 +34,7 @@ test('an app repo is rendered with its apps directory and its commit workflows',
   assert.deepEqual(result.errors, []);
   assert.deepEqual(
     pathsOf(result),
-    [
-      ...COMMON,
-      '.dockerignore',
-      '.github/workflows/housekeeping.yml',
-      '.github/workflows/on_commit.yml',
-      'apps/.gitkeep',
-    ].sort(),
+    [...COMMON, '.dockerignore', '.github/workflows/on_commit.yml', 'apps/.gitkeep'].sort(),
   );
 });
 
@@ -50,14 +44,19 @@ test('a package repo has changesets instead of apps and the commit workflows', a
   assert.deepEqual(pathsOf(result), [...COMMON, '.changeset/config.json'].sort());
 });
 
-test('the housekeeping workflow follows the registry, which follows the strategy', async () => {
-  const github = await render({ ci_strategy: 'github' });
-  assert.equal(github.answers.ci_registry, 'ghcr');
-  assert.ok(github.files.has('.github/workflows/housekeeping.yml'));
-  const hybrid = await render({ ci_strategy: 'hybrid', alerts_email: 'ops@acme.example' });
-  assert.equal(hybrid.answers.ci_registry, 'own');
-  assert.equal(hybrid.answers.alerts_email, 'ops@acme.example');
-  assert.ok(!hybrid.files.has('.github/workflows/housekeeping.yml'));
+test('no repo, in any shape, holds a housekeeping workflow or anything of the registry pair and its question', async () => {
+  for (const ci_strategy of ['github', 'on-prem', 'hybrid'])
+    for (const publishes_packages of [false, true]) {
+      const result = await render({ ci_strategy, publishes_packages });
+      const shape = `${ci_strategy} ${publishes_packages}`;
+      assert.ok(!result.files.has('.github/workflows/housekeeping.yml'), shape);
+      for (const path of pathsOf(result))
+        assert.doesNotMatch(
+          textOf(result, path),
+          /ci_registry|CI_REGISTRY|plx-ci registry|registry rotate|bucket-registry|:500[01]\b|test-<hash>|--cache-(from|to)/,
+          `${path} ${shape}`,
+        );
+    }
 });
 
 test('the answers of a plain app repo are the questions’ defaults', async () => {
@@ -67,17 +66,15 @@ test('the answers of a plain app repo are the questions’ defaults', async () =
     publishes_packages: false,
     private_packages_scope: '',
     ci_strategy: 'github',
-    ci_registry: 'ghcr',
     ci_overlay: 'none',
     display_versions: false,
     postgres: '',
   });
 });
 
-test('a package repo is asked where it publishes and nothing about CI registries', async () => {
+test('a package repo is asked where it publishes', async () => {
   const result = await render({ publishes_packages: true });
   assert.equal(result.answers.package_registry, 'npm');
-  assert.ok(!('ci_registry' in result.answers));
   assert.ok(!('display_versions' in result.answers));
   const github = await render({ publishes_packages: true, package_registry: 'github' });
   assert.match(textOf(github, 'PLEXUS.md'), /the forge's package registry, private to the tenant,/);
@@ -116,7 +113,7 @@ test('the major of a display version is 1 or higher', async () => {
 });
 
 test('only a choice of the question is an answer', async () => {
-  for (const answers of [{ ci_strategy: 'cloud' }, { ci_overlay: 'wireguard' }, { ci_registry: 'docker' }]) {
+  for (const answers of [{ ci_strategy: 'cloud' }, { ci_overlay: 'wireguard' }]) {
     assert.equal((await render(answers)).errors.length, 1);
   }
 });
