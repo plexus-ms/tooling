@@ -9,19 +9,35 @@ name: _e2e
 # pinned in the caller's mise.toml) and the repo's verbs; every step here is
 # one invocation.
 #
-#   plan      small   every app's build hash from one Turbo dry run, its image
-#                     looked up in the forge's registry, the matrix; under
-#                     hybrid, one instance per app
+#   plan      small   every app's build hash from one Turbo dry run with the
+#                     trusted cache named, its image looked up in the forge's
+#                     registry, the matrix of the apps with work; under hybrid,
+#                     one instance per app in it
 #   e2e       large   per app: `mise run build <app>`, the browser of its suite
 #                     where it has one, `mise run e2e <app>`
 #   cleanup   small   hybrid only: delete what this run launched
 #
-# Every app gets an e2e job, whatever the registry holds: a suite or a test
-# file is no input of the app's build, so only Turbo's cache knows whether
-# the job has anything to run, and a run on content it has seen replays both
-# verbs from the cache. The build runs first, also for an app without a suite,
-# so that the trusted cache holds every app's build output for its publish,
-# which restores it from there (_publish-deploy.yml). The job neither checks
+# An app gets an e2e job where it has work: the plan asks the trusted cache,
+# in its dry run, whether it holds the tasks the job would run, and gives the
+# job to an app with a suite whose build or suite's e2e is a MISS, and to an
+# app without a suite, built from the output, whose image is missing and whose
+# build is a MISS; an app with a Dockerfile of its own and no suite gets none
+# (plx-ci's core/plan.ts states the rule). What the plan cannot find out, as
+# where the cache step announced no server or a pull request from a fork has
+# no secrets, counts as work, and its log says why. A run in which no app has
+# work has an empty matrix: the e2e job is skipped by its `if`, since a matrix
+# with no entry is no job, the workflow still succeeds, and publish runs and
+# tags. The build runs first in the job, also for an app without a suite, so
+# that the trusted cache holds the build output its publish restores from there
+# (_publish-deploy.yml); the workflow's output `apps` is every app, which
+# publish fans out over, the ones without an e2e job among them.
+#
+# The plan job is within § 5.3: it starts the trusted cache alone, and its dry
+# run only asks it, a HEAD request per task, restoring and writing nothing; it
+# installs no package, runs no verb, check or test, and builds nothing, so no
+# output of any cache enters its tree, and its result is hashes and statuses.
+#
+# The e2e job neither checks
 # nor tests (the test job did) and reaches the trusted cache alone, from a
 # fresh checkout, so that nothing the shared cache supplied enters a build
 # that is written to the trusted cache or shipped. CI is the trusted cache's
@@ -113,7 +129,7 @@ on:
     outputs:
       apps:
         description: Every app planned, with its build hash and what its publish does, JSON; what _publish-deploy.yml publishes.
-        value: ${{ jobs.plan.outputs.matrix }}
+        value: ${{ jobs.plan.outputs.apps }}
       deploys:
         description: With `deploy`, the deploys of the run, JSON, for _publish-deploy.yml; `[]` without an environment.
         value: ${{ jobs.plan.outputs.deploys }}
@@ -139,6 +155,7 @@ jobs:
     runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || 'ci-small' }}
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      apps: ${{ steps.plan.outputs.apps }}
       deploys: ${{ steps.plan.outputs.deploys }}
       environment: ${{ steps.plan.outputs.environment }}
     steps:
@@ -157,6 +174,14 @@ jobs:
             echo "With the service account."
           fi
       - uses: actions/checkout@v7
+      # The plan asks the trusted cache which large jobs have work; the step
+      # announces the server to turbow, which the plan asks through.
+      - name: Start the trusted cache server
+        uses: $/.github/actions/turbo-cache
+        with:
+          cache: trusted
+          vault: ${{ inputs.vault }}
+          op-service-account-token: ${{ secrets.op-service-account-token }}
       # mise, the repo's pins and its [env] for the later steps, PLX_PLATFORM
       # among them, also in a trial of unreleased tooling, whose plx-ci comes
       # first on the PATH: on the forge's runners from mise-action; in the

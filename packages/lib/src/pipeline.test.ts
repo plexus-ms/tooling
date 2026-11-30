@@ -191,8 +191,10 @@ test('_e2e.yml: the plan asks the trusted cache, the large jobs are the apps wit
   const cacheAt = steps.findIndex((s) => s.uses?.endsWith('/.github/actions/turbo-cache'));
   const planAt = steps.findIndex((s) => /plx-ci plan/.test(s.run ?? ''));
   assert.ok(cacheAt >= 0 && planAt > cacheAt, 'the cache step precedes the plan');
-  // § 5.3: the plan job builds, checks, tests and installs nothing that could bring an output into its tree.
-  assert.doesNotMatch(runs(plan), /mise run|pnpm (install|i\b)|turbo run/);
+  // § 5.3: the plan job builds, checks, tests and installs nothing that could bring an output into its tree; a trial of
+  // unreleased tooling installs tooling's own packages into .plx-ci, no package of the repo's.
+  const own = { ...plan, steps: steps.filter((s) => !(s.if ?? '').includes("inputs.tooling-ref != ''")) };
+  assert.doesNotMatch(runs(own), /mise run|pnpm (install|i\b)|turbo run/);
   // The large jobs: the plan's matrix, skipped as a job where it is empty, since an empty matrix is no job.
   assert.equal(e2e?.if, "${{ needs.plan.outputs.matrix != '[]' }}");
   assert.equal(
