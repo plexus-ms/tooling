@@ -1,0 +1,172 @@
+// The pipeline of a repo from repo-turbo as its workflows mount it (§§ 1 and 2
+// PLX-Delivery), read from the rendered workflow templates and the reusable
+// workflows of this repo: which job runs which verb, after which job, on which
+// size and with which cache. No machine here runs a workflow: actionlint checks
+// their syntax (check-ops), and newborns/pipeline.test.ts runs a newborn repo
+// through the commands the jobs call, in the order and with the caches they
+// give them.
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { parse } from 'yaml';
+import { pathsOf, renderBundled, textOf } from './testing/bundled.ts';
+
+const WORKFLOWS = join(import.meta.dirname, '..', '..', '..', '.github', 'workflows');
+
+interface Step {
+  name?: string;
+  uses?: string;
+  if?: string;
+  run?: string;
+  with?: Record<string, unknown>;
+  env?: Record<string, string>;
+}
+interface Job {
+  uses?: string;
+  needs?: string | string[];
+  if?: string;
+  with?: Record<string, unknown>;
+  'runs-on'?: string;
+  concurrency?: { group: string; 'cancel-in-progress': boolean };
+  steps?: Step[];
+}
+
+/** A reusable workflow of this repo, parsed. */
+const reusable = (
+  name: string,
+): { on: { workflow_call: { inputs: Record<string, { default?: unknown }> } }; jobs: Record<string, Job> } =>
+  parse(readFileSync(join(WORKFLOWS, name), 'utf8'));
+
+/** The jobs of a rendered workflow of repo-turbo. */
+async function jobsOf(answers: Record<string, unknown>, workflow: string): Promise<Record<string, Job>> {
+  const result = await renderBundled(['repo-turbo'], { tenant: 'acme', ...answers });
+  return parse(textOf(result, `.github/workflows/${workflow}.yml`)).jobs;
+}
+
+/** The reusable workflow a job calls, by its file name, without the ref. */
+const called = (job: Job | undefined): string => /\.github\/workflows\/([^@]+)@/.exec(job?.uses ?? '')?.[1] ?? '';
+
+const needsOf = (job: Job | undefined): string[] => [job?.needs ?? []].flat();
+
+const STRATEGIES = ['github', 'on-prem', 'hybrid'];
+
+test('an app repo’s on_commit runs the test job alone', async () => {
+  for (const ci_strategy of STRATEGIES) {
+    const jobs = await jobsOf({ ci_strategy }, 'on_commit');
+    assert.deepEqual(Object.keys(jobs), ['test']);
+    assert.equal(called(jobs.test), '_test.yml');
+    assert.equal(jobs.test?.with?.tasks ?? 'test', 'test');
+  }
+});
+
+test('an app repo’s on_pr runs test, then e2e per app, and publishes and deploys nothing', async () => {
+  for (const ci_strategy of STRATEGIES) {
+    const jobs = await jobsOf({ ci_strategy }, 'on_pr');
+    assert.deepEqual(Object.keys(jobs), ['test', 'e2e']);
+    assert.equal(called(jobs.test), '_test.yml');
+    assert.equal(called(jobs.e2e), '_e2e.yml');
+    assert.deepEqual(needsOf(jobs.e2e), ['test']);
+    assert.notEqual(jobs.e2e?.with?.deploy, true);
+  }
+});
+
+test('an app repo’s on_push runs test, e2e per app, then publish and deploy, which need both', async () => {
+  for (const display_versions of [false, true]) {
+    const jobs = await jobsOf({ display_versions }, 'on_push');
+    assert.deepEqual(Object.keys(jobs), ['test', 'e2e', 'publish-deploy']);
+    assert.equal(called(jobs.test), '_test.yml');
+    assert.equal(called(jobs.e2e), '_e2e.yml');
+    assert.deepEqual(needsOf(jobs.e2e), ['test']);
+    assert.equal(jobs.e2e?.with?.deploy, true);
+    const publish = jobs['publish-deploy'];
+    assert.equal(called(publish), '_publish-deploy.yml');
+    assert.deepEqual(needsOf(publish).sort(), ['e2e', 'test']);
+    for (const output of ['apps', 'deploys', 'environment'])
+      assert.equal(publish?.with?.[output], `\${{ needs.e2e.outputs.${output} }}`, output);
+    // A newer push cancels test and e2e of the older one, never a publish or a deploy.
+    for (const name of ['test', 'e2e']) assert.equal(jobs[name]?.concurrency?.['cancel-in-progress'], true, name);
+    assert.notEqual(publish?.concurrency?.['cancel-in-progress'], true);
+  }
+});
+
+test('a package repo’s on_pr is test and the changeset guard, its on_push test then publish', async () => {
+  const pr = await jobsOf({ publishes_packages: true }, 'on_pr');
+  assert.equal(called(pr.test), '_test.yml');
+  assert.equal(pr.test?.with?.tasks, 'test');
+  assert.ok('changeset-status' in pr);
+  const push = await jobsOf({ publishes_packages: true }, 'on_push');
+  assert.deepEqual(Object.keys(push), ['test', 'publish']);
+  assert.equal(called(push.test), '_test.yml');
+  assert.equal(called(push.publish), '_publish-package.yml');
+  assert.deepEqual(needsOf(push.publish), ['test']);
+});
+
+test('no workflow template and no reusable workflow names verify, as a phase or a verb', async () => {
+  for (const answers of [{}, { publishes_packages: true }, { ci_strategy: 'hybrid', display_versions: true }]) {
+    const result = await renderBundled(['repo-turbo'], { tenant: 'acme', ...answers });
+    for (const path of pathsOf(result).filter((p) => p.startsWith('.github/workflows/')))
+      assert.doesNotMatch(textOf(result, path), /verify/i, path);
+  }
+  for (const name of readdirSync(WORKFLOWS))
+    assert.doesNotMatch(readFileSync(join(WORKFLOWS, name), 'utf8'), /verify/i, name);
+});
+
+/** The steps of a job that start a cache server, by the cache they ask for. */
+const caches = (job: Job | undefined): unknown[] =>
+  (job?.steps ?? []).filter((s) => s.uses?.endsWith('/.github/actions/turbo-cache')).map((s) => s.with?.cache);
+
+/** The command lines of a job's steps, joined. */
+const runs = (job: Job | undefined): string => (job?.steps ?? []).map((s) => s.run ?? '').join('\n');
+
+test('_test.yml runs the repo’s test on a medium runner with the shared cache', () => {
+  const workflow = reusable('_test.yml');
+  assert.equal(workflow.on.workflow_call.inputs.tasks?.default, 'test');
+  assert.equal(workflow.on.workflow_call.inputs.size?.default, 'medium');
+  assert.deepEqual(Object.keys(workflow.jobs), ['test']);
+  assert.deepEqual(caches(workflow.jobs.test), ['shared']);
+});
+
+test('_e2e.yml plans, then per app builds the app and runs its suites on a large runner with the trusted cache alone', () => {
+  const { jobs } = reusable('_e2e.yml');
+  assert.deepEqual(Object.keys(jobs), ['plan', 'e2e', 'cleanup']);
+  assert.match(runs(jobs.plan), /plx-ci plan/);
+  const e2e = jobs.e2e;
+  assert.deepEqual(needsOf(e2e), ['plan']);
+  assert.equal(e2e?.['runs-on'], '${{ matrix.runner }}');
+  assert.deepEqual(caches(e2e), ['trusted']);
+  const lines = runs(e2e);
+  const build = lines.search(/mise run build "\$APP"/);
+  const suites = lines.search(/mise run e2e "\$APP"/);
+  assert.ok(build >= 0 && suites > build, 'build, then e2e');
+  // Nothing before the build reads the shared cache: no check and no test in this job.
+  assert.doesNotMatch(lines, /mise run (check|test)|turbo run/);
+  // The key reaches the build alone.
+  const keyed = (e2e?.steps ?? []).filter((s) => JSON.stringify(s.env ?? {}).includes('SERVER_ACTIONS'));
+  assert.deepEqual(
+    keyed.map((s) => s.run),
+    ['mise run build "$APP"'],
+  );
+  // The suite's browser is installed only for an app that has a suite.
+  const browser = (e2e?.steps ?? []).find((s) => /playwright install/.test(s.run ?? ''));
+  assert.equal(browser?.if, "${{ matrix.suite != '' }}");
+  assert.deepEqual(needsOf(jobs.cleanup).sort(), ['e2e', 'plan']);
+});
+
+test('_publish-deploy.yml publishes on a small runner with the trusted cache, deploys after it, and reads no candidate registry', () => {
+  const { jobs } = reusable('_publish-deploy.yml');
+  assert.deepEqual(Object.keys(jobs), ['publish', 'display-versions', 'deploy', 'tag-display-version']);
+  const publish = jobs.publish;
+  assert.match(publish?.['runs-on'] ?? '', /'ci-small'/);
+  assert.deepEqual(caches(publish), ['trusted']);
+  assert.match(runs(publish), /plx-ci publish "\$APP" "\$HASH" "\$GITHUB_SHA"/);
+  assert.ok(needsOf(jobs.deploy).includes('publish'));
+  for (const name of ['_e2e.yml', '_publish-deploy.yml']) {
+    const text = readFileSync(join(WORKFLOWS, name), 'utf8');
+    assert.doesNotMatch(
+      text,
+      /plx-ci (registry|test|build)\b|bucket-registry|CI_REGISTRY|test-<hash>|--cache-from/,
+      name,
+    );
+  }
+});
