@@ -121,6 +121,31 @@ test("the platform is in the hash of an app's build, and not in its check's", as
   assert.equal(linux.check, mac.check);
 });
 
+test("the app's build adds the platform to what the root declares for build, and keeps its env, inputs and dependsOn", async () => {
+  // Turbo reads the comment lines of the root's turbo.json, JSON does not.
+  const text = readFileSync(join(repo, 'turbo.json'), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+  const declared = JSON.parse(text).tasks.build;
+  const dry = 'mise exec -- turbo run build --filter=@acme/stateless --dry=json 2>/dev/null';
+  const [resolved] = JSON.parse(await sh('sh', ['-c', dry], repo)).tasks;
+  assert.deepEqual(resolved.resolvedTaskDefinition.dependsOn, declared.dependsOn);
+  assert.deepEqual(resolved.resolvedTaskDefinition.env.sort(), [...(declared.env ?? []), 'PLX_PLATFORM'].sort());
+  const { build } = await hashes('stateless');
+  assert.notEqual((await hashes('stateless', 'none-none')).build, build);
+  // The root's inputs leave test files out of the build; a source file is in.
+  const app = join(repo, 'apps', 'stateless', 'src');
+  try {
+    put(app, { 'kept.test.ts': 'export {};\n' });
+    await sh('git', ['add', '-A'], repo);
+    assert.equal((await hashes('stateless')).build, build);
+    put(app, { 'kept.ts': 'export {};\n' });
+    await sh('git', ['add', '-A'], repo);
+    assert.notEqual((await hashes('stateless')).build, build);
+  } finally {
+    for (const file of ['kept.test.ts', 'kept.ts']) rmSync(join(app, file), { force: true });
+    await sh('git', ['add', '-A'], repo);
+  }
+});
+
 test("the build ID is the hash of the app's build, and a build outside Turbo or without the platform fails", async () => {
   await sh('mise', ['run', 'build', 'stateless'], repo);
   const { build } = await hashes('stateless');
