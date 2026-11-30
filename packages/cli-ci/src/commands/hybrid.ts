@@ -2,7 +2,7 @@
 // throwaway instances its large jobs run on.
 //
 // create-instances <matrix-json>: one instance per leg of the plan, for the
-// app's build, its test or both, at once, each waited for until its runner is online;
+// app's e2e job, at once, each waited for until its runner is online;
 // one that misses is kept, stopped and mailed about, and replaced once. From
 // the environment: GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT;
 // RUNNER_TOKEN (Administration: write on the repo); EXOSCALE_API_KEY/_SECRET

@@ -250,7 +250,7 @@ test('tagging posts a release at the commit, and a re-run finds its tag; a tag e
   await assert.rejects(tagDisplayVersion(new Context({}, dry.io), { ...opts, version: 'v1.3' }), UsageError);
 });
 
-test('the apps are read from the deploys the verify planned', () => {
+test('the apps are read from the deploys the plan made', () => {
   assert.deepEqual(appsOfDeploys('[{"app":"web","host":"h","image":"i"},{"app":"api","host":"h","image":"i"}]'), [
     'web',
     'api',

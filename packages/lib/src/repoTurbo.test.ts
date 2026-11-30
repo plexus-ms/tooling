@@ -353,7 +353,7 @@ test('pre-commit fixes lint on the staged files, then checks; pre-push tests', a
   assert.doesNotMatch(push, /mise :check/);
 });
 
-test('a workflow asks _check.yml only for tasks the repo has', async () => {
+test('a workflow asks _test.yml only for tasks the repo has', async () => {
   for (const answers of SHAPES) {
     const result = await render(answers);
     const tasks = tasksOf(textOf(result, 'mise.toml'));

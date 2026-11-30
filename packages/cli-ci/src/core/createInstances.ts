@@ -1,6 +1,6 @@
 // Create the throwaway instances a run's large jobs need (§ 8 PLX-Delivery,
 // the hybrid strategy), one per leg of the plan, at once: the one machine an
-// app's build, its test or both run on.
+// app's e2e job, its build and its suites, runs on.
 // For each: a JIT config from GitHub, the raw create-instance call with the
 // labels the cleanup and the sweep read, user-data that arms the teardown
 // layers first, then a wait for the runner to show online, since a boot that
@@ -10,7 +10,7 @@
 // three minutes (waitOperation, exoscale.ts). A create still pending then
 // fails its launch, which removes its runner registration; once every launch
 // has settled the command fails, and with it the plan job, after which the
-// workflow's `cleanup` job (_verify.yml) deletes what the run launched, found
+// workflow's `cleanup` job (_e2e.yml) deletes what the run launched, found
 // by its labels. A created instance's runner then has `onlineSeconds` to
 // show online, 120 by default or ONLINE_SECONDS, looked at every five seconds.
 //
