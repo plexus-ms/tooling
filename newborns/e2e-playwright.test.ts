@@ -271,7 +271,7 @@ describe('a repo with a stateful app, its suite and the answer postgres', () => 
           'and its database runs',
         );
         await kill(run);
-        await Promise.race([run.closed, new Promise((resolve) => setTimeout(resolve, 120_000))]);
+        await until(`the run ends after ${how}`, () => ended, 120_000);
         await until(
           `after ${how}, the server and the database are gone`,
           async () => !(await answers()) && (await mentioning(tmp)).length === 0,
