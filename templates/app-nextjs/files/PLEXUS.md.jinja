@@ -1,5 +1,8 @@
 - `{{ name }}`, a Next.js app: its `build` leaves one directory that runs as it is, `.next/standalone`, `docker/Dockerfile` copies that directory into its image, and `docker/compose.yaml` runs the image on its host.
-- Its verbs are the repo root's: `mise :dev <app>`, `mise :build <app>` and `mise :verify <app>`, `<app>` being this directory's name.
+- The `build` script completes Next's standalone output in place: after `next build` it copies the static files and `public/` into it, as Next's documentation of `output: 'standalone'` describes.
+- Its verbs are the repo root's: `mise :dev <app>`, `mise :build <app>`, `mise :check <app>`, `mise :test <app>` and `mise :e2e <app>`, `<app>` being this directory's name.
+- The `test` script is `node --test`, which runs the files of Node's rule, `**/*.test.{cts,mts,ts}`, `**/*-test.{cts,mts,ts}`, `**/*_test.{cts,mts,ts}`, `**/test-*.{cts,mts,ts}`, `**/test.{cts,mts,ts}` and `**/test/**/*.{cts,mts,ts}` and their `.cjs`, `.mjs` and `.js` siblings, with relative imports: no `.tsx` file runs, and no `@/` import resolves.
+  An app with such tests names its own runner in that script.
 {%- if profile == 'stateful' %}
 - The `migrate` and `seed` scripts in `package.json` fail until they are written: the deploy verb runs `migrate` in the image, through the compose file's `migrate` service, from what the build put in the directory, and `seed` loads development data and never runs on a host.
 {%- endif %}
