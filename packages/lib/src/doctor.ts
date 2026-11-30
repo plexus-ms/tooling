@@ -60,7 +60,7 @@
 // reports each that is missing, and a task `verify`, which no repo has any
 // more, with the tasks that replace it. Only the names of the tasks are read,
 // never what a task runs: the order of the gates (`check`, `test`, `build`,
-// `e2e`) is kept by the tasks, not by a requirement. PLX-Repo/Hooks is
+// `e2e`) is kept by the tasks, and no check reads it. PLX-Repo/Hooks is
 // existence only in the same way: `hk.pkl` wires a pre-commit and a pre-push
 // hook (`hooksWired`), and what either runs is not read.
 //
@@ -162,8 +162,15 @@ export type Facts = RepoFacts | AppFacts;
 //
 // Each returns what is wrong, one line per problem; an empty list passes.
 
-/** The repo verbs, in the order of the gates: one list for the check and for anything that names them. */
-const VERBS = ['dev', 'build', 'check', 'test', 'e2e'] as const;
+/** The repo verbs, in the order of the gates, each with what a repo that lacks it is told to write. */
+const NO_USE = 'add one, a no-op that passes where the repo has no use for it';
+const VERBS: Readonly<Record<string, string>> = {
+  dev: NO_USE,
+  build: NO_USE,
+  check: "add one that runs the repo's static checks",
+  test: "add one that runs `check` and then the repo's tests",
+  e2e: NO_USE,
+};
 
 function repoMarker(repo: RepoFacts): string[] {
   if (!repo.marker) return [`no ${MARKER_FILE} at the repo's root`];
@@ -174,9 +181,9 @@ function verbs(repo: RepoFacts): string[] {
   if ('problem' in repo.tasks) return [`mise could not list the tasks: ${repo.tasks.problem}`];
   const { names } = repo.tasks;
   return [
-    ...VERBS.filter((verb) => !names.includes(verb)).map(
-      (verb) => `no root mise task \`${verb}\`: add one, a no-op that passes where the repo has no use for it`,
-    ),
+    ...Object.entries(VERBS)
+      .filter(([verb]) => !names.includes(verb))
+      .map(([verb, advice]) => `no root mise task \`${verb}\`: ${advice}`),
     ...(names.includes('verify')
       ? ['a root mise task `verify` is left over: `check` and `test` replace it, `mise test` running `check` first']
       : []),
@@ -746,16 +753,25 @@ async function readSites(ctx: Context, repo: string): Promise<Pick<RepoFacts, 's
  * The names of the hooks an `hk.pkl` wires: the keys of its `hooks { … }` block
  * (`["pre-push"] { … }`), read as tokens with comments dropped, so that a hook
  * that is commented out, named in a string, or the name of a step inside
- * another hook is not one. Only that file's own text is read: a hook defined
- * through `amends`, an imported module, a Pkl variable or `hooks = new
- * Mapping`, a string of the forms `#"…"#` and `"""…"""`, and an `hk.pkl` at
- * `.config/hk.pkl` are not seen, and are reported as missing. A repo that wires
- * its hooks that way lists the requirement as a deviation.
+ * another hook is not one. Strings are read as strings in all of Pkl's forms,
+ * which are `"…"`, the multi-line `"""…"""` and `#"…"#` with any number of
+ * `#` (the language reference allows n of them, for both), so that braces and
+ * keys inside a command are text. Only that file's own text is read, and
+ * these are not seen and reported as missing: a hook defined through `amends`,
+ * an imported module, a Pkl variable (`["pre-push"] = push`) or `hooks = new
+ * Mapping`, a key written as `[#"pre-push"#]` or with `"""`, and an `hk.pkl`
+ * at `.config/hk.pkl`. A repo that wires its hooks that way lists the
+ * requirement as a deviation.
  */
 function hooksWired(pkl: string): string[] {
   const tokens: { string: boolean; text: string }[] = [];
-  for (const m of pkl.matchAll(/\/\/.*|\/\*[\s\S]*?\*\/|"((?:[^"\\\n]|\\.)*)"|[\w-]+|[^\s\w]/g))
-    if (!/^\/[/*]/.test(m[0])) tokens.push({ string: m[1] !== undefined, text: m[1] ?? m[0] });
+  // In the order of the alternatives: comments, strings with `#`s and multi-line ones, plain strings, words, the rest.
+  const token = /\/\/.*|\/\*[\s\S]*?\*\/|(#*)"""[\s\S]*?"""\1|(#+)"[^\n]*?"\2|"(?:[^"\\\n]|\\.)*"|[\w-]+|[^\s\w]/g;
+  for (const [text] of pkl.matchAll(token))
+    if (!/^\/[/*]/.test(text)) {
+      const plain = text.startsWith('"') && !text.startsWith('"""');
+      tokens.push({ string: /^#*"/.test(text), text: plain ? text.slice(1, -1) : text });
+    }
   const wired: string[] = [];
   let depth = 0;
   let inside = false;
