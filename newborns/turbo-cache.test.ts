@@ -4,21 +4,26 @@
 // on a free loopback port, with the tenant acme's two buckets; the server is
 // the binary the step's action starts, fetched at the commit the step pins.
 //
-// On a developer's machine (CI unset), with the shared server running without
-// a token as a developer runs it: `mise test` writes the shared bucket under
-// the team acme-web, and a second clone, by another remote form of the same
-// repo, hits every task; `mise build` and `mise e2e` use the shared server too.
-// In a CI job (CI=true), run as a job runs the step: its scripts plan and
-// announce around the server, which is started with the environment the step
-// gives the action, and the vault's read stood in for by the stand-in's keys.
-// With the trusted server, `build` and `e2e` write the trusted bucket and the
-// shared server sees no request; `check` and `test` find no shared server in
-// that job and run without one. Where the tenant has no bucket the verbs run
-// without a remote cache; without the step `build` fails. Every case sets or
-// unsets CI itself. Needs Docker and the network, as the newborns do.
+// On a developer's machine (outside a job of the forge, whatever CI says), with
+// the shared server running without a token as a developer runs it: `mise
+// test` writes the shared bucket under the team acme-web, and a second clone,
+// by another remote form of the same repo, hits every task; `mise build` and
+// `mise e2e` use the shared server too. With a Turbo login and a linked repo
+// but no server, no verb sends a request anywhere.
+// In a job of the forge (GITHUB_ACTIONS=true), run as a job runs the step: its
+// scripts plan and announce around the server, which is started with the
+// environment the step gives the action, and the vault's read stood in for by
+// the stand-in's keys. With the trusted server, `build` and `e2e` write the
+// trusted bucket and the shared server sees no request; `check` and `test` find
+// no shared server in that job and run without one. With both servers in one
+// checkout, a build after a test reads nothing of the local cache the test
+// filled. Where the tenant has no bucket the verbs run without a remote cache;
+// without the step `build` fails. Every case sets or unsets GITHUB_ACTIONS
+// itself. Needs Docker and the network, as the newborns do.
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { arch, platform } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -242,70 +247,126 @@ describe('a newborn app repo with the two remote caches', () => {
     sharedLog = await serve(SHARED_BUCKET, port);
   });
 
+  /** A server the step plans, starts and announces in a job, for `cache`: what the job's later steps get. */
+  async function jobServer(cache: 'shared' | 'trusted'): Promise<Record<string, string>> {
+    const plan = await step('plan', { CACHE: cache, OWNER: 'acme', VAULT: 'acme-ci', SERVICE_ACCOUNT: 'true' });
+    const port = Number(plan.outputs.port);
+    const token = plan.outputs.token ?? '';
+    // What the action is given by the step: the planned port and token, the bucket, and the keys the vault holds.
+    await serve(plan.outputs.bucket ?? '', port, token);
+    const told = await step('announce', {
+      CACHE: cache,
+      KEYS: 'success',
+      SERVER: 'success',
+      PORT: String(port),
+      TOKEN: token,
+    });
+    return told.env;
+  }
+
+  /** A developer's machine: no job of the forge, though CI may be set there too. */
+  const machine = () => ({ GITHUB_ACTIONS: '', CI: 'true', PLX_TURBO_SHARED: sharedUrl, PLX_TURBO_TRUSTED: '' });
+
   test('on a developer’s machine, mise test writes the shared bucket, and a second clone hits it', async () => {
-    const machine = { CI: '', PLX_TURBO_SHARED: sharedUrl, PLX_TURBO_TRUSTED: '' };
     const first = await clone(origin, 'first', 'https://github.com/acme/web.git');
-    const tested = await verb(first, 'test', machine);
+    const tested = await verb(first, 'test', machine());
     assert.match(tested, /turbow: the shared remote cache at http:\/\/127\.0\.0\.1:\d+, team acme-web/);
     assert.match(tested, /test-ran site/);
     const written = await keys(SHARED_BUCKET);
     assert.ok(written.length >= 4, `the shared bucket holds the run's tasks under acme-web: ${written}`);
 
     const second = await clone(origin, 'second', 'git@github.com:acme/web.git');
-    const again = await verb(second, 'test', machine);
+    const again = await verb(second, 'test', machine());
     assert.match(again, /cache hit, replaying logs/);
     assert.doesNotMatch(again, /cache miss/, 'every task of the second clone is a hit');
 
-    // Outside CI there is no trusted server: build and e2e use the shared one.
+    // Outside a job there is no trusted server: build and e2e use the shared one, CI set or not.
     for (const task of ['build', 'e2e'])
-      assert.match(await verb(second, task, machine), /turbow: the shared remote cache at /, task);
+      assert.match(await verb(second, task, machine()), /turbow: the shared remote cache at /, task);
   });
 
-  test('in a CI job with the step’s trusted server, build and e2e write the trusted bucket, and the shared server sees nothing', async () => {
-    const job = await clone(origin, 'trusted-job', 'https://github.com/acme/web');
-    const plan = await step('plan', { CACHE: 'trusted', OWNER: 'acme', VAULT: 'acme-ci', SERVICE_ACCOUNT: 'true' });
-    assert.equal(plan.outputs.read, 'true');
-    assert.equal(plan.outputs.bucket, TRUSTED_BUCKET);
-    assert.equal(plan.outputs.item, 'bucket-turbo-trusted');
-    const port = Number(plan.outputs.port);
-    const token = plan.outputs.token ?? '';
-    assert.match(token, /^[0-9a-f]{64}$/, 'a token minted for the job');
-    // What the action is given by the step: the planned port and token, the bucket, and the keys the vault holds.
-    await serve(plan.outputs.bucket ?? '', port, token);
-    const told = await step('announce', { CACHE: 'trusted', KEYS: 'success', PORT: String(port), TOKEN: token });
-    assert.deepEqual(told.env, { PLX_TURBO_TRUSTED: `http://127.0.0.1:${port}`, PLX_TURBO_TRUSTED_TOKEN: token });
+  test('on a developer’s machine with a Turbo login and a linked repo, a verb without a server sends nothing anywhere', async () => {
+    let hits = 0;
+    const listener = createServer((req, res) => {
+      hits++;
+      req.resume();
+      res.statusCode = 404;
+      res.end();
+    });
+    const port = await freePort();
+    await new Promise<void>((resolve) => listener.listen(port, '127.0.0.1', resolve));
+    try {
+      const linked = await clone(origin, 'linked', 'https://github.com/acme/web');
+      // What `turbo link` leaves in the checkout, and `turbo login` in Turbo's configuration directory, which
+      // TURBO_CONFIG_DIR_PATH names (read by Turbo 2.11.13 as run, not documented).
+      put(linked, { '.turbo/config.json': { apiUrl: `http://127.0.0.1:${port}`, teamSlug: 'linked' } });
+      put(here, { 'turbo-login/turborepo/config.json': { token: 'a-login-token' } });
+      const env = { ...machine(), PLX_TURBO_SHARED: 'none', TURBO_CONFIG_DIR_PATH: join(here, 'turbo-login') };
+      // The control: Turbo alone sends the linked team's artifacts with the login token.
+      const alone = await tryRun('mise', ['exec', '--', 'turbo', 'run', 'check', '--force'], linked, env);
+      assert.ok(alone.ok, alone.output);
+      assert.ok(hits > 0, 'Turbo alone reaches the linked server');
+      hits = 0;
+      for (const task of ['check', 'test', 'build', 'e2e']) {
+        const ran = await verb(linked, task, env);
+        assert.match(ran, /turbow: without a remote cache/, task);
+        assert.match(ran, /Remote caching disabled/, task);
+      }
+      assert.equal(hits, 0, 'no request reached the linked server');
+    } finally {
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+    }
+  });
 
+  test('in a job with the step’s trusted server, build and e2e write the trusted bucket, and the shared server sees nothing', async () => {
+    const job = await clone(origin, 'trusted-job', 'https://github.com/acme/web');
+    const told = await jobServer('trusted');
+    assert.deepEqual(Object.keys(told).sort(), ['PLX_TURBO_TRUSTED', 'PLX_TURBO_TRUSTED_TOKEN']);
     const before = requests(sharedLog).length;
-    const ci = { CI: 'true', PLX_TURBO_SHARED: '', ...told.env };
+    const env = { GITHUB_ACTIONS: 'true', CI: 'true', PLX_TURBO_SHARED: '', ...told };
     for (const task of ['build', 'e2e'])
-      assert.match(await verb(job, task, ci), /turbow: the trusted remote cache at /, task);
+      assert.match(await verb(job, task, env), /turbow: the trusted remote cache at /, task);
     assert.ok((await keys(TRUSTED_BUCKET)).length >= 3, 'the trusted bucket holds the builds and the e2e runs');
-    const tested = await verb(job, 'test', ci);
+    const tested = await verb(job, 'test', env);
     assert.match(tested, /turbow: without a remote cache: this job started no shared cache server/);
     assert.equal(requests(sharedLog).length, before, 'the shared server saw no request from the job');
   });
 
-  test('in a CI job where the tenant has no bucket, the step says so and every verb runs without a remote cache', async () => {
+  test('in a job with both servers, a build after a test in one checkout reads nothing the test left in the local cache', async () => {
+    // A repo of its own name, so that neither bucket holds its tasks yet.
+    const job = await clone(origin, 'one-checkout', 'https://github.com/acme/one-checkout');
+    const env = { GITHUB_ACTIONS: 'true', CI: 'true', ...(await jobServer('shared')), ...(await jobServer('trusted')) };
+    const tested = await verb(job, 'test', env);
+    assert.match(tested, /lib:build: cache miss, executing/, 'the test built lib, into the local cache');
+    const built = await verb(job, 'build', env);
+    assert.doesNotMatch(built, /cache hit/, 'nothing replayed');
+    assert.match(built, /lib:build: cache miss, executing/);
+    assert.match(built, /site:build: cache miss, executing/);
+    assert.equal((await keys(TRUSTED_BUCKET, 'acme-one-checkout')).length, 2, 'both builds reached the trusted bucket');
+  });
+
+  test('in a job where the tenant has no bucket, the step says so and every verb runs without a remote cache', async () => {
     const job = await clone(origin, 'bucketless-job', 'https://github.com/acme/web');
     const plan = await step('plan', { CACHE: 'trusted', OWNER: 'acme', VAULT: 'acme-ci', SERVICE_ACCOUNT: 'false' });
     assert.equal(plan.outputs.read, 'false');
-    const told = await step('announce', { CACHE: 'trusted', KEYS: 'skipped' });
+    const told = await step('announce', { CACHE: 'trusted', KEYS: 'skipped', SERVER: 'skipped' });
     assert.deepEqual(told.env, { PLX_TURBO_TRUSTED: 'none' });
     assert.match(told.said, /without the trusted remote cache/);
-    const built = await verb(job, 'build', { CI: 'true', PLX_TURBO_SHARED: '', ...told.env });
+    const built = await verb(job, 'build', { GITHUB_ACTIONS: 'true', CI: 'true', PLX_TURBO_SHARED: '', ...told.env });
     assert.match(built, /turbow: without a remote cache: the tenant has no trusted bucket/);
     assert.match(built, /build-ran site/);
   });
 
-  test('in a CI job without the step, build fails and says why', async () => {
+  test('in a job without the step, build fails and says why', async () => {
     const job = await clone(origin, 'stepless-job', 'https://github.com/acme/web');
     const ran = await tryRun('mise', ['run', 'build'], job, {
+      GITHUB_ACTIONS: 'true',
       CI: 'true',
       PLX_TURBO_SHARED: sharedUrl,
       PLX_TURBO_TRUSTED: '',
     });
     assert.equal(ran.ok, false);
-    assert.match(ran.output, /in CI, build and e2e need the trusted cache server/);
+    assert.match(ran.output, /in a job of the forge, build and e2e need the trusted cache server/);
     assert.doesNotMatch(ran.output, /build-ran/);
   });
 });

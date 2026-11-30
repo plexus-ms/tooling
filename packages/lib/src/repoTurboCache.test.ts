@@ -2,9 +2,10 @@
 // Turbo through `turbow`, which the template renders beside `mise.toml`, and
 // which picks the cache server for each one. Here `turbow` is run as the tasks
 // run it, in a git checkout with an origin, with a stub `turbo` first on PATH
-// that prints what it was handed, and with a health endpoint on a free loopback
-// port standing in for a cache server; the newborn test (newborns/) runs it
-// against a real server and an S3 stand-in.
+// that prints every TURBO_ variable and argument it was handed, and with a
+// health endpoint on a free loopback port standing in for a cache server; the
+// newborn test (newborns/) runs it against a real server and an S3 stand-in.
+// A job of the forge is GITHUB_ACTIONS=true; CI alone is any machine's.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -37,11 +38,19 @@ async function freePort(): Promise<number> {
 before(async () => {
   scratch = mkdtempSync(join(tmpdir(), 'plx-turbow-'));
   turbow = textOf(await render(), 'turbow');
-  // The stub prints what turbow hands to Turbo: the three variables, and the arguments.
+  // The stub prints what turbow hands to Turbo, every TURBO_ variable and each argument on a line, and exits
+  // with STUB_EXIT.
   mkdirSync(join(scratch, 'bin'));
   writeFileSync(
     join(scratch, 'bin', 'turbo'),
-    '#!/bin/sh\necho "turbo api=$TURBO_API team=$TURBO_TEAM token=$TURBO_TOKEN args=$*"\n',
+    [
+      '#!/bin/sh',
+      'echo turbo-ran',
+      "env | grep '^TURBO_' | sed 's/^/turbo-env /'",
+      'for a in "$@"; do echo "turbo-arg $a"; done',
+      'exit "$STUB_EXIT"',
+      '',
+    ].join('\n'),
   );
   chmodSync(join(scratch, 'bin', 'turbo'), 0o755);
   server = createServer((req, res) => {
@@ -72,27 +81,31 @@ function checkout(remote?: string): string {
 
 interface Ran {
   status: number | null;
-  /** What the stub turbo printed, or undefined when turbow never started it. */
-  turbo?: { api: string; team: string; token: string; args: string };
+  /** What the stub turbo was handed, or undefined when turbow never started it. */
+  turbo?: { env: Record<string, string>; args: string[] };
   /** The lines turbow wrote itself. */
   said: string[];
 }
 
+const ARGS = ['run', 'check', '--filter={./apps/web}...'];
+
 /**
  * `./turbow <cache> run check --filter=…` in `dir`, as a task runs it, with
  * nothing of the caller's CI, Turbo or cache variables but `env`: a test run
- * in CI must see what one on a laptop sees.
+ * in a job of the forge must see what one on a laptop sees.
  */
-async function turbowIn(dir: string, cache: string, env: Record<string, string> = {}): Promise<Ran> {
+async function turbowIn(dir: string, cache: string, env: Record<string, string> = {}, args = ARGS): Promise<Ran> {
   const base = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => name !== 'CI' && !/^(TURBO_|PLX_TURBO_)/.test(name)),
+    Object.entries(process.env).filter(
+      ([name]) => name !== 'CI' && name !== 'GITHUB_ACTIONS' && !/^(TURBO_|PLX_TURBO_)/.test(name),
+    ),
   );
   // Not spawnSync: the stand-in server answers from this process, whose loop must keep turning meanwhile.
   const ran = await new Promise<{ status: number | null; output: string }>((resolve) => {
     execFile(
       './turbow',
-      [cache, 'run', 'check', '--filter={./apps/web}...'],
-      { cwd: dir, env: { ...base, PATH: `${join(scratch, 'bin')}:${process.env.PATH}`, ...env } },
+      [cache, ...args],
+      { cwd: dir, env: { ...base, STUB_EXIT: '0', PATH: `${join(scratch, 'bin')}:${process.env.PATH}`, ...env } },
       (error, stdout, stderr) =>
         resolve({
           status: error ? (typeof error.code === 'number' ? error.code : 1) : 0,
@@ -101,16 +114,38 @@ async function turbowIn(dir: string, cache: string, env: Record<string, string> 
     );
   });
   const lines = ran.output.split('\n').filter(Boolean);
-  const printed = lines.find((line) => line.startsWith('turbo api='));
-  const m = printed && /^turbo api=(.*) team=(.*) token=(.*) args=(.*)$/.exec(printed);
-  return {
-    status: ran.status,
-    turbo: m ? { api: m[1] ?? '', team: m[2] ?? '', token: m[3] ?? '', args: m[4] ?? '' } : undefined,
-    said: lines.filter((line) => line !== printed),
-  };
+  const ours = (line: string) => /^turbo-(ran|env|arg)\b/.test(line);
+  const turbo = lines.includes('turbo-ran')
+    ? {
+        env: Object.fromEntries(
+          lines
+            .filter((line) => line.startsWith('turbo-env '))
+            .map((line) => line.slice('turbo-env '.length))
+            .map((pair) => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)]),
+        ),
+        args: lines.filter((line) => line.startsWith('turbo-arg ')).map((line) => line.slice('turbo-arg '.length)),
+      }
+    : undefined;
+  return { status: ran.status, turbo, said: lines.filter((line) => !ours(line)) };
 }
 
 const REMOTE = 'git@github.com:acme/web.git';
+/** What Turbo gets where it runs without a remote cache: no server, no team, no token, and the local cache alone. */
+const UNCACHED = { TURBO_API: '', TURBO_TEAM: '', TURBO_TOKEN: '', TURBO_CACHE: 'local:rw' };
+/** What a caller's shell or a machine may hold that would send artifacts elsewhere, or otherwise, than turbow says. */
+const STRAY = {
+  TURBO_API: 'https://example.invalid',
+  TURBO_TEAM: 'someone',
+  TURBO_TEAMID: 'team_someone',
+  TURBO_TOKEN: 'secret',
+  TURBO_CACHE: 'remote:r',
+  TURBO_REMOTE_CACHE_SIGNATURE_KEY: 'a-key',
+  TURBO_REMOTE_CACHE_READ_ONLY: 'true',
+  TURBO_PREFLIGHT: 'true',
+  TURBO_REMOTE_ONLY: 'true',
+};
+/** A job of the forge, which sets both. */
+const JOB = { GITHUB_ACTIONS: 'true', CI: 'true' };
 
 test('turbow is rendered in every repo, executable, beside mise.toml', async () => {
   for (const answers of SHAPES) {
@@ -143,77 +178,93 @@ test('check and test reach Turbo through the shared cache, build and e2e through
   }
 });
 
-test('outside CI the shared server is the one on the fixed port, unless PLX_TURBO_SHARED names another', async () => {
+test('outside a job the shared server is the one on the fixed port, unless PLX_TURBO_SHARED names another', async () => {
   assert.match(turbow, /\$\{PLX_TURBO_SHARED:-http:\/\/127\.0\.0\.1:8585\}/);
 });
 
-test('outside CI, with the shared server answering, every verb uses it, as the repo’s owner-repo', async () => {
+test('outside a job, CI set or not, with the shared server answering, every verb uses it, as the repo’s owner-repo, and nothing else reaches Turbo', async () => {
   const dir = checkout(REMOTE);
-  for (const cache of ['shared', 'trusted']) {
-    const ran = await turbowIn(dir, cache, { PLX_TURBO_SHARED: answering });
-    assert.equal(ran.status, 0, ran.said.join('\n'));
-    assert.equal(ran.turbo?.api, answering, cache);
-    assert.equal(ran.turbo?.team, 'acme-web');
-    assert.notEqual(ran.turbo?.token, '', 'Turbo sends no request without a token, though the server asks for none');
-    assert.equal(ran.turbo?.args, 'run check --filter={./apps/web}...');
-    assert.equal(ran.said.length, 1, ran.said.join('\n'));
-    assert.match(ran.said[0] ?? '', new RegExp(`shared remote cache at ${answering.replaceAll('.', '\\.')}`));
-  }
+  for (const ci of [{}, { CI: 'true' }])
+    for (const cache of ['shared', 'trusted']) {
+      const ran = await turbowIn(dir, cache, { ...STRAY, ...ci, PLX_TURBO_SHARED: answering });
+      assert.equal(ran.status, 0, ran.said.join('\n'));
+      assert.deepEqual(ran.turbo?.env, {
+        TURBO_API: answering,
+        TURBO_TEAM: 'acme-web',
+        TURBO_TOKEN: 'local',
+        TURBO_CACHE: 'local:rw,remote:rw',
+      });
+      assert.deepEqual(ran.turbo?.args, ARGS);
+      assert.equal(ran.said.length, 1, ran.said.join('\n'));
+      assert.match(ran.said[0] ?? '', new RegExp(`shared remote cache at ${answering.replaceAll('.', '\\.')}`));
+    }
 });
 
-test('outside CI, with no server answering, every verb runs without a remote cache and says so in one line', async () => {
+test('outside a job, with no server answering, every verb runs without a remote cache, tells Turbo so, and says so in one line', async () => {
   const dir = checkout(REMOTE);
   for (const shared of [silent, 'none'])
     for (const cache of ['shared', 'trusted']) {
-      // What the caller's shell may hold: without TURBO_API, Turbo would send the team and token to Vercel.
-      const ran = await turbowIn(dir, cache, {
-        PLX_TURBO_SHARED: shared,
-        TURBO_API: 'https://example.invalid',
-        TURBO_TEAM: 'someone',
-        TURBO_TOKEN: 'secret',
-      });
+      const ran = await turbowIn(dir, cache, { ...STRAY, PLX_TURBO_SHARED: shared });
       assert.equal(ran.status, 0, ran.said.join('\n'));
-      assert.deepEqual(ran.turbo, { api: '', team: '', token: '', args: 'run check --filter={./apps/web}...' });
+      assert.deepEqual(ran.turbo?.env, UNCACHED);
       assert.equal(ran.said.length, 1, ran.said.join('\n'));
       assert.match(ran.said[0] ?? '', /without a remote cache/);
     }
 });
 
-test('in CI, build and e2e reach the trusted server the job started, and check and test the shared one, never the other', async () => {
+test('in a job, build and e2e reach the trusted server the job started, with the remote cache alone, and check and test the shared one', async () => {
   const dir = checkout('https://github.com/acme/web');
-  const ci = {
-    CI: 'true',
+  const job = {
+    ...STRAY,
+    ...JOB,
     PLX_TURBO_SHARED: silent,
     PLX_TURBO_SHARED_TOKEN: 'shared-job-token',
     PLX_TURBO_TRUSTED: answering,
     PLX_TURBO_TRUSTED_TOKEN: 'trusted-job-token',
   };
-  const trusted = await turbowIn(dir, 'trusted', ci);
+  const trusted = await turbowIn(dir, 'trusted', job);
   assert.equal(trusted.status, 0, trusted.said.join('\n'));
-  assert.deepEqual(trusted.turbo, {
-    api: answering,
-    team: 'acme-web',
-    token: 'trusted-job-token',
-    args: 'run check --filter={./apps/web}...',
+  // The local cache may hold what a shared run restored in this checkout; a trusted run never reads it.
+  assert.deepEqual(trusted.turbo?.env, {
+    TURBO_API: answering,
+    TURBO_TEAM: 'acme-web',
+    TURBO_TOKEN: 'trusted-job-token',
+    TURBO_CACHE: 'remote:rw',
   });
-  const shared = await turbowIn(dir, 'shared', ci);
-  assert.equal(shared.turbo?.api, silent);
-  assert.equal(shared.turbo?.token, 'shared-job-token');
+  const shared = await turbowIn(dir, 'shared', job);
+  assert.deepEqual(shared.turbo?.env, {
+    TURBO_API: silent,
+    TURBO_TEAM: 'acme-web',
+    TURBO_TOKEN: 'shared-job-token',
+    TURBO_CACHE: 'local:rw,remote:rw',
+  });
   // A job with the trusted server alone, as the e2e job is: check and test find no shared server there.
-  const alone = await turbowIn(dir, 'shared', {
-    CI: 'true',
-    PLX_TURBO_TRUSTED: answering,
-    PLX_TURBO_TRUSTED_TOKEN: 't',
-  });
+  const alone = await turbowIn(dir, 'shared', { ...JOB, PLX_TURBO_TRUSTED: answering, PLX_TURBO_TRUSTED_TOKEN: 't' });
   assert.equal(alone.status, 0, alone.said.join('\n'));
-  assert.deepEqual(alone.turbo, { api: '', team: '', token: '', args: 'run check --filter={./apps/web}...' });
+  assert.deepEqual(alone.turbo?.env, UNCACHED);
   assert.match(alone.said.join('\n'), /without a remote cache/);
 });
 
-test('in CI without the trusted server, build and e2e fail and say why; they never fall back to the shared one', async () => {
+test('TURBO_FORCE stays what it was, a run that reads no cache and writes the caches it has', async () => {
+  const dir = checkout(REMOTE);
+  const force = { TURBO_FORCE: 'true' };
+  assert.equal(
+    (await turbowIn(dir, 'shared', { ...force, PLX_TURBO_SHARED: answering })).turbo?.env.TURBO_CACHE,
+    'local:w,remote:w',
+  );
+  assert.equal(
+    (await turbowIn(dir, 'shared', { ...force, PLX_TURBO_SHARED: 'none' })).turbo?.env.TURBO_CACHE,
+    'local:w',
+  );
+  const trusted = await turbowIn(dir, 'trusted', { ...force, ...JOB, PLX_TURBO_TRUSTED: answering });
+  assert.equal(trusted.turbo?.env.TURBO_CACHE, 'remote:w');
+  assert.equal(trusted.turbo?.env.TURBO_FORCE, undefined, 'the cache setting says it all');
+});
+
+test('in a job without the trusted server, build and e2e fail and say why; they never fall back to the shared one', async () => {
   const dir = checkout(REMOTE);
   for (const env of [{ PLX_TURBO_SHARED: answering, PLX_TURBO_SHARED_TOKEN: 't' }, {}]) {
-    const ran = await turbowIn(dir, 'trusted', { CI: 'true', ...env });
+    const ran = await turbowIn(dir, 'trusted', { ...JOB, ...env });
     assert.notEqual(ran.status, 0);
     assert.equal(ran.turbo, undefined, 'Turbo never ran');
     assert.match(ran.said.join('\n'), /trusted cache server/);
@@ -221,15 +272,32 @@ test('in CI without the trusted server, build and e2e fail and say why; they nev
   }
 });
 
-test('in CI where the tenant has no bucket, every verb runs without a remote cache and says so in one line', async () => {
+test('CI alone is no job: build and e2e on a machine with CI=true use the shared server, and fail for want of none', async () => {
+  const dir = checkout(REMOTE);
+  for (const ci of ['true', '1', 'yes']) {
+    const ran = await turbowIn(dir, 'trusted', { CI: ci, PLX_TURBO_SHARED: answering });
+    assert.equal(ran.status, 0, ran.said.join('\n'));
+    assert.equal(ran.turbo?.env.TURBO_API, answering, ci);
+  }
+});
+
+test('in a job where the tenant has no bucket, every verb runs without a remote cache and says so in one line', async () => {
   const dir = checkout(REMOTE);
   for (const cache of ['shared', 'trusted']) {
-    const ran = await turbowIn(dir, cache, { CI: 'true', PLX_TURBO_SHARED: 'none', PLX_TURBO_TRUSTED: 'none' });
+    const ran = await turbowIn(dir, cache, { ...JOB, PLX_TURBO_SHARED: 'none', PLX_TURBO_TRUSTED: 'none' });
     assert.equal(ran.status, 0, ran.said.join('\n'));
-    assert.deepEqual(ran.turbo, { api: '', team: '', token: '', args: 'run check --filter={./apps/web}...' });
+    assert.deepEqual(ran.turbo?.env, UNCACHED);
     assert.equal(ran.said.length, 1, ran.said.join('\n'));
     assert.match(ran.said[0] ?? '', /without a remote cache/);
   }
+});
+
+test('turbow exits with Turbo’s status and hands it every argument as it was given', async () => {
+  const dir = checkout(REMOTE);
+  const failed = await turbowIn(dir, 'shared', { PLX_TURBO_SHARED: answering, STUB_EXIT: '3' });
+  assert.equal(failed.status, 3);
+  const args = ['run', 'check', '--filter=a b', '', '--summarize=two  spaces'];
+  assert.deepEqual((await turbowIn(dir, 'shared', { PLX_TURBO_SHARED: 'none' }, args)).turbo?.args, args);
 });
 
 test('the team is owner-repo of origin, the same from SSH and HTTPS remotes and from any directory', async () => {
@@ -240,18 +308,42 @@ test('the team is owner-repo of origin, the same from SSH and HTTPS remotes and 
     'https://github.com/acme/web.git',
     'https://github.com/acme/web/',
     'ssh://git@github.com/acme/web.git',
+    'HTTPS://GITHUB.COM/ACME/WEB.GIT',
+    'ssh://git@github.com:2222/acme/web',
+    'https://user:token@github.com/acme/web.git',
   ]) {
     const ran = await turbowIn(checkout(remote), 'shared', { PLX_TURBO_SHARED: answering });
-    assert.equal(ran.turbo?.team, 'acme-web', remote);
+    assert.equal(ran.turbo?.env.TURBO_TEAM, 'acme-web', remote);
   }
 });
 
-test('a checkout without origin has no team, and runs without a remote cache', async () => {
-  const ran = await turbowIn(checkout(), 'shared', { PLX_TURBO_SHARED: answering });
-  assert.equal(ran.status, 0, ran.said.join('\n'));
-  assert.deepEqual(ran.turbo, { api: '', team: '', token: '', args: 'run check --filter={./apps/web}...' });
-  assert.equal(ran.said.length, 1, ran.said.join('\n'));
-  assert.match(ran.said[0] ?? '', /without a remote cache.*origin/);
+test('the team holds only [a-z0-9._-], every other character a dash, and a nested group keeps its last two names', async () => {
+  for (const [remote, team] of [
+    ['https://git.example.com/Group/Sub%20Group/re po.git', 'sub-20group-re-po'],
+    ['https://git.example.com/o/r#x?y.git', 'o-r-x-y'],
+    ['https://git.example.com/ä/ü.git', 'o-r'],
+    ['https://git.example.com/group/sub/repo.git', 'sub-repo'],
+    ['git@git.example.com:acme/web.v2_x.git', 'acme-web.v2_x'],
+  ] as const) {
+    const ran = await turbowIn(checkout(remote), 'shared', { PLX_TURBO_SHARED: answering });
+    if (team === 'o-r') assert.match(ran.turbo?.env.TURBO_TEAM ?? '', /^-+--+$/, remote);
+    else assert.equal(ran.turbo?.env.TURBO_TEAM, team, remote);
+  }
+});
+
+test('a checkout without origin, or whose origin names no owner, has no team, and runs without a remote cache', async () => {
+  for (const [remote, why] of [
+    [undefined, /origin/],
+    ['git@git.example.com:repo.git', /owner/],
+    ['https://git.example.com/repo.git', /owner/],
+  ] as const) {
+    const ran = await turbowIn(checkout(remote), 'shared', { PLX_TURBO_SHARED: answering });
+    assert.equal(ran.status, 0, ran.said.join('\n'));
+    assert.deepEqual(ran.turbo?.env, UNCACHED, String(remote));
+    assert.equal(ran.said.length, 1, ran.said.join('\n'));
+    assert.match(ran.said[0] ?? '', /without a remote cache/);
+    assert.match(ran.said[0] ?? '', why);
+  }
 });
 
 // Where a job gets its cache server: the step turbo-cache of this repo, which _check.yml starts for every repo.
