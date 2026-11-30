@@ -191,16 +191,11 @@ for (const profile of PROFILES) {
     await sh('mise', ['run', 'build', profile], repo, PLATFORM);
     const id = randomBytes(4).toString('hex');
     const tag = `plx-newborn-${profile}:${id}`;
-    // Limits for every container and build, on a machine others share; the build itself runs nothing.
+    // Limits for every container, on a machine others share; the build runs nothing and needs none.
     const limits = { cpus: 4, mem_limit: '6g', pids_limit: 1000 };
-    const resources = ['--resource', 'memory=6g', '--resource', 'cpu-quota=400000'];
     // As the Dockerfile's header says: the directory is the context.
     const dockerfile = join(app, 'docker', 'Dockerfile');
-    await sh(
-      'docker',
-      ['build', ...resources, '--build-arg', `APP=${profile}`, '-f', dockerfile, '-t', tag, output(profile)],
-      repo,
-    );
+    await sh('docker', ['build', '--build-arg', `APP=${profile}`, '-f', dockerfile, '-t', tag, output(profile)], repo);
     try {
       const run = ['run', '--rm', '--cpus', '4', '--memory', '6g', '--pids-limit', '1000', '--entrypoint', 'node'];
       const held = JSON.parse(
