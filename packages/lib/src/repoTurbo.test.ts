@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { templatesRoot } from './templatesRoot.ts';
 import { generatedFrom, pathsOf, renderBundled, textOf } from './testing/bundled.ts';
 
 /** The tools a `mise.toml` pins, by key, in order. */
@@ -66,6 +69,7 @@ test('the answers of a plain app repo are the questions’ defaults', async () =
     ci_registry: 'ghcr',
     ci_overlay: 'none',
     display_versions: false,
+    postgres: '',
   });
 });
 
@@ -266,13 +270,58 @@ test('the platform is mise’s, in the env of no task of the root and in the glo
   assert.doesNotMatch(textOf(result, 'turbo.json'), /PLX_PLATFORM|globalEnv|globalPassThroughEnv/);
 });
 
-test('the PostgreSQL major is an input of test and e2e, and no passthrough variable changes what is tested', async () => {
-  const result = await render();
-  const tasks = turboOf(result);
-  const major = /^PLX_POSTGRES_MAJOR = "(\d+)"$/m.exec(textOf(result, 'mise.toml'));
-  assert.ok(major, 'one declaration of the major, in mise’s env');
-  for (const task of ['test', 'e2e']) assert.ok(tasks[task]?.env?.includes('PLX_POSTGRES_MAJOR'), task);
-  for (const task of ['build', 'check']) assert.ok(!tasks[task]?.env?.includes('PLX_POSTGRES_MAJOR'), task);
+test('no PostgreSQL is asked for unanswered: no pin, no variable, nothing declared by test and e2e', async () => {
+  for (const answers of SHAPES) {
+    const result = await render(answers);
+    assert.doesNotMatch(textOf(result, 'mise.toml'), /conda|postgres/i);
+    assert.doesNotMatch(textOf(result, 'turbo.json'), /POSTGRES/);
+    const tasks = turboOf(result);
+    for (const task of ['test', 'e2e']) assert.equal(tasks[task]?.env, undefined, task);
+  }
+});
+
+test('answered, the version is pinned, its major is a variable of mise, and test and e2e declare it', async () => {
+  for (const [postgres, major] of [
+    ['18.6', '18'],
+    ['17.12', '17'],
+  ] as const)
+    for (const answers of SHAPES) {
+      const result = await render({ ...answers, postgres });
+      assert.deepEqual(result.errors, []);
+      const mise = textOf(result, 'mise.toml');
+      assert.deepEqual(toolsOf(mise).slice(0, 3), ['node', 'hk', '"conda:postgresql"']);
+      assert.match(mise, new RegExp(`^"conda:postgresql" = "${postgres.replace('.', '\\.')}"$`, 'm'));
+      assert.match(mise, new RegExp(`^PLX_POSTGRES_MAJOR = "${major}"$`, 'm'));
+      const tasks = turboOf(result);
+      for (const task of ['test', 'e2e']) assert.deepEqual(tasks[task]?.env, ['PLX_POSTGRES_MAJOR'], task);
+      for (const task of ['build', 'check', 'dev']) assert.equal(tasks[task]?.env, undefined, task);
+    }
+});
+
+test('the major is derived from the answer and asked of no one', async () => {
+  const result = await render({ postgres: '18.6' });
+  assert.equal(result.answers.postgres, '18.6');
+  assert.deepEqual(
+    Object.keys(result.answers).filter((key) => /postgres/i.test(key)),
+    ['postgres'],
+  );
+  const questions = readFileSync(join(templatesRoot(), 'repo-turbo', 'template.yml'), 'utf8');
+  assert.doesNotMatch(questions, /postgres_major/i);
+});
+
+test('an answer is an exact version, major and minor, or empty', async () => {
+  for (const postgres of ['', '18.6', '17.12', '9.6'])
+    assert.deepEqual((await render({ postgres })).errors, [], postgres);
+  for (const postgres of ['18', '18.6.1', 'v18.6', '18.x', '18.', '.6', ' 18.6', '18.6\n', 'latest', '18-6']) {
+    const { errors } = await render({ postgres });
+    assert.equal(errors.length, 1, JSON.stringify(postgres));
+    assert.equal(errors[0]?.question, 'postgres', JSON.stringify(postgres));
+    assert.match(errors[0]?.message ?? '', /An exact version, major and minor, as in 18\.6, or empty/);
+  }
+});
+
+test('no passthrough variable changes what is tested', async () => {
+  const tasks = turboOf(await render({ postgres: '18.6' }));
   for (const task of ['test', 'e2e'])
     for (const name of tasks[task]?.passThroughEnv ?? [])
       assert.doesNotMatch(name, /DATABASE|URL|E2E_|POSTGRES/, `${task} passes ${name} through`);
@@ -285,6 +334,11 @@ test('pre-commit fixes lint on the staged files, then checks; pre-push tests', a
   assert.match(commit, /fix = "mise :lint --write \{\{ files \}\}"/);
   assert.ok(commit.indexOf('["check"]') > commit.indexOf('["lint"]'), 'check follows lint');
   assert.match(commit, /\["check"\] \{[^}]*mise :check/);
+  assert.match(
+    commit,
+    /\["check"\] \{\s*depends = "lint"/,
+    'check waits for the fixing lint, which hk would run beside it',
+  );
   const push = hook('pre-push');
   assert.match(push, /mise :test/);
   assert.doesNotMatch(push, /mise :check/);
