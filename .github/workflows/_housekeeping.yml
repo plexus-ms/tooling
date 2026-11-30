@@ -89,10 +89,18 @@ jobs:
             echo "With the service account."
           fi
       - uses: actions/checkout@v7
+      # mise, the repo's pins and its [env] for the later steps: on the forge's
+      # runners from mise-action; in the environment image of a slot or an
+      # instance (actions_runners), which carries mise and the common tools,
+      # from its ci-mise-install.
       - uses: jdx/mise-action@v5
-        if: ${{ inputs.tooling-ref == '' }}
+        if: ${{ inputs.tooling-ref == '' && runner.environment == 'github-hosted' }}
         with:
           install_args: node npm:@plexus-ms/cli-ci
+      - if: ${{ inputs.tooling-ref == '' && runner.environment != 'github-hosted' }}
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: ci-mise-install node npm:@plexus-ms/cli-ci
       - uses: actions/checkout@v7
         if: ${{ inputs.tooling-ref != '' }}
         with:
@@ -132,10 +140,10 @@ jobs:
           REGISTRY_REGION: op://${{ env.VAULT }}/bucket-registry/region
           REGISTRY_ACCESS_KEY: op://${{ env.VAULT }}/bucket-registry/access-key-id
           REGISTRY_SECRET_KEY: op://${{ env.VAULT }}/bucket-registry/secret-access-key
-      # Into the job's home, not /usr/local: a small or medium slot of a runner
-      # host (actions_runners) runs with no-new-privileges, so sudo is no option.
+      # On the forge's runners only: the environment image of a slot or an
+      # instance carries it (actions_runners).
       - name: Install exo
-        if: ${{ inputs.strategy == 'hybrid' }}
+        if: ${{ runner.environment == 'github-hosted' && inputs.strategy == 'hybrid' }}
         run: |
           mkdir -p "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           curl -fsSL "https://github.com/exoscale/cli/releases/download/v${EXO_VERSION}/exoscale-cli_${EXO_VERSION}_linux_amd64.tar.gz" | tar -xz -C "$HOME/.local/bin" exo

@@ -14,7 +14,8 @@ set -eu
 # shellcheck source=/dev/null
 . /etc/op-connect/connect.env
 stamp=$(sha256sum "$CREDENTIALS" | cut -c1-16)
-# The host's address on the default bridge, for the large slot's own network.
+# The host's address on the default bridge, where the API listens too; no
+# slot uses it, since every slot shares the host's network.
 gateway=$(docker network inspect bridge --format '{{ (index .IPAM.Config 0).Gateway }}')
 
 ensure() {

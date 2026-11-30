@@ -115,7 +115,16 @@ jobs:
           ref: ${{ github.head_ref }}
           fetch-depth: 0
           token: ${{ steps.app.outputs.token }}
+      # mise, the repo's pins and its [env] for the later steps: on the forge's
+      # runners from mise-action; in the environment image of a slot or an
+      # instance (actions_runners), which carries mise and the common tools,
+      # from its ci-mise-install.
       - uses: jdx/mise-action@v5
+        if: ${{ runner.environment == 'github-hosted' }}
+      - if: ${{ runner.environment != 'github-hosted' }}
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: ci-mise-install
       - run: plx -y changeset --base 'origin/${{ inputs.base }}'
       - run: |
           git add .changeset
