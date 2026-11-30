@@ -226,7 +226,7 @@ describe('a newborn app repo with the two remote caches', () => {
     origin = await awaitingDoctor(await born(join(here, 'web'), ['repo-turbo', 'updates'], { tenant: 'acme' }));
     // A package and an app built from it, each writing its build output and printing what it ran.
     const scripts = (name: string) => ({
-      build: `mkdir -p dist && echo ${name} > dist/index.js && echo build-ran ${name}`,
+      build: `mkdir -p dist && echo ${name} > dist/out.txt && echo build-ran ${name}`,
       check: `echo check-ran ${name}`,
       test: `echo test-ran ${name}`,
       e2e: `echo e2e-ran ${name}`,

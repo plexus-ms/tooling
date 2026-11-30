@@ -1,0 +1,87 @@
+name: Turbo cache server
+description: >-
+  Starts the Turbo remote cache server a job needs, on loopback, against the
+  tenant's shared or trusted bucket, and tells the repo's turbow where it is.
+
+# A step for the jobs of the reusable workflows, which call it as
+# `uses: $/.github/actions/turbo-cache`: from this repo at the commit of the
+# workflow that calls it, never a version behind or ahead of it. One cache per
+# job: a job that runs check and test starts the shared one, a job that runs
+# build or e2e the trusted one, and never the two together, so that nothing the
+# shared bucket supplied enters a build written to the trusted bucket.
+#
+# The vault items it reads, in the vault `<owner>-ci` unless `vault` names
+# another, each with the fields endpoint, region, access-key-id and
+# secret-access-key of an S3 store:
+#
+#   bucket-turbo           the shared bucket   <owner>-ci-turbo
+#   bucket-turbo-trusted   the trusted bucket  <owner>-ci-turbo-trusted
+#
+# The server is brunojppb/turbo-cache-server, path-style against the bucket,
+# with a token minted for the job and on the first free port from 8585 up
+# (turbo-cache.sh says why). A job without vault credentials, or whose vault
+# has no such item, runs without that remote cache and says so in one line:
+# a tenant without the bucket. The keys go to the server alone and never to
+# the job's environment; what the job's later steps get is the server's
+# address and token, in the variables turbow reads.
+
+inputs:
+  cache:
+    description: "`shared`, the bucket <owner>-ci-turbo, for check and test; `trusted`, the bucket <owner>-ci-turbo-trusted, for build and e2e."
+    required: true
+  vault:
+    description: The vault the keys are read from (§ 3 PLX-Secrets). Default <owner>-ci.
+    required: false
+    default: ''
+  op-service-account-token:
+    description: The vault's service account token; not needed on a slot of a runner host, which reads the vault through its Connect server.
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Plan the cache server
+      id: plan
+      shell: bash
+      env:
+        CACHE: ${{ inputs.cache }}
+        OWNER: ${{ github.repository_owner }}
+        VAULT: ${{ inputs.vault || format('{0}-ci', github.repository_owner) }}
+        SERVICE_ACCOUNT: ${{ inputs.op-service-account-token != '' }}
+      run: '"$GITHUB_ACTION_PATH/turbo-cache.sh" plan'
+    # A failed read is a tenant without the bucket, or a vault that cannot be
+    # read: the job runs on without the remote cache, and announce says so.
+    - name: Load the bucket's keys from the vault
+      id: keys
+      if: ${{ steps.plan.outputs.read == 'true' }}
+      continue-on-error: true
+      uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5.0.1
+      env:
+        # On a slot the Connect server alone, as both would warn.
+        OP_SERVICE_ACCOUNT_TOKEN: ${{ steps.plan.outputs.connect != 'true' && inputs.op-service-account-token || '' }}
+        ENDPOINT: op://${{ steps.plan.outputs.vault }}/${{ steps.plan.outputs.item }}/endpoint
+        REGION: op://${{ steps.plan.outputs.vault }}/${{ steps.plan.outputs.item }}/region
+        ACCESS_KEY: op://${{ steps.plan.outputs.vault }}/${{ steps.plan.outputs.item }}/access-key-id
+        SECRET_KEY: op://${{ steps.plan.outputs.vault }}/${{ steps.plan.outputs.item }}/secret-access-key
+    - name: Start the cache server
+      if: ${{ steps.keys.outcome == 'success' }}
+      uses: brunojppb/turbo-cache-server@7d5eed8f1768a2209c88b2af58da1827b47eedcc # 5.0.4
+      env:
+        PORT: ${{ steps.plan.outputs.port }}
+        TURBO_TOKEN: ${{ steps.plan.outputs.token }}
+        S3_ENDPOINT: ${{ steps.keys.outputs.ENDPOINT }}
+        S3_REGION: ${{ steps.keys.outputs.REGION }}
+        S3_BUCKET_NAME: ${{ steps.plan.outputs.bucket }}
+        S3_ACCESS_KEY: ${{ steps.keys.outputs.ACCESS_KEY }}
+        S3_SECRET_KEY: ${{ steps.keys.outputs.SECRET_KEY }}
+        S3_USE_PATH_STYLE: 'true'
+    - name: Tell turbow where the server is
+      shell: bash
+      env:
+        CACHE: ${{ inputs.cache }}
+        KEYS: ${{ steps.keys.outcome || 'skipped' }}
+        VAULT: ${{ steps.plan.outputs.vault }}
+        PORT: ${{ steps.plan.outputs.port }}
+        TOKEN: ${{ steps.plan.outputs.token }}
+      run: '"$GITHUB_ACTION_PATH/turbo-cache.sh" announce'
