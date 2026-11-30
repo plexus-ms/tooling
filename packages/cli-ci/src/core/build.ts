@@ -27,9 +27,11 @@
 //            packages. `json/` goes unused. The directory is removed after.
 //
 // Either way the image is built for linux/amd64 and pushed under build-<hash>
-// and the commit, with no layer cache, SOURCE_DATE_EPOCH and
-// rewrite-timestamp flattening its timestamps and no provenance or SBOM, so
-// that the manifest is the image and nothing else. BuildKit's log is the
+// and the commit, with no layer cache, SOURCE_DATE_EPOCH fixing the times
+// BuildKit sets, and no provenance or SBOM, so that the manifest is the image
+// and nothing else. No rewrite-timestamp: the runner's Docker of the forge
+// refuses it beside the unpack of its image store, and an image is built once
+// per hash, so no two builds of it are compared. BuildKit's log is the
 // job's, at every verbosity. Where the build runs is the strategy's: under
 // github the runner's own Docker (the default builder), under on-prem and
 // hybrid the BuildKit service of the runner host (actions_runners), on
@@ -115,7 +117,7 @@ export function buildArgs(
     '--tag',
     `${image}:${options.sha}`,
     '--output',
-    'type=image,push=true,rewrite-timestamp=true,oci-mediatypes=true',
+    'type=image,push=true,oci-mediatypes=true',
     '--provenance=false',
     '--sbom=false',
     '--metadata-file',
