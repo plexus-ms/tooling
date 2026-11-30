@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import type { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { Context } from '@plexus-ms/lib';
+import { REPO } from '../testing/checkout.ts';
 import { fakeIo, notThere, type Tree } from '../testing/fakeIo.ts';
 import { deployLegsOf, environmentOf, hashesOf, legsOf, plan, readHashes } from './plan.ts';
 
@@ -18,61 +19,6 @@ const dryRun = JSON.stringify({
 const packages = { website: '@acme/website', 'my-app': '@acme/my-app', solver: '@acme/solver' };
 const hashes = hashesOf(dryRun, packages);
 const run = { runId: '41', attempt: '1' };
-
-/** The lockfile of pnpm 11 and later: the package manager's document, then the workspace's. */
-const LOCKFILE = [
-  '---',
-  "lockfileVersion: '9.0'",
-  'importers:',
-  '  .:',
-  '    packageManagerDependencies:',
-  '      pnpm:',
-  '        specifier: 12.21.0',
-  '        version: 12.21.0',
-  '---',
-  "lockfileVersion: '9.0'",
-  'importers:',
-  '  .:',
-  '    devDependencies:',
-  '      turbo:',
-  '        specifier: ^2.9.0',
-  '        version: 2.11.13',
-  '  apps/site:',
-  '    dependencies:',
-  '      next:',
-  '        specifier: ^16',
-  '        version: 16.4.6',
-  '',
-].join('\n');
-
-/** An app's directory: its package.json and the marker `plx new` writes, with the templates it lists. */
-const app = (name: string, templates: string[]): Tree => ({
-  'package.json': JSON.stringify({ name }),
-  'PLEXUS.md': `---\ntemplates: [${templates.join(', ')}]\nname: '${name}'\nprofile: stateless\n---\n`,
-});
-
-/** A suite at e2e/<dir>, the package the template e2e-playwright renders. */
-const suite = (of: string): Tree => ({
-  'package.json': JSON.stringify({
-    name: `${of}-e2e`,
-    scripts: { e2e: 'playwright test' },
-    devDependencies: { [of]: 'workspace:*', '@playwright/test': '^1.65.1' },
-  }),
-});
-
-/** A checkout with three apps: website and my-app from app-nextjs, solver with a Dockerfile of its own; a suite for website only. */
-const REPO: Tree = {
-  repo: {
-    'package.json': JSON.stringify({ devDependencies: { turbo: '^2.9.0' } }),
-    'pnpm-lock.yaml': LOCKFILE,
-    apps: {
-      website: app('@acme/website', ['app-nextjs']),
-      'my-app': app('@acme/my-app', ['app-nextjs']),
-      solver: app('@acme/solver', []),
-    },
-    e2e: { website: suite('@acme/website'), tools: { 'package.json': JSON.stringify({ name: 'tools' }) } },
-  },
-};
 
 /** What a context narrated so far. */
 function narrated(ctx: Context): string {

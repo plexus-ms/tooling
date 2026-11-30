@@ -6,7 +6,7 @@ import { ExecError, type Io } from '@plexus-ms/lib';
 
 export type Tree = { [name: string]: string | Tree };
 
-export type FakeExec = (cwd: string, args: string[], input?: string) => string | undefined;
+export type FakeExec = (cwd: string, args: string[], input?: string, env?: NodeJS.ProcessEnv) => string | undefined;
 
 /** What a registry answers for a manifest it does not hold, as curl --fail and crane report it. */
 export function notThere(command: 'curl' | 'crane'): never {
@@ -28,7 +28,7 @@ export function fakeIo(tree: Tree, git: FakeExec = () => undefined, other: Recor
     exec: async (command, args, options) => {
       const handler = command === 'git' ? git : other[command];
       assert.ok(handler, `fake io: no handler for ${command}`);
-      const out = handler(options?.cwd ?? '', args, options?.input);
+      const out = handler(options?.cwd ?? '', args, options?.input, options?.env);
       if (out === undefined)
         throw new ExecError(`${command} ${args.join(' ')}`, 1, `fake ${command} fails in ${options?.cwd}`);
       return out;
