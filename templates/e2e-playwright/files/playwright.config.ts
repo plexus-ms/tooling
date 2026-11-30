@@ -6,7 +6,6 @@ export default defineConfig({
   globalSetup: './setup.ts',
   reporter: 'list',
   // Set by setup.ts once the app answers, before any worker reads this file; whatever it held before is replaced.
-  // biome-ignore lint/suspicious/noUndeclaredEnvVars: set inside the task by setup.ts, so no input of the task
   use: { baseURL: process.env.PLX_E2E_BASE_URL },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
 });
