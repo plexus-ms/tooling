@@ -43,9 +43,16 @@ const VERBS = ['dev', 'build', 'check', 'test', 'e2e'];
 /** The hooks `hk.pkl` of a repo that meets PLX-Repo/Hooks wires. */
 const HOOKS = ['pre-commit', 'pre-push'];
 
-/** What `plx doctor` says of a verb the repo lacks, which a repo with no use for it answers with a no-op that passes. */
-const noTask = (verb: string) =>
-  `no root mise task \`${verb}\`: add one, a no-op that passes where the repo has no use for it`;
+/** What `plx doctor` says of a verb the repo lacks, and what to write: a no-op that passes for the three a repo may have no use for. */
+const NO_USE = 'add one, a no-op that passes where the repo has no use for it';
+const ADVICE: Record<string, string> = {
+  dev: NO_USE,
+  build: NO_USE,
+  check: "add one that runs the repo's static checks",
+  test: "add one that runs `check` and then the repo's tests",
+  e2e: NO_USE,
+};
+const noTask = (verb: string) => `no root mise task \`${verb}\`: ${ADVICE[verb]}`;
 
 const reasoned = (names: string[]) => names.map((n) => `- \`${n}\`: the reason.`).join('\n');
 
@@ -387,6 +394,36 @@ test('PLX-Repo/Hooks: a hook behind a comment is not wired', async () => {
   assert.deepEqual(await hooksOver(PKL(`${commit}  /*\n  ["pre-push"] ${STEP}\n  */`)), noPush, 'over lines');
   assert.deepEqual(await hooksOver(PKL(`${commit}  // ["pre-push"] ${STEP}`)), noPush, 'a line comment');
   assert.deepEqual(await hooksOver(PKL(`${commit}  // ["pre-push"] {\n  }`)), noPush, 'a key line commented out');
+});
+
+test('PLX-Repo/Hooks: braces and keys inside a multi-line or a custom-delimited string are text, not code', async () => {
+  const commit = (check: string) => `  ["pre-commit"] { steps { ["s"] { check = ${check} } } }\n`;
+  const push = `  ["pre-push"] ${STEP}\n`;
+  const noPush = ['hk.pkl wires no `pre-push` hook'];
+  const fake = '} } } ["pre-push"] { {';
+  assert.deepEqual(await hooksOver(PKL(commit(`"""\n${fake}\n"""`))), noPush, 'a hook inside a multi-line string');
+  assert.deepEqual(await hooksOver(PKL(commit(`#"${fake}"#`))), noPush, 'inside #"…"#');
+  assert.deepEqual(await hooksOver(PKL(commit(`##"${fake} "# "##`))), noPush, 'inside ##"…"##, a shorter closer in it');
+  assert.deepEqual(await hooksOver(PKL(commit(`#"""\n${fake}\n"""#`))), noPush, 'inside #"""…"""#');
+  assert.deepEqual(
+    await hooksOver(PKL(`${commit(`"""\nsed -i 's/}$//' file\n"""`)}${push}`)),
+    [],
+    'an unbalanced brace',
+  );
+  assert.deepEqual(await hooksOver(PKL(`${commit('#"sed -i \'s/}$//\'"#')}${push}`)), []);
+});
+
+test('PLX-Repo/Hooks: a hook not written as a key of the hooks block in this file is not seen', async () => {
+  const both = ['hk.pkl wires no `pre-commit` hook', 'hk.pkl wires no `pre-push` hook'];
+  const body = `  ["pre-commit"] ${STEP}\n  ["pre-push"] ${STEP}`;
+  assert.deepEqual(await hooksOver(`hooks = new Mapping {\n${body}\n}\n`), both, 'hooks = new Mapping');
+  const commit = `  ["pre-commit"] ${STEP}\n`;
+  assert.deepEqual(
+    await hooksOver(`local push = new Hook ${STEP}\n${PKL(`${commit}  ["pre-push"] = push`)}`),
+    ['hk.pkl wires no `pre-push` hook'],
+    'a hook assigned from a variable',
+  );
+  assert.deepEqual(await hooksOver(PKL(`${commit}  [#"pre-push"#] ${STEP}`)), ['hk.pkl wires no `pre-push` hook']);
 });
 
 test('PLX-Repo/Hooks: a hook name inside a string, or as a step of another hook, is not a hook', async () => {
