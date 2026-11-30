@@ -14,6 +14,7 @@ test('a suite is rendered as a package of its own: its Playwright configuration,
     'playwright.config.ts',
     'setup.ts',
     'specs/home.spec.ts',
+    'turbo.json',
   ]);
 });
 
