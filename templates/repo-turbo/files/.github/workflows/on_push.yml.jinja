@@ -32,6 +32,8 @@ jobs:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
       tasks: test{% endraw %}{% if private_packages_scope %}
       private-packages: true{% endif %}{% raw %}
+    secrets:
+      op-service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
 
   publish:
     needs: check
@@ -63,8 +65,7 @@ jobs:
       cancel-in-progress: true
     uses: plexus-ms/tooling/.github/workflows/_check.yml@0.133.0
     with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
-      turbo-cache: {% endraw %}{{ 'true' if ci_registry == 'own' else 'false' }}{% if private_packages_scope %}
+      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}{% endraw %}{% if private_packages_scope %}
       private-packages: true{% endif %}{% raw %}
     secrets:
       op-service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}

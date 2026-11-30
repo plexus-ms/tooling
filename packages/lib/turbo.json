@@ -2,7 +2,7 @@
   "extends": ["//"],
   "tasks": {
     "test": {
-      "inputs": ["$TURBO_DEFAULT$", "../../templates/**"]
+      "inputs": ["$TURBO_DEFAULT$", "../../templates/**", "../../.github/**"]
     }
   }
 }
