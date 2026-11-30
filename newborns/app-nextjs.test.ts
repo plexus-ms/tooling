@@ -110,6 +110,20 @@ test('that directory is all the build leaves: a cache hit restores it whole', as
     assert.ok(existsSync(join(app, path)), path);
 });
 
+/** Turbo's hash of each task of an app, by task name, from a dry run in mise's environment with the platform given. */
+async function hashes(app: string, platform: string): Promise<Record<string, string>> {
+  const dry = `mise exec -- env PLX_PLATFORM=${platform} turbo run build check test --filter=@acme/${app} --dry=json`;
+  const plan = JSON.parse(await sh('sh', ['-c', `${dry} 2>/dev/null`], repo));
+  return Object.fromEntries(plan.tasks.map((task: { task: string; hash: string }) => [task.task, task.hash]));
+}
+
+test("the platform is in the hash of an app's build, and not in its check's", async () => {
+  const linux = await hashes('stateless', 'linux-x64');
+  const mac = await hashes('stateless', 'macos-arm64');
+  assert.notEqual(linux.build, mac.build);
+  assert.equal(linux.check, mac.check);
+});
+
 test('the repo around the apps passes its own verify', async () => {
   // The lockfile predates the apps, and under CI=true the check's frozen install refuses it.
   await sh('mise', ['exec', '--', 'pnpm', 'install', '--lockfile-only'], repo);
