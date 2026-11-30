@@ -113,7 +113,11 @@ function freePort(): Promise<number> {
 async function ready(url: string, server: ChildProcess): Promise<void> {
   for (const until = Date.now() + 60_000; Date.now() < until; ) {
     if (server.exitCode !== null) throw new Error(`the server exited with ${server.exitCode} before ${url} answered`);
-    if (await fetch(url).then((response) => response.ok, () => false)) return;
+    const answered = await fetch(url).then(
+      (response) => response.ok,
+      () => false,
+    );
+    if (answered) return;
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   throw new Error(`${url} did not answer within a minute`);
