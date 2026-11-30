@@ -376,8 +376,9 @@ const markerAt = (dir: string): string => (dir === '.' ? MARKER_FILE : `${dir}/$
  * then for each site the paths left conflicted with their markers and the
  * files the version drops that were edited here, kept without markers, one
  * block each, and one block of the answers removed from the markers, a line
- * per marker and key. A later run reads the second kind back (`keptIn`), since
- * no marker shows them; the first it finds by the detector.
+ * per marker and key. A later run reads the second and the third kind back
+ * (`keptIn`, `removedIn`), since nothing on the branch shows them; the first
+ * it finds by the detector.
  */
 export function commitMessage(
   version: string,
@@ -397,6 +398,26 @@ export function commitMessage(
       Object.entries(removed).flatMap(([dir, keys]) => keys.map((key) => `${markerAt(dir)}: ${key}`)),
     ),
   ].join('\n\n');
+}
+
+/** The answers a commit message of `commitMessage` names removed, by the directory of the marker. */
+function removedIn(message: string): Record<string, string[]> {
+  const removed: Record<string, string[]> = {};
+  let open = false;
+  for (const line of message.split('\n')) {
+    if (/^Removed from the markers, since no template asks or reads them at \S+:$/.test(line)) open = true;
+    else if (!open) continue;
+    else {
+      const named = /^- (.+): (\S+)$/.exec(line);
+      if (!named?.[1] || !named[2]) {
+        open = false;
+        continue;
+      }
+      const dir = named[1] === MARKER_FILE ? '.' : named[1].slice(0, -`/${MARKER_FILE}`.length);
+      removed[dir] = [...(removed[dir] ?? []), named[2]];
+    }
+  }
+  return removed;
 }
 
 /** The kept files a commit message of `commitMessage` names, by site. */
@@ -534,6 +555,8 @@ interface AtTip {
   pin?: PinGap;
   /** By site, the edited files the version drops, as plx's commit on the branch names them. */
   kept: Record<string, string[]>;
+  /** By the directory of the marker, the answers plx's commit removed that the tip's marker does not hold again. */
+  removed: Record<string, string[]>;
   /** No marker, the root marker names the version, and the pin does too. */
   ready: boolean;
   /** Whether the body asks for `pnpm install` and the lockfile. */
@@ -543,8 +566,9 @@ interface AtTip {
 /**
  * The version branch's tip, read by hash: the detector over its tracked
  * files, its sites, every marker it holds that lists at least one template,
- * whether its root marker names the version and its `plx` pin too, and the
- * kept files plx's commit names (`comparedAt`) that the tip still holds. The lockfile is asked for
+ * whether its root marker names the version and its `plx` pin too, the kept
+ * files plx's commit names (`comparedAt`) that the tip still holds, and the
+ * answers it names removed that the tip's markers do not hold again. The lockfile is asked for
  * where the tip holds one and the pull request is not ready, or holds commits
  * beyond the one plx made (somebody resolved by hand), as the forge counts
  * them.
@@ -576,7 +600,16 @@ async function readTip(ctx: Context, consumer: Consumer, version: string, tip: s
       .map(([dir, paths]) => [dir, paths.filter((p) => files.has(p))] as const)
       .filter(([, paths]) => paths.length > 0),
   );
-  return { tip, sites, marked, behind, ...(pin ? { pin } : {}), kept, ready, lockfile };
+  // An answer somebody has since put back on the branch is no longer removed.
+  const removed = Object.fromEntries(
+    Object.entries(removedIn(compared.message))
+      .map(([dir, keys]) => {
+        const answers = held.find((s) => s.dir === dir)?.config?.answers ?? {};
+        return [dir, keys.filter((key) => !Object.hasOwn(answers, key))] as const;
+      })
+      .filter(([, keys]) => keys.length > 0),
+  );
+  return { tip, sites, marked, behind, ...(pin ? { pin } : {}), kept, removed, ready, lockfile };
 }
 
 /** What a later run found at the tip, as the run names it. */
@@ -630,6 +663,7 @@ export async function revisit(
     behind,
     ...(pin ? { pin } : {}),
     kept: at.kept,
+    removed: at.removed,
     lockfile: at.lockfile,
     checked: true,
     note: REVISITED,
@@ -715,6 +749,7 @@ export async function openLate(
     behind,
     ...gap,
     kept: at.kept,
+    removed: at.removed,
     lockfile: at.lockfile,
     checked: true,
     note: OPENED_LATE,
