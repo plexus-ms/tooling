@@ -43,6 +43,7 @@ before(async () => {
   repo = await born(join(here, 'acme'), ['repo-turbo', 'updates'], { tenant: 'acme' });
   for (const profile of PROFILES)
     await born(join(repo, 'apps', profile), ['app-nextjs'], { name: `@acme/${profile}`, profile });
+  // The stateful app has no public/ until its image test, so that a build without one is shown too.
   put(join(repo, 'apps', 'stateless'), { 'public/pixel.png': PIXEL });
   await sh('mise', ['exec', '--', 'pnpm', 'install'], repo);
   // Tracked, as in a checkout: Turbo hashes what git tracks, and an untracked app's build output with it.
@@ -185,6 +186,7 @@ for (const profile of PROFILES) {
         'package.json': manifest,
         'next.config.ts': config,
         'migrate.mjs': "console.log('migrated in', process.cwd());\n",
+        'public/pixel.png': PIXEL,
       });
       await sh('git', ['add', '-A'], repo);
     }
@@ -197,6 +199,10 @@ for (const profile of PROFILES) {
     const dockerfile = join(app, 'docker', 'Dockerfile');
     await sh('docker', ['build', '--build-arg', `APP=${profile}`, '-f', dockerfile, '-t', tag, output(profile)], repo);
     try {
+      const config = JSON.parse(await sh('docker', ['image', 'inspect', '--format', '{{json .Config}}', tag], here));
+      assert.equal(config.User, 'node');
+      assert.deepEqual(Object.keys(config.ExposedPorts ?? {}), ['3000/tcp']);
+      assert.ok(config.Env.includes('NODE_ENV=production'), config.Env.join(' '));
       const run = ['run', '--rm', '--cpus', '4', '--memory', '6g', '--pids-limit', '1000', '--entrypoint', 'node'];
       const held = JSON.parse(
         (await sh('docker', [...run, tag, '-e', LIST, '/repo'], here)).trim().split('\n').at(-1) ?? '',
@@ -223,6 +229,13 @@ for (const profile of PROFILES) {
           );
         await sh('docker', [...compose, 'up', '--detach', '--wait'], here, env);
         assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 200);
+        // The optimiser writes its cache below the copied tree, as the image's user.
+        const image = await fetch(`http://127.0.0.1:${port}/_next/image?url=%2Fpixel.png&w=64&q=75`, {
+          headers: { accept: 'image/webp' },
+        });
+        assert.equal(image.headers.get('content-type'), 'image/webp');
+        const cached = "console.log(require('fs').readdirSync('.next/cache/images').length)";
+        assert.match(await sh('docker', [...compose, 'exec', '-T', 'web', 'node', '-e', cached], here, env), /^[1-9]/m);
       } finally {
         await tryRun('docker', [...compose, 'down', '--volumes'], here, env);
       }

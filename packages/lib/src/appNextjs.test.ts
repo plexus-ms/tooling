@@ -63,9 +63,10 @@ test('the profile is stateless unless the app says stateful', async () => {
   assert.match(textOf(stateful, 'PLEXUS.md'), /`migrate` and `seed`/);
 });
 
-test('the Dockerfile has one stage, which builds and installs nothing', async () => {
+test('the Dockerfile has one stage on the Debian slim base, which builds and installs nothing', async () => {
   const dockerfile = textOf(await render(), 'docker/Dockerfile');
   assert.equal(dockerfile.match(/^FROM /gm)?.length, 1);
+  assert.match(dockerfile, /^FROM node:\d+-slim@sha256:[0-9a-f]{64}$/m);
   assert.doesNotMatch(dockerfile, /^RUN /m);
 });
 
