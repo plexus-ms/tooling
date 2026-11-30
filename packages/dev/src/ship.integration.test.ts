@@ -1952,6 +1952,34 @@ test('update: an answer to a question the version no longer asks or reads leaves
   assert.ok(has(ops.out, 'removed from PLEXUS.md, since no template asks or reads it at 0.2.0: registry'), ops.out);
 });
 
+test('update: a later run still names the answers removed, read from the commit, but no longer one the branch holds again', async () => {
+  const { web } = askedLess('update-asked-less-later');
+  const first = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(first.error, undefined, first.out);
+  const removed =
+    /^Removed from the markers, since no template asks or reads them at 0\.2\.0:\n- `blocky` from `PLEXUS\.md`\.\n- `borrowed` from `PLEXUS\.md`\.\n- `note` from `PLEXUS\.md`\.\n- `registry` from `PLEXUS\.md`\.\n- `app_only` from `apps\/site\/PLEXUS\.md`\.$/m;
+  assert.match(pull('acme-web', '0.2.0', '.body'), removed);
+
+  const later = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(later.error, undefined, later.out);
+  assert.match(pull('acme-web', '0.2.0', '.body'), /^Ready for review: /m);
+  assert.match(pull('acme-web', '0.2.0', '.body'), removed, 'the body a later run writes names them as well');
+
+  // Somebody puts one back on the branch: it is no longer removed.
+  const human = join(WS, 'human');
+  git(WS, 'clone', '--quiet', '--branch', 'plexus/0.2.0', remote('acme-web'), human);
+  put(join(human, 'PLEXUS.md'), setMarkerKeys(read(join(human, 'PLEXUS.md')), { registry: 'own' }));
+  commit(human, 'we keep the registry answered');
+  git(human, 'push', '--quiet', 'origin', 'plexus/0.2.0');
+  const again = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(again.error, undefined, again.out);
+  assert.doesNotMatch(pull('acme-web', '0.2.0', '.body'), /`registry`/);
+  assert.match(
+    pull('acme-web', '0.2.0', '.body'),
+    /^Removed from the markers, since no template asks or reads them at 0\.2\.0:\n- `blocky` from `PLEXUS\.md`\.\n- `borrowed` from `PLEXUS\.md`\.\n- `note` from `PLEXUS\.md`\.\n- `app_only` from `apps\/site\/PLEXUS\.md`\.$/m,
+  );
+});
+
 test('update: a marker that never answered the question, or holds only keys the version still knows, keeps every byte', async () => {
   fixture('update-asked-less-unanswered');
   ASKED = asksLess;
