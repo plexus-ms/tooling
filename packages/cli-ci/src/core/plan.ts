@@ -24,7 +24,8 @@
 // to name the cache, with the cache `none` or no cache step, with a dry run
 // that gives no cache status, every status is unknown and counts as a MISS,
 // and the plan says why in one line. A server that does not answer gives a
-// MISS for every task in Turbo's dry run, which is work all the same.
+// MISS for every task in Turbo's dry run, which is work all the same; the
+// plan reads Turbo's warning for its line.
 //
 // The plan asks the cache the way the repo's verbs reach it: through the
 // repo's own `./turbow trusted`, which names the server its job announced
@@ -197,10 +198,11 @@ export async function readHashes(
   const errors = `${shim}/turbow.err`;
   await ctx.stage(write(`${shim}/turbo`, `#!/bin/sh\nexec npx --yes ${turbo} "$@"\n`));
   await ctx.stage(step('chmod', ['755', `${shim}/turbo`]));
-  const said = async () => {
-    const lines = (await ctx.readFile(errors).catch(() => '')).split('\n');
-    return lines.find((l) => l.startsWith('turbow:'))?.replace(/^turbow:\s*/, '') ?? '';
-  };
+  const lines = async () => (await ctx.readFile(errors).catch(() => '')).split('\n');
+  const said = async () => (await lines()).find((l) => l.startsWith('turbow:'))?.replace(/^turbow:\s*/, '') ?? '';
+  // Turbo's own warning where the server it was named does not answer (2.11.13); its statuses are then all MISS.
+  const unavailable = async () =>
+    (await lines()).find((l) => /Remote caching unavailable/.test(l))?.replace(/^\s*WARNING\s*•?\s*/, '');
   try {
     const out = await ctx.read('sh', ['-c', 'exec ./turbow "$@" 2>"$0"', errors, 'trusted', ...dry], {
       cwd: dir,
@@ -208,7 +210,8 @@ export async function readHashes(
     });
     const line = await said();
     const without = /^without a remote cache: (.*)$/.exec(line)?.[1];
-    if (without !== undefined) return { hashes: hashesOf(out, packages).map(({ cached: _, ...h }) => h), why: without };
+    const why = without ?? (await unavailable());
+    if (why !== undefined) return { hashes: hashesOf(out, packages).map(({ cached: _, ...h }) => h), why };
     const { unknown } = tasksOf(out);
     if (unknown !== undefined)
       return {
