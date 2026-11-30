@@ -125,7 +125,7 @@ fi
 '''
 
 [tasks.check-ops]
-description = "actionlint over the workflows; ansible-lint over the collections (their Galaxy dependencies installed on first use), a syntax check of their playbooks and of a playbook that lists every role"
+description = "actionlint over the workflows; ansible-lint over the collections (their Galaxy dependencies installed on first use), a syntax check of their playbooks and of a playbook that lists every role; the runner image on the apps' runtime base"
 hide = true
 run = [
     'actionlint',
@@ -134,6 +134,7 @@ run = [
     'ansible-playbook --syntax-check -i tests/inventory.yml tests/all-roles.yml',
     'ansible-playbook --syntax-check -i tests/inventory.yml plexus.platform.playbook plexus.infrastructure.playbook plexus.ci.playbook',
     './tests/all-roles-listed.sh',
+    './tests/runner-image-base.sh',
 ]
 # ANSIBLE_HOME keeps ansible-lint's cache and every collections path inside the
 # project, so a plexus.* collection installed user-wide (a tenant's pin) never

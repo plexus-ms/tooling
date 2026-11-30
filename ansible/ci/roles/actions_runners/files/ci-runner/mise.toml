@@ -1,0 +1,22 @@
+# The tools the environment image carries (Dockerfile beside this file), as
+# mise's system config, /etc/mise/config.toml: the lowest of mise's configs, so
+# that a repo's own pin of any of them wins. Installed at build time into mise's
+# system directory, which mise searches after its data directory and never
+# writes; a version a repo pins and the image lacks installs into the data
+# directory, which a runner host shares between its slots.
+[tools]
+# plx-ci at the Plexus version: the pin is written with each version, never by
+# the update bot (§ 1 PLX-Updates); allow_low_downloads only waives npm's
+# young-package heuristics. It runs on the base image's node.
+"npm:@plexus-ms/cli-ci" = { version = "0.133.0", allow_low_downloads = true }
+# The vault's CLI, which load-secrets-action uses where it finds one.
+"aqua:1password/cli" = "2.42.0"
+# What the small jobs installed for themselves: gh for plx-update, crane for
+# the forge's registry, exo for the hybrid strategy's instances.
+gh = "2.106.0"
+crane = "0.22.1"
+"github:exoscale/cli" = { version = "1.103.2", bin = "exo" }
+
+[settings]
+# The image's mise moves with the image, by its pin: no warning about a newer one in every job's log.
+disable_update_warning = true

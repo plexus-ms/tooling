@@ -13,17 +13,14 @@
 # under on-prem all three, under hybrid small and medium, since the large
 # jobs then run on instances the plan launches.
 #
-# A small or medium slot has no Docker socket: its jobs need none, and a
-# socket would be root on this host. It runs with the host's network, so it
-# reaches the registry pair on localhost and the overlay's names the host
-# resolves. A large slot runs the jobs that need Docker (build, test) and
-# has a daemon of its own inside its container, with its data on a volume
-# that goes with the container: the job meets an empty machine, as on a
-# launched instance, takes its layers from the registry, and leaves nothing
-# on the host. That container is privileged, which is root on this host, and
-# has a network of its own, so that the two daemons do not share one. Every
-# slot holds the job's secrets in flight like any runner: one host serves
-# one tenant and runs nothing else (§ 1 PLX-Tenancy).
+# Every slot, whatever its size, runs the same container of the environment
+# image (files/ci-runner), the one a launched instance runs too: no Docker
+# socket, since no job needs a daemon and a socket would be root on this
+# host, no privileges, and the host's network, so that it reaches the
+# registry pair on localhost and the overlay's names the host resolves. The
+# size decides only the memory limit. Every slot holds the job's secrets in
+# flight like any runner: one host serves one tenant and runs nothing else
+# (§ 1 PLX-Tenancy).
 #
 # The host needs Docker before this role (docker). The role opens no
 # port: the runner polls the forge, and the registry pair listens on loopback.
@@ -48,8 +45,8 @@ actions_runners_runner_group: Default
 # PLX-Delivery: plan, publish, deploy, cleanup and housekeeping are small,
 # check is medium, build and test are large). `memory` is the limit of one
 # slot's container, as `docker run --memory` takes it; under it a job is
-# killed rather than the host starved, and for a large slot it covers the
-# daemon inside and everything the job starts there. Empty, or left out,
+# killed rather than the host starved, and it covers everything the job
+# starts, a browser and a test database included. Empty, or left out,
 # is no limit. A size with count 0, or dropped, stops and disables its units.
 # The sum of count × memory is the host's to afford; one large slot per host
 # is the layout that keeps two builds from contending.
@@ -87,8 +84,7 @@ actions_runners_app_private_key: "{{ lookup('env', 'CI_APP_PRIVATE_KEY') | defau
 # 127.0.0.1:5000 against this week's bucket, read-write, and on :5001
 # against the previous week's, read-only, as a job elsewhere starts them
 # for itself (`plx-ci registry`, which finds them answering here and starts
-# nothing; a large slot, with a network of its own, starts its own pair on
-# the same buckets). The buckets are `<owner>-ci-registry-<YYYY-wWW>`; the
+# nothing). The buckets are `<owner>-ci-registry-<YYYY-wWW>`; the
 # housekeeping creates this week's when it is missing and moves the pair to
 # the new buckets at the week change. Set false for a tenant on GHCR alone.
 actions_runners_registry: true
@@ -101,9 +97,15 @@ actions_runners_registry_region: "{{ lookup('env', 'REGISTRY_REGION') | default(
 actions_runners_registry_access_key: "{{ lookup('env', 'REGISTRY_ACCESS_KEY') | default('', true) }}"
 actions_runners_registry_secret_key: "{{ lookup('env', 'REGISTRY_SECRET_KEY') | default('', true) }}"
 
-# The caches shared by every slot, bind-mounted into each container: the
-# pnpm store, built for concurrent writers (content-addressed, files added
-# by atomic rename). Owned by the image's runner user.
+# The caches shared by every slot, bind-mounted into each container
+# (ci-runner-slot), each safe for concurrent jobs: the pnpm store
+# (content-addressed, files added by atomic rename); mise's data, state and
+# cache directories, where a repo's pins the image lacks install, its node
+# and its PostgreSQL among them (mise locks a version while it installs it);
+# and Playwright's browsers, whose version follows each repo (Playwright
+# locks the directory while it installs). Nothing prunes them: a version no
+# repo pins any more stays until removed by hand. Owned by the image's
+# runner user.
 actions_runners_cache_dir: /var/cache/ci-runner
 actions_runners_runner_uid: 1001
 

@@ -1,14 +1,16 @@
 #!/bin/sh
 # Runs the container of one slot for one job (ExecStart of
-# ci-runner@.service). Managed by Ansible (actions_runners). The slot's size
-# is the part of its name before the last dash, and decides the container:
+# ci-runner@.service). Managed by Ansible (actions_runners). Every size gets
+# the same container of the environment image (files/ci-runner): the host's
+# network (the registry pair and the Connect server on localhost, the
+# overlay's names), no Docker socket, no privileges, since no job needs a
+# Docker daemon; the size is the part of the slot's name before the last
+# dash and decides only the memory limit.
 #
-#   small, medium   the host's network (the registry pair on localhost, the
-#                   overlay's names), no Docker socket, no privileges
-#   large           privileged, a network of its own, and a Docker daemon
-#                   inside with its data on a volume removed with the
-#                   container (ci-runner-dind, in the image): the jobs that
-#                   need Docker meet an empty machine
+# The caches every slot shares, bind-mounted from CACHE_DIR: the pnpm store;
+# mise's data, state and cache directories, where a repo's pins install (its
+# node, its PostgreSQL), all three so that two jobs installing one version
+# wait on mise's own lock; and Playwright's browsers.
 #
 # From /etc/ci-runner/slot.env: IMAGE and CACHE_DIR; from
 # /etc/ci-runner/size-<size>.env: MEMORY, the container's limit, empty for
@@ -25,36 +27,21 @@ MEMORY=
 # shellcheck source=/dev/null
 . "/etc/ci-runner/size-$size.env"
 
-set -- --rm --init --name "ci-runner-$instance" \
+home=/home/runner
+set -- --rm --init --name "ci-runner-$instance" --network host \
   --env-file "/run/ci-runner/$instance.env" \
   -e pnpm_config_store_dir=/cache/pnpm-store \
-  -v "$CACHE_DIR/pnpm-store:/cache/pnpm-store"
+  -v "$CACHE_DIR/pnpm-store:/cache/pnpm-store" \
+  -v "$CACHE_DIR/mise/data:$home/.local/share/mise" \
+  -v "$CACHE_DIR/mise/state:$home/.local/state/mise" \
+  -v "$CACHE_DIR/mise/cache:$home/.cache/mise" \
+  -v "$CACHE_DIR/ms-playwright:$home/.cache/ms-playwright"
 [ -z "$MEMORY" ] || set -- "$@" --memory "$MEMORY"
 # The host's Connect server, where the role runs one (/etc/ci-runner/connect.env:
-# OP_CONNECT_TOKEN and OP_CONNECT_PORT): the job's secret reads go there. A
-# small or medium slot reaches it on loopback; the large slot, on a network
-# of its own, at Docker's host gateway.
-connect_host=
+# OP_CONNECT_TOKEN and OP_CONNECT_PORT): the job's secret reads go there.
 if [ -f /etc/ci-runner/connect.env ]; then
   # shellcheck source=/dev/null
   . /etc/ci-runner/connect.env
-  set -- "$@" --env-file /etc/ci-runner/connect.env
-  connect_host=127.0.0.1
-  [ "$size" != large ] || connect_host=host.docker.internal
-  set -- "$@" -e "OP_CONNECT_HOST=http://$connect_host:$OP_CONNECT_PORT"
+  set -- "$@" --env-file /etc/ci-runner/connect.env -e "OP_CONNECT_HOST=http://127.0.0.1:$OP_CONNECT_PORT"
 fi
-case "$size" in
-  large)
-    # The daemon inside starts as root and hands over to the runner user;
-    # a privileged container is root on the host already, so the engine's
-    # no-new-privileges buys nothing here and is lifted, which lets a job
-    # install system packages as it would on a machine of its own.
-    set -- "$@" --privileged --security-opt no-new-privileges=false --user 0 \
-      --add-host host.docker.internal:host-gateway \
-      -v /var/lib/docker "$IMAGE" ci-runner-dind
-    ;;
-  *)
-    set -- "$@" --network host "$IMAGE" ./run.sh
-    ;;
-esac
-exec /usr/bin/docker run "$@"
+exec /usr/bin/docker run "$@" "$IMAGE" ./run.sh
