@@ -7,13 +7,14 @@
 // against a real server and an S3 stand-in.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { renderBundled, textOf } from './testing/bundled.ts';
+import { parse } from 'yaml';
+import { pathsOf, renderBundled, textOf } from './testing/bundled.ts';
 
 const SHAPES = [{}, { publishes_packages: true }];
 const render = (answers: Record<string, unknown> = {}) => renderBundled(['repo-turbo'], { tenant: 'acme', ...answers });
@@ -251,4 +252,50 @@ test('a checkout without origin has no team, and runs without a remote cache', a
   assert.deepEqual(ran.turbo, { api: '', team: '', token: '', args: 'run check --filter={./apps/web}...' });
   assert.equal(ran.said.length, 1, ran.said.join('\n'));
   assert.match(ran.said[0] ?? '', /without a remote cache.*origin/);
+});
+
+// Where a job gets its cache server: the step turbo-cache of this repo, which _check.yml starts for every repo.
+
+/** The job `name` of a rendered workflow, as text, up to the next job. */
+const jobOf = (workflow: string, name: string): string =>
+  new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n|(?![\\s\\S]))`, 'm').exec(workflow)?.[1] ?? '';
+
+test('no workflow of a repo asks for the cache, and the answer ci_registry changes nothing of the check job', async () => {
+  for (const ci_strategy of ['github', 'on-prem', 'hybrid'])
+    for (const answers of SHAPES) {
+      const results = await Promise.all(
+        ['ghcr', 'own'].map((ci_registry) => render({ ...answers, ci_strategy, ci_registry })),
+      );
+      for (const result of results)
+        for (const path of pathsOf(result).filter((p) => p.startsWith('.github/workflows/')))
+          assert.doesNotMatch(textOf(result, path), /turbo-cache/, path);
+      const [ghcr, own] = results;
+      if (!ghcr || !own) throw new Error('two renders');
+      for (const path of pathsOf(ghcr).filter((p) => p.startsWith('.github/workflows/on_')))
+        assert.equal(jobOf(textOf(ghcr, path), 'check'), jobOf(textOf(own, path), 'check'), `${path} ${ci_strategy}`);
+    }
+});
+
+test('a package repo’s check job hands the vault’s token to _check.yml, as an app repo’s does', async () => {
+  for (const answers of SHAPES) {
+    const result = await render(answers);
+    for (const path of ['.github/workflows/on_pr.yml', '.github/workflows/on_push.yml']) {
+      const check = jobOf(textOf(result, path), 'check');
+      assert.match(check, /_check\.yml@/, path);
+      assert.match(check, /op-service-account-token: \$\{\{ secrets\.OP_SERVICE_ACCOUNT_TOKEN \}\}/, path);
+    }
+  }
+});
+
+test('_check.yml starts the shared cache server for every repo, by the step at the commit of the workflow', () => {
+  const workflow = parse(
+    readFileSync(join(import.meta.dirname, '..', '..', '..', '.github', 'workflows', '_check.yml'), 'utf8'),
+  );
+  assert.ok(!('turbo-cache' in workflow.on.workflow_call.inputs), 'no input switches the cache');
+  const steps: { uses?: string; if?: string; with?: Record<string, string> }[] = workflow.jobs.check.steps;
+  const cache = steps.filter((step) => step.uses?.includes('turbo-cache'));
+  assert.equal(cache.length, 1);
+  assert.equal(cache[0]?.uses, '$/.github/actions/turbo-cache');
+  assert.equal(cache[0]?.with?.cache, 'shared');
+  assert.equal(cache[0]?.if, undefined, 'started for every repo');
 });
