@@ -180,6 +180,9 @@
       changed_when: actions_runners_connect_removed.stdout | length > 0
       failed_when: false
 
+- name: The BuildKit service
+  ansible.builtin.include_tasks: buildkit.yml
+
 # What a slot's container is made of: the image and the cache for every
 # slot, the memory limit per size. ci-runner-slot reads both at the start of
 # a container, and the JIT script reads where to register, so a change to any
