@@ -328,12 +328,16 @@ export async function assertBuilt(dir: string): Promise<void> {
   }
 }
 
-/** `mise run verify` in the newborn, which must pass. */
-export async function verify(dir: string, name: string, env: NodeJS.ProcessEnv = {}): Promise<void> {
+/** `mise run <task>` in the newborn, which must pass: the built tools, then the task. */
+export async function pass(dir: string, name: string, task: string, env: NodeJS.ProcessEnv = {}): Promise<void> {
   await assertBuilt(dir);
-  const ran = await tryRun('mise', ['run', 'verify'], dir, env);
-  if (!ran.ok) throw new Error(`the newborn ${name} fails its own verify:\n${ran.output}`);
+  const ran = await tryRun('mise', ['run', task], dir, env);
+  if (!ran.ok) throw new Error(`the newborn ${name} fails its own ${task}:\n${ran.output}`);
 }
+
+/** `mise run verify` in the newborn, which must pass: the verb of the templates that still have one. */
+export const verify = (dir: string, name: string, env: NodeJS.ProcessEnv = {}): Promise<void> =>
+  pass(dir, name, 'verify', env);
 
 /** Writes files below `root`, creating directories; a value that is no string is written as formatted JSON. */
 export function put(root: string, files: Record<string, unknown>): void {
