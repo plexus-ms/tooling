@@ -249,6 +249,24 @@ test('apply deletes the unedited files of a template removed from a site, keeps 
   assert.equal(applied.conflicted, 1);
 });
 
+test('apply removes no key from a marker, not even an answer no template it lists asks any more', async () => {
+  const { repo, templates } = fixture();
+  git(repo, 'rm', '-q', '--cached', 'PLEXUS.md');
+  write(repo, {
+    'PLEXUS.md': both('width: 9\n'),
+    'shelf.txt': 'a shelf\n',
+    'bench.txt': 'a bench\n',
+    'width.txt': '9 wide\n',
+  });
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'shelf');
+  const dropped = marker(`version: ${VERSION}\ntemplates: [basket]\nfruit: apple\nwidth: 9\n`);
+  write(repo, { 'PLEXUS.md': dropped });
+  await apply(quietContext(), options(repo, templates));
+  assert.equal(existsSync(join(repo, 'width.txt')), false, 'the template is dropped');
+  assert.equal(text(repo, 'PLEXUS.md'), dropped, "its answer is the human's to remove, as the doctor says");
+});
+
 test('apply renders a site whose marker is new, from nothing, once git tracks it', async () => {
   const { repo, templates } = fixture();
   write(repo, { 'apps/crate/PLEXUS.md': CRATE });

@@ -9,7 +9,10 @@
 // when the lockfile did not refresh, that `pnpm install` is to be run after
 // resolving. Where the forge refuses a draft, the same pull request is
 // opened as an ordinary one, and the run says so; it needs a hand all the
-// same. One that needs none is ready for review.
+// same. One that needs none is ready for review. Below what needs a hand, the
+// body names what needs none but a reviewer should know, since nothing on the
+// branch shows it: the edited files the version drops, kept, and the answers
+// `update` removed from the markers, a line per marker and key.
 //
 // The branch is never moved by any run, and plx never pushes to it again: it
 // is the human's from the moment it is on origin. A later run, scheduled or
