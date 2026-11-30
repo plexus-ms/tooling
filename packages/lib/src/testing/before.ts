@@ -1,8 +1,8 @@
 // The two repo templates as Plexus 0.132.0 bundled them, the last version
 // before the files of PLX-Updates moved into a template of their own,
-// `updates`: the reference of the tests that the move changes no file a repo
-// holds (updatesMove.test.ts here, and the update through it in
-// @plexus-ms/dev's ship.integration.test.ts). Not shipped (excluded in
+// `updates`: the reference of the test that the update through the move
+// changes no file a repo holds but the ones it concerns (@plexus-ms/dev's
+// ship.integration.test.ts). Not shipped (excluded in
 // tsconfig).
 //
 // The archive holds `templates/repo-turbo` and `templates/repo-operations` of
