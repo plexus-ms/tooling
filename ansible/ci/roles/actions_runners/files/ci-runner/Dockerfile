@@ -39,10 +39,11 @@
 # ~/.local/state and ~/.cache. A runner host shares those between its medium
 # and large slots, which run test and e2e, all three, so that two jobs
 # installing one version wait on mise's own lock, and corepack's and
-# Playwright's downloads the same way. A small slot, whose jobs hold the
-# deploy and publish secrets, and an instance, which runs one job, share
-# none of them: there the image's own tools run, and a pin they lack installs
-# into the container and goes with it (actions_runners' ci-runner-slot).
+# Playwright's downloads and the pnpm store the same way. A small slot,
+# whose jobs hold the deploy and publish secrets, and an instance, which runs
+# one job, share none of them, the pnpm store included: there the image's
+# own tools run, and a pin or a package they lack installs into the container
+# and goes with it (actions_runners' ci-runner-slot).
 #
 # mise loads a project's config only under ~/_work, where the runner checks
 # a job's repo out: mise.toml turns on paranoid mode for config, which ends
