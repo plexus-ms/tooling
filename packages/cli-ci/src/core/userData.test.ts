@@ -56,6 +56,14 @@ test('the runner’s log stays on the host, where the no-job layer and a kept in
   assert.match(RUNNER_USER_DATA, /ls \/opt\/runner\/_diag\/Worker_\*\.log/);
 });
 
+test('the log’s directory is the runner’s before the container mounts it, or the no-job layer deletes a running job', () => {
+  // Docker would create a missing mount source as root, where the image's
+  // runner (1001) cannot write its Worker log.
+  const owned = RUNNER_USER_DATA.indexOf('\n  - install -d -o 1001 -g 1001 /opt/runner/_diag\n');
+  const runner = RUNNER_USER_DATA.indexOf('systemctl start plexus-ci-runner.service');
+  assert.ok(owned > 0 && owned < runner);
+});
+
 test('the instance gives the job no Docker daemon: no runner on the host, no builder, no test images', () => {
   assert.doesNotMatch(
     RUNNER_USER_DATA,
