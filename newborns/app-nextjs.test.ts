@@ -151,9 +151,10 @@ test('the build does not type-check, so a hit and a miss of one hash agree, and 
   put(repo, { 'apps/stateless/src/typo.test.ts': "export const n: number = 'not a number';\n" });
   await sh('git', ['add', '-A'], repo);
   try {
-    assert.match(await sh('mise', ['run', 'build', 'stateless'], repo, PLATFORM), /cache miss/);
-    rmSync(join(repo, 'apps', 'stateless', '.next'), { recursive: true, force: true });
+    // A test file is no input of the build, so the hash is the one built before, and the miss is forced.
     assert.match(await sh('mise', ['run', 'build', 'stateless'], repo, PLATFORM), /cache hit/);
+    const miss = ['exec', '--', 'turbo', 'run', 'build', '--filter=@acme/stateless', '--force'];
+    assert.match(await sh('mise', miss, repo, PLATFORM), /cache bypass/);
     const check = await tryRun('mise', ['run', 'check', 'stateless'], repo);
     assert.equal(check.ok, false, check.output);
     assert.match(check.output, /typo\.test\.ts.*TS2322/);
