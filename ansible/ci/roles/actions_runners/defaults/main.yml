@@ -157,13 +157,19 @@ actions_runners_disk_alert_percent: 85
 # hourly housekeeping leaves it alone. A run restarts the daemon whenever
 # its binary, configuration or unit on disk changed after it started, also
 # after an earlier run that failed halfway; a publish job in flight does
-# not survive that. Under the strategy `github` there is no runner host and
-# so no service: the publish job uses the runner's Docker.
+# not survive that. It goes by the files' change time, so a file touched
+# without a change restarts the daemon once, and a clock stepped back after
+# the daemon started can hide a later change. Under the strategy `github`
+# there is no runner host and so no service: the publish job uses the
+# runner's Docker.
 #
 # Nothing removes the service from a host once this role ran there: a host
 # dropped from the group `ci`, or a tenant that switches to `github`, keeps
 # it running until someone runs `systemctl disable --now ci-buildkit` and
-# deletes the unit, /etc/buildkit, /var/lib/buildkit and the binaries.
+# deletes the unit, /etc/buildkit, /var/lib/buildkit and the binaries. The
+# bridge buildkit0, its route and its NAT rules (iptables chains CNI-*)
+# outlive a stop of the service until a reboot or `ip link delete
+# buildkit0` and the removal of those rules.
 #
 # One service for every job of every repo the host serves is accepted as it
 # behaves, inside the one tenant the host serves (§ 1 PLX-Tenancy):
@@ -175,7 +181,7 @@ actions_runners_disk_alert_percent: 85
 # - A RUN step runs as root in its container with runc's default
 #   capabilities, raw sockets among them, so it sees all traffic of its
 #   network namespace. That namespace is its own, on BuildKit's bridge
-#   buildkit0 (BuildKit's default subnet 10.10.0.0/16, a route on the host),
+#   buildkit0 (a route on the host, actions_runners_buildkit_subnet),
 #   with the internet through NAT and iptables, which Docker brings: a step
 #   reaches neither the host's loopback nor its traffic, and reaches the
 #   host itself only at the bridge's address, through the host firewall's
@@ -219,3 +225,11 @@ actions_runners_buildkit_cache_max: 10GB
 # Dockerfile of its own builds inside it and needs what its build needs.
 # The sum of the slots' limits and this one is the host's to afford.
 actions_runners_buildkit_memory: 4G
+# The subnet of the build steps' bridge buildkit0, BuildKit's bridgeSubnet
+# (in its source, not its documentation); empty is BuildKit's default,
+# 10.10.0.0/16. A host that routes a network overlapping it sets another.
+# buildkitd does not readdress a bridge that exists: a change takes
+# `systemctl stop ci-buildkit && ip link delete buildkit0` before the run,
+# or the daemon fails to start ("buildkit0" already has an IP address
+# different from …) and the run with it.
+actions_runners_buildkit_subnet: ""

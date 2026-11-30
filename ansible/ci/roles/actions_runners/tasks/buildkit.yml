@@ -84,6 +84,9 @@
       [worker.oci]
         enabled = true
         networkMode = "bridge"
+      {% if actions_runners_buildkit_subnet %}
+        bridgeSubnet = "{{ actions_runners_buildkit_subnet }}"
+      {% endif %}
         gc = true
         maxUsedSpace = "{{ actions_runners_buildkit_cache_max }}"
         defaultCgroupParent = "system.slice/ci-buildkit.service"
