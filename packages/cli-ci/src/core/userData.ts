@@ -244,9 +244,11 @@ write_files:
   # 1: ExecStopPost runs as root (the +) when the container ends for any
   # reason, a runner that could not start included. The container is the
   # one a small slot of a runner host starts (ci-runner-slot): the host's
-  # network, where the registry pair answers, and no Docker socket. Its
-  # _diag is the host's /opt/runner/_diag, which layer 1b reads and which
-  # a kept instance's disk keeps.
+  # network, where the registry pair answers, and no Docker socket. It
+  # mounts no cache: the instance runs this one job and is deleted, so
+  # nothing is shared between jobs, and what the job installs goes with the
+  # container. Its only mount, _diag, is the host's /opt/runner/_diag, which
+  # layer 1b reads and which a kept instance's disk keeps.
   - path: /etc/systemd/system/plexus-ci-runner.service
     content: |
       [Unit]

@@ -56,6 +56,10 @@ test('the runner’s log stays on the host, where the no-job layer and a kept in
   assert.match(RUNNER_USER_DATA, /ls \/opt\/runner\/_diag\/Worker_\*\.log/);
 });
 
+test('the job’s container mounts nothing but the log’s directory: an instance runs one job, so no cache is shared', () => {
+  assert.deepEqual(unitLine('ExecStart').match(/ -v \S+/g), [' -v /opt/runner/_diag:/home/runner/_diag']);
+});
+
 test('the log’s directory is the runner’s before the container mounts it, or the no-job layer deletes a running job', () => {
   // Docker would create a missing mount source as root, where the image's
   // runner (1001) cannot write its Worker log.
