@@ -13,34 +13,16 @@
 //   mise run newborn          # every template
 //   KEEP=1 mise run newborn   # leave the newborns in place and say where
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { born, close, mise, open, pass, put, sh, tryRun } from './helpers.ts';
+import { born, close, deviating, mise, open, pass, put, sh, tryRun } from './helpers.ts';
 
 let here = '';
 before(async () => {
   here = await open('repo-turbo');
 });
 after(close);
-
-/**
- * The verbs of the contract are still `dev`, `build` and `verify` in `plx doctor`, which the issue of the doctor
- * brings to the five (PLX-Repo/Verbs and PLX-Repo/SubVerbs name the verbs it checks); until then the newborn
- * states the two as deviations, the way a repo that does not meet a requirement does, and `mise check` runs on.
- */
-function deviating(dir: string): string {
-  const marker = join(dir, 'PLEXUS.md');
-  const text = readFileSync(marker, 'utf8');
-  const reasons = ['PLX-Repo/Verbs', 'PLX-Repo/SubVerbs'].map(
-    (name) => `- \`${name}\`: doctor still expects \`verify\`.\n`,
-  );
-  writeFileSync(
-    marker,
-    `${text.replace(/^---\n/, '---\ndeviations: [PLX-Repo/Verbs, PLX-Repo/SubVerbs]\n')}${reasons.join('')}`,
-  );
-  return dir;
-}
 
 const newborn = async (name: string, answers: Record<string, string> = {}) =>
   deviating(await born(join(here, name), ['repo-turbo', 'updates'], { tenant: 'acme', ...answers }));

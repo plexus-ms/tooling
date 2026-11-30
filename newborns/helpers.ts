@@ -328,6 +328,24 @@ export async function assertBuilt(dir: string): Promise<void> {
   }
 }
 
+/**
+ * The verbs of the contract are still `dev`, `build` and `verify` in `plx doctor`, which the issue of the doctor
+ * brings to the five (PLX-Repo/Verbs and PLX-Repo/SubVerbs name the verbs it checks); until then the newborn
+ * states the two as deviations, the way a repo that does not meet a requirement does, and `mise check` runs on.
+ */
+export function deviating(dir: string): string {
+  const marker = join(dir, 'PLEXUS.md');
+  const text = readFileSync(marker, 'utf8');
+  const reasons = ['PLX-Repo/Verbs', 'PLX-Repo/SubVerbs'].map(
+    (name) => `- \`${name}\`: doctor still expects \`verify\`.\n`,
+  );
+  writeFileSync(
+    marker,
+    `${text.replace(/^---\n/, '---\ndeviations: [PLX-Repo/Verbs, PLX-Repo/SubVerbs]\n')}${reasons.join('')}`,
+  );
+  return dir;
+}
+
 /** `mise run <task>` in the newborn, which must pass: the built tools, then the task. */
 export async function pass(dir: string, name: string, task: string, env: NodeJS.ProcessEnv = {}): Promise<void> {
   await assertBuilt(dir);
