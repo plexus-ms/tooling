@@ -56,9 +56,9 @@ function narrated(ctx: Context): string {
 test('hashesOf keeps the build hash of each app’s package, and the directory of the suite whose e2e waits for that build', () => {
   // The rule `mise run e2e <app>` follows too: Turbo's graph, never a directory's name.
   assert.deepEqual(hashes, [
-    { app: 'website', hash: '0f2a', suite: 'e2e/website' },
-    { app: 'my-app', hash: 'c51b', suite: '' },
-    { app: 'solver', hash: '9e1d', suite: '' },
+    { app: 'website', hash: '0f2a', suites: ['e2e/website'] },
+    { app: 'my-app', hash: 'c51b', suites: [] },
+    { app: 'solver', hash: '9e1d', suites: [] },
   ]);
   assert.deepEqual(hashesOf(dryRun, { nope: '@acme/nope', stub: '@acme/stub' }), []);
 });
@@ -73,7 +73,7 @@ test('without a turbow, readHashes runs a plain dry run of build and e2e with th
   });
   const env = { PLX_PLATFORM: 'linux-x64' };
   assert.deepEqual(await readHashes(new Context({}, io), '/repo', ['website'], env), {
-    hashes: [{ app: 'website', hash: '0f2a', suite: 'e2e/website' }],
+    hashes: [{ app: 'website', hash: '0f2a', suites: ['e2e/website'] }],
     why: 'the checkout has no turbow to name the trusted cache with',
   });
   assert.deepEqual(seen, [{ cwd: '/repo', args: ['--yes', 'turbo@2.11.13', 'run', 'build', 'e2e', '--dry-run=json'] }]);
@@ -151,7 +151,7 @@ test('every app gets a publish leg, and a large job where the plan could not ask
       app: 'website',
       hash: '0f2a',
       runner: 'exo-large-41-website-1',
-      suite: 'e2e/website',
+      suites: ['e2e/website'],
       context: 'output',
       build: false,
       // Nothing asked of the trusted cache: its tasks count as work.
@@ -162,7 +162,7 @@ test('every app gets a publish leg, and a large job where the plan could not ask
       app: 'my-app',
       hash: 'c51b',
       runner: 'exo-large-41-my-app-1',
-      suite: '',
+      suites: [],
       context: 'output',
       build: true,
       large: true,
@@ -172,7 +172,7 @@ test('every app gets a publish leg, and a large job where the plan could not ask
       app: 'solver',
       hash: '9e1d',
       runner: 'exo-large-41-solver-1',
-      suite: '',
+      suites: [],
       context: 'pruned',
       build: true,
       large: false,

@@ -154,9 +154,12 @@ test('_e2e.yml plans, then per app builds the app and runs its suites on a large
     keyed.map((s) => s.run),
     ['mise run build "$APP"'],
   );
-  // The suite's browser is installed only for an app that has a suite.
+  // The suites' browsers are installed only for an app that has a suite.
   const browser = (e2e?.steps ?? []).find((s) => /playwright install/.test(s.run ?? ''));
-  assert.equal(browser?.if, "${{ matrix.suite != '' }}");
+  assert.equal(browser?.if, "${{ join(matrix.suites, '') != '' }}");
+  // In each suite's directory: two suites may pin two Playwrights, whose browsers differ.
+  assert.equal(browser?.env?.SUITES, "${{ join(matrix.suites, ' ') }}");
+  assert.match(browser?.run ?? '', /for suite in \$SUITES; do/);
   assert.deepEqual(needsOf(jobs.cleanup).sort(), ['e2e', 'plan']);
 });
 

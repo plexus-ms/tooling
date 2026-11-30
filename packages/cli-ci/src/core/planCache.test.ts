@@ -25,13 +25,14 @@ function task(id: string, hash: string, command: string, status: Status, extra: 
 }
 
 /**
- * The dry run of `build e2e` for website (a suite), my-app (no suite, from the
- * output), solver (a Dockerfile of its own, no suite) and worker (a Dockerfile
- * of its own, a suite), with the statuses given.
+ * The dry run of `build e2e` for website (two suites), my-app (no suite, from
+ * the output), solver (a Dockerfile of its own, no suite) and worker (a
+ * Dockerfile of its own, a suite), with the statuses given.
  */
 function dryRun(s: {
   website?: Status;
   websiteE2e?: Status;
+  websiteSmoke?: Status;
   myApp?: Status;
   solver?: Status;
   worker?: Status;
@@ -43,6 +44,11 @@ function dryRun(s: {
       task('@acme/website#build', '0f2a', 'next build', s.website),
       task('@acme/website-e2e#e2e', 'e2e1', 'playwright test', s.websiteE2e, {
         directory: 'e2e/website',
+        dependencies: ['@acme/website#build'],
+      }),
+      // A second suite of website: `mise run e2e website` runs both.
+      task('@acme/website-smoke#e2e', 'e2e6', 'playwright test', s.websiteSmoke, {
+        directory: 'e2e/website-smoke',
         dependencies: ['@acme/website#build'],
       }),
       // A task the package does not define: always MISS, never work.
@@ -107,6 +113,7 @@ async function large(statuses: Parameters<typeof dryRun>[0], holds: string[] = [
 const ALL_HIT = {
   website: 'HIT',
   websiteE2e: 'HIT',
+  websiteSmoke: 'HIT',
   myApp: 'HIT',
   solver: 'HIT',
   worker: 'HIT',
@@ -116,13 +123,25 @@ const IMAGES = ['website', 'my-app', 'solver', 'worker'].map(
   (a) => `ghcr.io/acme/${a}:build-${{ website: '0f2a', 'my-app': 'c51b', solver: '9e1d', worker: '7a7a' }[a]}`,
 );
 
-test('hashesOf reads whether the cache holds an app’s build and its suite’s e2e; a task without a cache field leaves it unknown', () => {
-  const [website, myApp] = hashesOf(dryRun({ website: 'HIT', websiteE2e: 'MISS', myApp: 'MISS' }), packages);
+test('hashesOf reads whether the cache holds an app’s build and the e2e of all its suites; a task without a cache field leaves it unknown', () => {
+  const [website, myApp] = hashesOf(
+    dryRun({ website: 'HIT', websiteE2e: 'MISS', websiteSmoke: 'HIT', myApp: 'MISS' }),
+    packages,
+  );
+  assert.deepEqual(website?.suites, ['e2e/website', 'e2e/website-smoke']);
   assert.deepEqual(website?.cached, { build: true, e2e: false });
   // No suite: there is no e2e to hold, which is no work.
   assert.deepEqual(myApp?.cached, { build: false, e2e: true });
   // A Turbo whose dry run gives no cache field for a task: unknown, never a hit.
   assert.equal(hashesOf(dryRun({ websiteE2e: 'HIT' }), packages)[0]?.cached, undefined);
+});
+
+test('an app with two suites gets a large job when the e2e of either is a MISS or unknown, and none when both are HITs', async () => {
+  assert.deepEqual(await large({ ...ALL_HIT, websiteE2e: 'MISS' }, IMAGES), ['website']);
+  assert.deepEqual(await large({ ...ALL_HIT, websiteSmoke: 'MISS' }, IMAGES), ['website']);
+  assert.deepEqual(await large({ ...ALL_HIT, websiteSmoke: undefined }, IMAGES), ['website']);
+  assert.deepEqual(await large({ ...ALL_HIT, websiteE2e: undefined }, IMAGES), ['website']);
+  assert.deepEqual(await large(ALL_HIT, IMAGES), []);
 });
 
 test('an app with a suite gets a large job when its build or its suite’s e2e is a MISS, whatever the registry holds', async () => {
@@ -185,7 +204,10 @@ function asking(tree: Tree, turbow: { out?: string; err: string; fails?: boolean
   const io = fakeIo(tree, undefined, {
     mktemp: () => '/scratch/plx-ci-turbo',
     chmod: () => '',
-    rm: () => '',
+    rm: (_cwd, args) => {
+      calls.push({ command: 'rm', args });
+      return '';
+    },
     sh: (_cwd, args, _input, env) => {
       calls.push({ command: 'sh', args, env });
       // `sh -c 'exec ./turbow "$@" 2>"$0"' <file> …`: turbow's stderr goes to the file.
@@ -230,7 +252,7 @@ test('readHashes asks the trusted cache through turbow, with the Turbo the lockf
     '--dry-run=json',
   ]);
   assert.equal(sh?.env?.PATH, '/scratch/plx-ci-turbo:/usr/bin');
-  assert.equal(calls.length, 1, 'no second dry run');
+  assert.equal(calls.filter((c) => c.command !== 'rm').length, 1, 'no second dry run');
 });
 
 test('a plan that cannot ask the cache says why in one line and leaves every status unknown', async () => {
@@ -279,6 +301,12 @@ test('a plan that cannot ask the cache says why in one line and leaves every sta
       /^Remote caching unavailable \(Could not connect to "http:\/\/127\.0\.0\.1:8586"\)$/,
     ],
     [
+      'a turbow that fails with words of its own',
+      checkout(),
+      { fails: true, err: 'something went wrong first\nboom: the end of it\n' },
+      /^turbow failed: boom: the end of it$/,
+    ],
+    [
       'a checkout without turbow',
       checkout(false),
       { err: '' },
@@ -310,10 +338,35 @@ test('the plan says what it asked and which apps get a large job', async () => {
     narrated(ctx),
     [
       'website: ghcr.io/acme/website:build-0f2a exists; publish tags it',
-      'website: the trusted cache holds its build, not its suite’s e2e; a large job',
+      'website: in the trusted cache, build HIT, e2e/website MISS, e2e/website-smoke HIT (a MISS: not found, or not answered); a large job',
       'my-app: ghcr.io/acme/my-app:build-c51b exists; publish tags it',
-      'my-app: the trusted cache holds its build; no large job',
+      'my-app: in the trusted cache, build HIT; no large job',
       '',
     ].join('\n'),
   );
+});
+
+test('the turbo turbow runs is the lockfile’s, and its directory is removed whatever the dry run ended in', async () => {
+  const cases: [string, Parameters<typeof asking>[1]][] = [
+    [
+      'asked',
+      { out: dryRun(ALL_HIT), err: 'turbow: the trusted remote cache at http://127.0.0.1:8586, team acme-web\n' },
+    ],
+    [
+      'a server that does not answer',
+      {
+        out: dryRun({}),
+        err: ' WARNING     • Remote caching unavailable (Could not connect to "http://127.0.0.1:8586")\n',
+      },
+    ],
+    ['a failing turbow', { fails: true, err: 'boom\n' }],
+  ];
+  for (const [name, turbow] of cases) {
+    const tree = checkout();
+    const { ctx, calls } = asking(tree, turbow);
+    await readHashes(ctx, '/repo', ['website'], PLATFORM);
+    const shim = ((tree.scratch as Tree)['plx-ci-turbo'] as Tree).turbo;
+    assert.equal(shim, '#!/bin/sh\nexec npx --yes turbo@2.11.13 "$@"\n', name);
+    assert.deepEqual(calls.at(-1), { command: 'rm', args: ['-rf', '/scratch/plx-ci-turbo'] }, name);
+  }
 });
