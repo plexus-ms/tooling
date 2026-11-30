@@ -1977,6 +1977,29 @@ test('update: a marker that never answered the question, or holds only keys the 
   assert.doesNotMatch(git(remote('acme-web'), 'log', '-1', '--format=%B', 'plexus/0.2.0'), /^Removed from/m);
 });
 
+test('update: an answer to a question the version moved to a template the marker does not list stays, for whoever adds that template', async () => {
+  fixture('update-moved-away');
+  // At 0.1.0 the web root's template asks it, at 0.2.0 only the operations template, which the web repo does not list.
+  ASKED = (template, version) =>
+    template === (version === '0.1.0' ? 'repo-turbo' : 'repo-operations')
+      ? { questions: ['  elsewhere:', '    default: e'] }
+      : {};
+  versionCut('0.2.0');
+  const web = join(WS, 'acme/web');
+  put(join(web, 'PLEXUS.md'), marker('version: 0.1.0\ntemplates: [repo-turbo]\nelsewhere: here\n'));
+  commit(web, 'an answer to a question that moves');
+  git(web, 'push', '--quiet', 'origin', 'develop');
+  const { error, out } = await runUpdate({ yes: true }, { repo: web });
+  assert.equal(error, undefined, out);
+  assert.equal(
+    onVersion('acme-web', '0.2.0', 'PLEXUS.md'),
+    marker('version: 0.2.0\ntemplates: [repo-turbo]\nelsewhere: here\nlint: strict\n').trimEnd(),
+    'the version still has the question',
+  );
+  assert.doesNotMatch(out, /removed from/);
+  assert.doesNotMatch(pull('acme-web', '0.2.0', '.body'), /^Removed from the markers/m);
+});
+
 test('update: a repo of the real templates whose version no longer asks a question takes it, and plx doctor passes on the branch with no hand edit', async () => {
   fixture('asked-less-doctor');
   // The version the repo is on: this checkout's templates, with a question repo-turbo asks no more.
