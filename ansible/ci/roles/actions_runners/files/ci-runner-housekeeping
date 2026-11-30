@@ -35,6 +35,6 @@ done
 used=$(df --output=pcent / | tail -1 | tr -dc '0-9')
 echo "root file system ${used}% used"
 if [ "$used" -gt "$DISK_ALERT_PERCENT" ]; then
-  echo "above ${DISK_ALERT_PERCENT}%: look at /var/cache/ci-runner (the pnpm store), docker system df and /var/lib/buildkit (buildctl --addr tcp://127.0.0.1:<port> du)" >&2
+  echo "above ${DISK_ALERT_PERCENT}%: look at /var/cache/ci-runner (the pnpm store), docker system df, and du -sh /var/lib/buildkit against maxUsedSpace in /etc/buildkit/buildkitd.toml" >&2
   exit 1
 fi

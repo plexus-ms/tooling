@@ -2,7 +2,9 @@
 # The BuildKit service (defaults: actions_runners_buildkit_*): buildkitd from
 # BuildKit's release, its configuration in BuildKit's default place, and the
 # unit ci-buildkit. Started or restarted at the end, without a handler, so
-# that the service answers once this file has run.
+# that the service answers once this file has run, and restarted by what is
+# on disk rather than by what this run changed, so that a run that failed
+# halfway leaves no daemon behind its files.
 - name: Which buildkitd is installed
   ansible.builtin.command:
     cmd: /usr/local/bin/buildkitd --version
@@ -28,19 +30,25 @@
         group: root
         mode: "0600"
 
-    # The daemon, the runc it runs build steps with, and the client; the
-    # tarball's emulators and CNI plugins are left out, since the builds are
-    # for the host's own platform and on the host's network.
-    - name: Unpack buildkitd, buildkit-runc and buildctl
+    # The daemon, the runc it runs build steps with, the CNI plugins of its
+    # bridge (found on PATH by their names), and the client; the tarball's
+    # emulators are left out, since the builds are for the host's platform.
+    - name: Unpack buildkitd, buildkit-runc, the bridge's plugins and buildctl
       ansible.builtin.unarchive:
         src: "{{ tarball }}"
         dest: /usr/local/bin
         remote_src: true
-        include: [bin/buildkitd, bin/buildkit-runc, bin/buildctl]
+        include:
+          - bin/buildkitd
+          - bin/buildkit-runc
+          - bin/buildkit-cni-bridge
+          - bin/buildkit-cni-firewall
+          - bin/buildkit-cni-host-local
+          - bin/buildkit-cni-loopback
+          - bin/buildctl
         extra_opts: [--strip-components=1]
         owner: root
         group: root
-      register: actions_runners_buildkit_binaries
       when: not ansible_check_mode # the module needs the tarball, which check mode does not fetch
 
     - name: Remove the download
@@ -58,8 +66,10 @@
 
 # Both workers are named: the containerd worker would otherwise switch itself
 # on beside the OCI worker wherever Docker's containerd socket exists. The
-# build steps' cgroups go below the unit's own (Delegate=), so that its
-# MemoryMax covers them; BuildKit places each at <parent>/buildkit/<id>.
+# bridge gives each build step a network namespace of its own instead of
+# the host's, BuildKit's fallback without a CNI configuration. The build
+# steps' cgroups go below the unit's own (Delegate=), so that its MemoryMax
+# covers them; BuildKit places each at <parent>/buildkit/<id>.
 - name: Configure buildkitd
   ansible.builtin.copy:
     dest: /etc/buildkit/buildkitd.toml
@@ -73,6 +83,7 @@
 
       [worker.oci]
         enabled = true
+        networkMode = "bridge"
         gc = true
         maxUsedSpace = "{{ actions_runners_buildkit_cache_max }}"
         defaultCgroupParent = "system.slice/ci-buildkit.service"
@@ -104,9 +115,11 @@
       DelegateSubgroup=daemon
       MemoryMax={{ actions_runners_buildkit_memory | default('infinity', true) }}
       MemorySwapMax={{ 0 if actions_runners_buildkit_memory else 'infinity' }}
-      # buildkitd ends with status 1 on SIGTERM: a stop, not a failure, so a
-      # restart or a reboot marks it failed for nobody.
-      SuccessExitStatus=1
+      # buildkitd ends with status 1 on SIGTERM and SIGINT, the signals it
+      # handles; it leaves SIGHUP to Go's default, death by the signal,
+      # which systemd counts as a clean stop. A restart or a reboot then
+      # marks it failed for nobody, and a crash with any status still does.
+      KillSignal=SIGHUP
       Restart=always
       RestartSec=5s
 
@@ -114,14 +127,37 @@
       WantedBy=multi-user.target
   register: actions_runners_buildkit_unit
 
-# A dry run that would write the unit has none to look up yet.
-- name: Start the BuildKit service, restarted when it changed
+# The running daemon is what is on disk only if it started after the last of
+# its files changed. The change time, not the modification time: tar keeps
+# the release's modification times.
+- name: Find the files that changed since buildkitd started
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      started=$(systemctl show -P ExecMainStartTimestamp --timestamp=us+utc ci-buildkit.service)
+      [ -n "$started" ] || exit 0
+      started=$(date -d "$started" +%s%6N)
+      for f in /usr/local/bin/buildkitd /usr/local/bin/buildkit-runc \
+               /etc/buildkit/buildkitd.toml /etc/systemd/system/ci-buildkit.service; do
+        changed=$(stat -c %.6Z "$f" 2>/dev/null) || { echo "$f"; continue; }
+        [ "${changed/./}" -lt "$started" ] || echo "$f"
+      done
+  register: actions_runners_buildkit_newer
+  changed_when: false
+  check_mode: false
+
+# A dry run writes nothing, so there what this run would change stands in
+# for the files; and it has no unit to look up while the unit is new.
+- name: Start the BuildKit service, restarted when it is not what is on disk
   when: not (ansible_check_mode and actions_runners_buildkit_unit is changed)
+  vars:
+    restart: >-
+      {{ actions_runners_buildkit_newer.stdout | length > 0
+         or (ansible_check_mode and (actions_runners_buildkit_config is changed
+                                     or actions_runners_buildkit_unit is changed)) }}
   ansible.builtin.systemd_service:
     name: ci-buildkit.service
     enabled: true
-    daemon_reload: "{{ actions_runners_buildkit_unit is changed }}"
-    state: >-
-      {{ 'restarted' if (actions_runners_buildkit_binaries is changed
-                         or actions_runners_buildkit_config is changed
-                         or actions_runners_buildkit_unit is changed) else 'started' }}
+    daemon_reload: "{{ restart | bool }}"
+    state: "{{ 'restarted' if restart | bool else 'started' }}"
