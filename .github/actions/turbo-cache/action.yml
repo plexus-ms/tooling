@@ -24,12 +24,13 @@ description: >-
 # job's environment; what the job's later steps get is the server's address
 # and token, in the variables turbow reads.
 #
-# No job fails over its cache. A job without vault credentials, whose vault
-# item could not be read, or whose server did not come up, runs without that
-# remote cache, and says why in one line of the log and in one warning on the
-# run; a tenant without the bucket on purpose gets the same warning. A server
-# that comes up and cannot use its bucket is not probed: Turbo's own warning
-# in the job's log says so.
+# A job without vault credentials, whose vault item could not be read, or
+# whose server did not come up, runs on without that remote cache, and says
+# why in one line of the log and in one warning on the run; a tenant without
+# the bucket on purpose gets the same warning. The step itself still fails the
+# job where it cannot run at all, as without openssl, which the environment
+# image carries. A server that comes up and cannot use its bucket is not
+# probed: Turbo's own warning in the job's log says so.
 
 inputs:
   cache:
@@ -70,7 +71,7 @@ runs:
         REGION: op://${{ steps.plan.outputs.vault }}/${{ steps.plan.outputs.item }}/region
         ACCESS_KEY: op://${{ steps.plan.outputs.vault }}/${{ steps.plan.outputs.item }}/access-key-id
         SECRET_KEY: op://${{ steps.plan.outputs.vault }}/${{ steps.plan.outputs.item }}/secret-access-key
-    # A server that does not come up fails no job: announce says so.
+    # A server that does not come up does not fail the job: announce says so.
     - name: Start the cache server
       id: server
       if: ${{ steps.keys.outcome == 'success' }}

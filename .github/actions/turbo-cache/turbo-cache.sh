@@ -23,7 +23,7 @@
 #             job runs without that remote cache, in one line of the log and in
 #             one warning on the run: no vault to read (`skipped`), an item it
 #             could not read (`failure`, the step above says why), or a server
-#             that did not come up. No job fails over its cache.
+#             that did not come up. In these three the job runs on.
 #
 # Run by hand, a phase needs only GITHUB_OUTPUT and GITHUB_ENV to name files.
 set -euo pipefail
