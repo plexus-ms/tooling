@@ -86,8 +86,8 @@ arg "<paths>" var=#true default="." help="Files or directories to lint (defaults
 run = "biome check ${usage_write:+--write} --no-errors-on-unmatched $usage_paths"
 
 [tasks.check]
-depends = ["check-js", "check-ops", "check-requirements"]
-description = "Run static checks on the codebase: the packages, the workflows, the collection, the citations"
+depends = ["lint", "check-js", "check-ops", "check-requirements", "check-doctor"]
+description = "Run every static check, executing no test: lint, the packages' types, the workflows, the collection, the citations, the repo contract"
 
 [tasks.newborn]
 depends = ["build"]
@@ -123,6 +123,12 @@ else
   pnpm plx requirements .
 fi
 '''
+
+[tasks.check-doctor]
+depends = ["build"]
+description = "plx doctor over this repo, with the workspace's own build: the repo holds itself to the repo contract it ships"
+hide = true
+run = "pnpm plx doctor"
 
 [tasks.check-ops]
 description = "actionlint over the workflows; ansible-lint over the collections (their Galaxy dependencies installed on first use), a syntax check of their playbooks and of a playbook that lists every role; the runner image on the apps' runtime base; what each size of slot mounts"
