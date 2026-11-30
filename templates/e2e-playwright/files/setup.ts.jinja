@@ -1,0 +1,127 @@
+// The suite's global setup: it starts the app as its image runs it, from the directory the app's build leaves, and
+// hands the specs its address. It never builds: `mise e2e` builds the app first, as the suite depends on it.
+//
+// 1. The app is found through the workspace dependency, never by a relative path, and its build output,
+//    `.next/standalone`, must exist; without it the run fails, saying so.
+// 2. Chromium must start from Playwright's shared cache; without it the run fails with the command that installs it.
+// 3. The output is copied to a temporary directory, since a running server writes into its own directory.
+// 4. Where the app's marker states the stateful profile: a throwaway PostgreSQL from the binary the repo pins
+//    (@plexus-ms/test-postgres, at the major PLX_POSTGRES_MAJOR names), a database of its own, the app's `migrate`
+//    run in the copy as the image runs it, and its `seed` run in the app's directory, the development command it is;
+//    each, and the server, gets that database as DATABASE_URL.
+// 5. The standalone server on a free port of 127.0.0.1, ready once /healthz answers. It exits at the end of its
+//    stdin, which this process holds, so that it never outlives this process, however that ends; the database's
+//    supervisor does the same.
+//
+// The returned teardown stops what was started and removes the copy.
+import { type ChildProcess, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { chromium } from '@playwright/test';
+
+/** The app this suite tests, by its package name. */
+const APP = '{{ app }}';
+
+export default async function setup(): Promise<() => Promise<void>> {
+  const app = path.dirname(createRequire(import.meta.url).resolve(`${APP}/package.json`));
+  const output = path.join(app, '.next', 'standalone');
+  if (!existsSync(output))
+    throw new Error(
+      `${APP} has no build output at ${output}: the suite starts it and never builds it; mise e2e builds it first`,
+    );
+  await chromium.launch().then(
+    (browser) => browser.close(),
+    (error: Error) => {
+      if (!/Executable doesn't exist/.test(error.message)) throw error;
+      throw new Error(
+        `Playwright's shared cache holds no Chromium: install it with \`pnpm exec playwright install chromium\` in ${process.cwd()}`,
+      );
+    },
+  );
+  const stops: (() => Promise<unknown>)[] = [];
+  const teardown = async () => {
+    for (const stop of stops.reverse()) await stop();
+  };
+  try {
+    const copy = await mkdtemp(path.join(tmpdir(), 'plx-e2e-'));
+    stops.push(() => rm(copy, { recursive: true, force: true }));
+    await cp(output, copy, { recursive: true, verbatimSymlinks: true });
+    const server = within(copy, app);
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    if (await stateful(app)) {
+      const { createDatabase, startPostgres } = await import('@plexus-ms/test-postgres');
+      const postgres = await startPostgres({ major: Number(process.env.PLX_POSTGRES_MAJOR) });
+      stops.push(postgres.stop);
+      env.DATABASE_URL = await createDatabase(postgres.url);
+      await run(['npm', 'run', 'migrate'], server, { ...env, NODE_ENV: 'production' });
+      await run(['npm', 'run', 'seed'], app, env);
+    }
+    const port = await freePort();
+    const guard = "process.stdin.on('end', () => process.exit()).resume(); require('./server.js');";
+    const started = spawn(process.execPath, ['-e', guard], {
+      cwd: server,
+      env: { ...env, PORT: String(port), HOSTNAME: '127.0.0.1' },
+      stdio: ['pipe', 'inherit', 'inherit'],
+    });
+    stops.push(() => end(started));
+    process.env.PLX_E2E_BASE_URL = `http://127.0.0.1:${port}`;
+    await ready(`${process.env.PLX_E2E_BASE_URL}/healthz`, started);
+  } catch (error) {
+    await teardown();
+    throw error;
+  }
+  return teardown;
+}
+
+/** The app's directory in the output, which mirrors the workspace from its root: the shortest end of the app's path that holds the server. */
+function within(output: string, app: string): string {
+  const parts = app.split(path.sep);
+  for (let at = parts.length - 1; at > 0; at--) {
+    const dir = path.join(output, ...parts.slice(at));
+    if (existsSync(path.join(dir, 'server.js'))) return dir;
+  }
+  throw new Error(`the build output of ${APP} holds no server.js for ${app}`);
+}
+
+/** Whether the frontmatter of the app's marker states the stateful profile. */
+async function stateful(app: string): Promise<boolean> {
+  const marker = await readFile(path.join(app, 'PLEXUS.md'), 'utf8');
+  return /^profile:\s*["']?stateful["']?\s*$/m.test(/^---\n([\s\S]*?)\n---/.exec(marker)?.[1] ?? '');
+}
+
+async function run([command, ...args]: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const child = spawn(command as string, args, { cwd, env, stdio: 'inherit' });
+  const [code, signal] = await once(child, 'exit');
+  if (code !== 0) throw new Error(`${[command, ...args].join(' ')} in ${cwd} failed with ${signal ?? code}`);
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer().once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as { port: number };
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+async function ready(url: string, server: ChildProcess): Promise<void> {
+  for (const until = Date.now() + 60_000; Date.now() < until; ) {
+    if (server.exitCode !== null) throw new Error(`the server exited with ${server.exitCode} before ${url} answered`);
+    if (await fetch(url).then((response) => response.ok, () => false)) return;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error(`${url} did not answer within a minute`);
+}
+
+async function end(server: ChildProcess): Promise<void> {
+  if (server.exitCode !== null || server.signalCode !== null) return;
+  const exited = once(server, 'exit');
+  server.kill();
+  await exited;
+}

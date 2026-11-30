@@ -1,0 +1,3 @@
+- The end-to-end suite of `{{ app }}`: Playwright runs the specs in `specs/` in Chromium against the app's build output, which `setup.ts` starts as the standalone server, after a throwaway PostgreSQL, the app's `migrate` and its `seed` where the app's marker states the `stateful` profile.
+- It runs with `mise :e2e <app>`, `<app>` being the app's directory name, which builds the app first; the suite's `e2e` script never builds, and fails without the build output.
+- Chromium comes from Playwright's shared cache, into which `pnpm exec playwright install chromium`, run in this directory, installs it.
