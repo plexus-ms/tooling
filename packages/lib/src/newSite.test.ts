@@ -3,7 +3,7 @@
 // through the Context's injected Io, which here records them and runs nothing;
 // git, which the verb reads the enclosing repo with, goes to the real one.
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, existsSync, mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';

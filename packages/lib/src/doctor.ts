@@ -10,8 +10,8 @@
 // checks …", § 1.3 PLX), and a test holds the two equal.
 //
 // The checks are static: they read the marker, `docker/compose.yaml`, the
-// task list as mise reports it, an app's `package.json`, and git's list of
-// tracked files. They never reach a host or a running app, and need no
+// task list as mise reports it, the hooks of `hk.pkl`, an app's `package.json`,
+// and git's list of tracked files. They never reach a host or a running app, and need no
 // compendium: the requirement names a deviation may list come from the index
 // this plx carries (standardIndex.ts). A deviation the marker lists silences
 // its check; a deviation without a reason in the marker's body, or naming no
@@ -55,6 +55,20 @@
 // marker's `version` is the running plx's, the condition under which `plx
 // apply` renders; otherwise the three are skipped and a hint says why (the
 // version against the pin is reported beside, as before).
+//
+// The repo's verbs are the five of VERBS, root mise tasks: PLX-Repo/Verbs
+// reports each that is missing, and a task `verify`, which no repo has any
+// more, with the tasks that replace it. The order of the gates (`check`,
+// `test`, `build`, `e2e`) is kept by the tasks, not by a requirement, so
+// nothing reads what a task runs, except for PLX-Repo/Hooks: the hooks are
+// read from the `hooks` block of `hk.pkl` as a repo's template writes it
+// (hookCommands), the `check` command of every step of a hook, and a hook runs
+// a task when a command names it (`mise :t`, `mise run t`) or a task it names
+// runs it, by `depends` or by a `mise` line of its `run` (taskCalls). That
+// lets the pre-push hook of a repo whose `test` runs `check` first run `test`
+// alone. Which hook steps run, with which files, is hk's business; the check
+// asks that a pre-commit hook is wired and that the pre-push hook reaches
+// `check` and `test`.
 //
 //   plx doctor          # this repo and its apps, from anywhere inside it
 //   plx doctor ~/dev    # every Plexus repo beneath, and its apps
@@ -102,8 +116,10 @@ export interface RepoFacts {
   path: string;
   /** Undefined when the repo carries no marker. */
   marker?: MarkerRead;
-  /** The root mise tasks, or why mise could not list them. */
-  tasks: { names: string[] } | { problem: string };
+  /** The root mise tasks, with the tasks each depends on or runs, or why mise could not list them. */
+  tasks: { names: string[]; calls?: Record<string, string[]> } | { problem: string };
+  /** The `check` commands of the steps of each hook of `hk.pkl`, by hook; undefined where there is no `hk.pkl`. */
+  hk?: Record<string, string[]>;
   /** The files git tracks, relative to the repo; undefined outside a git checkout. */
   tracked?: string[];
   /** The tracked files that hold a conflict marker, relative to the repo. */
@@ -152,28 +168,55 @@ export type Facts = RepoFacts | AppFacts;
 //
 // Each returns what is wrong, one line per problem; an empty list passes.
 
-const ROOT_VERBS = ['dev', 'build', 'verify'];
-const SUB_VERBS = ['lint', 'check', 'test', 'verify'];
+/** The repo verbs, in the order of the gates: one list for the check and for anything that names them. */
+export const VERBS = ['dev', 'build', 'check', 'test', 'e2e'] as const;
+
+/** The two verbs the pre-push hook must reach. */
+const GATES = ['check', 'test'];
 
 function repoMarker(repo: RepoFacts): string[] {
   if (!repo.marker) return [`no ${MARKER_FILE} at the repo's root`];
   return repo.marker.problem ? [repo.marker.problem] : [];
 }
 
-const missingTasks = (repo: RepoFacts, wanted: string[]): string[] =>
-  'names' in repo.tasks
-    ? wanted
-        .filter((t) => !(repo.tasks as { names: string[] }).names.includes(t))
-        .map((t) => `no root mise task \`${t}\``)
-    : [];
-
 function verbs(repo: RepoFacts): string[] {
   if ('problem' in repo.tasks) return [`mise could not list the tasks: ${repo.tasks.problem}`];
-  return missingTasks(repo, ROOT_VERBS);
+  const { names } = repo.tasks;
+  return [
+    ...VERBS.filter((verb) => !names.includes(verb)).map((verb) => `no root mise task \`${verb}\``),
+    ...(names.includes('verify')
+      ? ['a root mise task `verify` is left over: `check` and `test` replace it, `mise test` running `check` first']
+      : []),
+  ];
 }
 
-/** Existence only: what `verify` runs, in which order, and what `check` includes is not read (see the report). */
-const subVerbs = (repo: RepoFacts): string[] => missingTasks(repo, SUB_VERBS);
+/** The tasks a shell command names: `mise :t`, `mise t`, `mise run t`. */
+const tasksNamed = (command: string): string[] =>
+  [...command.matchAll(/(?:^|[\s;&|(])mise\s+(?:run\s+)?:?([A-Za-z][\w:-]*)/g)].map((m) => m[1] ?? '');
+
+/** Existence only: the commands of each hook are read to find the tasks it reaches, not to judge them. */
+function hooks(repo: RepoFacts): string[] {
+  const { hk } = repo;
+  if (!hk) return ['no hk.pkl, which wires the git hooks'];
+  const problems: string[] = [];
+  if (!hk['pre-commit']) problems.push('hk.pkl wires no `pre-commit` hook');
+  const push = hk['pre-push'];
+  if (!push) return [...problems, 'hk.pkl wires no `pre-push` hook'];
+  // Which tasks a hook reaches is unknown while mise cannot list them, which PLX-Repo/Verbs reports.
+  if ('problem' in repo.tasks) return problems;
+  const calls = repo.tasks.calls ?? {};
+  const reached = new Set<string>();
+  const queue = push.flatMap(tasksNamed);
+  for (let task = queue.pop(); task !== undefined; task = queue.pop())
+    if (!reached.has(task)) {
+      reached.add(task);
+      queue.push(...(calls[task] ?? []));
+    }
+  return [
+    ...problems,
+    ...GATES.filter((g) => !reached.has(g)).map((g) => `the \`pre-push\` hook does not run \`${g}\``),
+  ];
+}
 
 function appMarker(app: AppFacts): string[] {
   const { declaration, problem } = app.marker;
@@ -369,7 +412,7 @@ interface AppCheck {
 export const CHECKS: Readonly<Record<string, RepoCheck | AppCheck | UnitCheck>> = {
   'PLX-Repo/Marker': { binds: 'repo', check: repoMarker },
   'PLX-Repo/Verbs': { binds: 'repo', check: verbs },
-  'PLX-Repo/SubVerbs': { binds: 'repo', check: subVerbs },
+  'PLX-Repo/Hooks': { binds: 'repo', check: hooks },
   'PLX-App/Marker': { binds: 'app', check: appMarker },
   'PLX-App/Compose': { binds: 'app', check: composeFile },
   'PLX-App/TenantLabel': { binds: 'app', check: onCompose(tenantLabel) },
@@ -648,6 +691,7 @@ async function readRepo(
   plxVersion?: string,
 ): Promise<RepoFacts> {
   const marker = markerOf(dir);
+  const hk = await ctx.readFile(join(dir.path, 'hk.pkl')).then(hookCommands, () => undefined);
   const tracked = await ctx
     .read('git', ['ls-files', '-z'], { cwd: dir.path })
     .then((out) => out.split('\0').filter(Boolean))
@@ -663,6 +707,7 @@ async function readRepo(
     path,
     ...(marker ? { marker } : {}),
     tasks: await rootTasks(ctx, dir.path),
+    ...(hk ? { hk } : {}),
     tracked,
     ...(conflicted?.length ? { conflicted } : {}),
     apps: [],
@@ -725,6 +770,40 @@ async function readSites(ctx: Context, repo: string): Promise<Pick<RepoFacts, 's
   }
 }
 
+/** The index of the `}` that closes the `{` at `open`, string literals and line comments skipped. */
+function closing(text: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === '\\') i++;
+    } else if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+    } else if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) return i;
+  }
+  return text.length;
+}
+
+/** The `check` commands of the steps of each hook in the `hooks { … }` block of an `hk.pkl`, by hook name. */
+function hookCommands(pkl: string): Record<string, string[]> {
+  const start = /^hooks\s*\{/m.exec(pkl);
+  if (!start) return {};
+  const open = start.index + start[0].length - 1;
+  const body = pkl.slice(open + 1, closing(pkl, open));
+  const found: Record<string, string[]> = {};
+  const hook = /\[\s*"([^"]+)"\s*\]\s*\{/g;
+  for (let at = hook.exec(body); at; at = hook.exec(body)) {
+    const from = at.index + at[0].length - 1;
+    const end = closing(body, from);
+    found[at[1] ?? ''] = [...body.slice(from, end).matchAll(/\bcheck\s*=\s*"((?:[^"\\]|\\.)*)"/g)].map(
+      (m) => m[1] ?? '',
+    );
+    hook.lastIndex = end;
+  }
+  return found;
+}
+
 /**
  * The repo's root mise tasks, hidden ones included, as mise lists them, so
  * that tasks from every file mise reads count; a task counts under its name
@@ -769,18 +848,26 @@ async function rootTasks(ctx: Context, repo: string): Promise<RepoFacts['tasks']
     task.global !== true &&
     (under(resolve(String(task.source))) || (typeof task.dir === 'string' && roots.has(resolve(task.dir))));
   const names: string[] = [];
+  const calls: Record<string, string[]> = {};
+  const bare = (name: string) => (name.startsWith('//:') ? name.slice(3) : name);
   for (const task of listed) {
     if (!isOwn(task)) continue;
+    const runs = (Array.isArray(task.run) ? task.run : []).flatMap((r: unknown) =>
+      typeof r === 'string' ? tasksNamed(r) : isMapping(r) && typeof r.task === 'string' ? [r.task] : [],
+    );
+    const depends = (Array.isArray(task.depends) ? task.depends : []).filter((d: unknown) => typeof d === 'string');
     const aliases = Array.isArray(task.aliases)
       ? task.aliases.filter((a: unknown): a is string => typeof a === 'string')
       : [];
     for (const name of [task.name as string, ...aliases]) {
       // A monorepo root names its own tasks `//:<task>`; `//<project>:<task>` is a sub-project's.
-      if (name.startsWith('//:')) names.push(name.slice(3));
-      else if (!name.startsWith('//')) names.push(name);
+      if (name.startsWith('//:') || !name.startsWith('//')) {
+        names.push(bare(name));
+        calls[bare(name)] = [...depends, ...runs].map(bare);
+      }
     }
   }
-  return { names };
+  return { names, calls };
 }
 
 async function readApp(ctx: Context, dir: Directory, path: string, inRepo: string, repo: RepoFacts): Promise<AppFacts> {
