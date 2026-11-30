@@ -13,17 +13,14 @@
 # under on-prem all three, under hybrid small and medium, since the large
 # jobs then run on instances the plan launches.
 #
-# A small or medium slot has no Docker socket: its jobs need none, and a
-# socket would be root on this host. It runs with the host's network, so it
-# reaches the registry pair on localhost and the overlay's names the host
-# resolves. A large slot runs the jobs that need Docker (build, test) and
-# has a daemon of its own inside its container, with its data on a volume
-# that goes with the container: the job meets an empty machine, as on a
-# launched instance, takes its layers from the registry, and leaves nothing
-# on the host. That container is privileged, which is root on this host, and
-# has a network of its own, so that the two daemons do not share one. Every
-# slot holds the job's secrets in flight like any runner: one host serves
-# one tenant and runs nothing else (§ 1 PLX-Tenancy).
+# Every slot, whatever its size, runs the same container of the environment
+# image (files/ci-runner), the one a launched instance runs too: no Docker
+# socket, since no job needs a daemon and a socket would be root on this
+# host, no privileges, and the host's network, so that it reaches the
+# registry pair on localhost and the overlay's names the host resolves. The
+# size decides the memory limit and which caches the slot shares (below).
+# Every slot holds the job's secrets in flight like any runner: one host
+# serves one tenant and runs nothing else (§ 1 PLX-Tenancy).
 #
 # The host needs Docker before this role (docker). The role opens no
 # port: the runner polls the forge, and the registry pair listens on loopback.
@@ -48,8 +45,8 @@ actions_runners_runner_group: Default
 # PLX-Delivery: plan, publish, deploy, cleanup and housekeeping are small,
 # check is medium, build and test are large). `memory` is the limit of one
 # slot's container, as `docker run --memory` takes it; under it a job is
-# killed rather than the host starved, and for a large slot it covers the
-# daemon inside and everything the job starts there. Empty, or left out,
+# killed rather than the host starved, and it covers everything the job
+# starts, a browser and a test database included. Empty, or left out,
 # is no limit. A size with count 0, or dropped, stops and disables its units.
 # The sum of count × memory is the host's to afford; one large slot per host
 # is the layout that keeps two builds from contending.
@@ -87,8 +84,7 @@ actions_runners_app_private_key: "{{ lookup('env', 'CI_APP_PRIVATE_KEY') | defau
 # 127.0.0.1:5000 against this week's bucket, read-write, and on :5001
 # against the previous week's, read-only, as a job elsewhere starts them
 # for itself (`plx-ci registry`, which finds them answering here and starts
-# nothing; a large slot, with a network of its own, starts its own pair on
-# the same buckets). The buckets are `<owner>-ci-registry-<YYYY-wWW>`; the
+# nothing). The buckets are `<owner>-ci-registry-<YYYY-wWW>`; the
 # housekeeping creates this week's when it is missing and moves the pair to
 # the new buckets at the week change. Set false for a tenant on GHCR alone.
 actions_runners_registry: true
@@ -101,9 +97,35 @@ actions_runners_registry_region: "{{ lookup('env', 'REGISTRY_REGION') | default(
 actions_runners_registry_access_key: "{{ lookup('env', 'REGISTRY_ACCESS_KEY') | default('', true) }}"
 actions_runners_registry_secret_key: "{{ lookup('env', 'REGISTRY_SECRET_KEY') | default('', true) }}"
 
-# The caches shared by every slot, bind-mounted into each container: the
-# pnpm store, built for concurrent writers (content-addressed, files added
-# by atomic rename). Owned by the image's runner user.
+# The caches the medium and large slots share, bind-mounted into their
+# containers (ci-runner-slot), each safe for concurrent jobs:
+#
+#   pnpm-store      the pnpm store, content-addressed, files added by atomic
+#                   rename
+#   mise            mise's data, state and cache directories, where a repo's
+#                   pins the image lacks install, its node and its
+#                   PostgreSQL among them (mise locks a version while it
+#                   installs it)
+#   corepack        corepack's downloads of the pnpm a repo names, each moved
+#                   into place whole
+#   ms-playwright   Playwright's browsers, whose version follows each repo
+#                   (Playwright locks the directory while it installs)
+#
+# A cache one job writes and another runs from is a way for the first to
+# plant code in the second. That holds for the pnpm store too: pnpm checks a
+# cached file against the hash its index records, which catches corruption,
+# not a job that rewrites both, and its documentation (storeDir,
+# verifyStoreIntegrity) keeps a store to mutually trusted jobs. So which
+# slots share follows the secrets their jobs hold (the maintainer's
+# decision). A small slot runs plan, publish, deploy and housekeeping, the
+# jobs that hold the deploy and publish secrets: it mounts none of these,
+# runs only what the image carries, read-only, and installs a repo's pin or
+# its packages it needs into its own container, which goes with the job.
+# The medium and large slots run test and e2e and share all four among
+# themselves, a job there able to change what a later one runs: accepted,
+# since none of them holds those secrets. Nothing prunes the caches: a
+# version no repo pins any more stays until removed by hand. Owned by the
+# image's runner user.
 actions_runners_cache_dir: /var/cache/ci-runner
 actions_runners_runner_uid: 1001
 
@@ -130,7 +152,8 @@ actions_runners_connect_image_api: 1password/connect-api:1.8.4
 actions_runners_connect_image_sync: 1password/connect-sync:1.8.4
 # The user the containers run as, which owns the credentials file.
 actions_runners_connect_uid: 999
-# The API's port on loopback and on the Docker bridge's gateway.
+# The API's port, on loopback, where every slot reaches it over the host's
+# network, and on the Docker bridge's gateway, which no slot uses.
 actions_runners_connect_port: 8080
 
 # Housekeeping, hourly: the registry pair onto this week's buckets, the
@@ -147,10 +170,9 @@ actions_runners_disk_alert_percent: 85
 #   docker buildx create --name <builder> --driver remote tcp://127.0.0.1:<port>
 #   docker buildx build --builder <builder> --platform linux/amd64 --push …
 #
-# It listens on 127.0.0.1 alone, without TLS. The small and medium slots
-# share the host's network and reach it there; a large slot, on a network
-# of its own, does not, and has a daemon of its own. No slot gains a socket
-# or a privilege for it. The registry credentials travel from the job's
+# It listens on 127.0.0.1 alone, without TLS. Every slot shares the host's
+# network and reaches it there. No slot gains a socket or a privilege for
+# it. The registry credentials travel from the job's
 # ~/.docker/config.json through the build's session; the service holds
 # none. Its state is /var/lib/buildkit, bounded by BuildKit's own garbage
 # collection, which runs when the daemon starts and after builds; the

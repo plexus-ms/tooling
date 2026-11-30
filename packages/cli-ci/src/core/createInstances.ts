@@ -72,6 +72,8 @@ export interface LaunchOptions {
   onlineSeconds: number;
   /** Instances tried before the launch gives up: the first and one replacement. */
   tries: number;
+  /** The environment image the runner runs in, as a slot's does: `<DEFAULTS.imageRepository>:<version>`. */
+  image: string;
   /** The wait between two looks at the runner; the tests pass none. */
   sleep?: (ms: number) => Promise<void>;
   now?: () => Date;
@@ -86,8 +88,8 @@ export const DEFAULTS = {
   sshKey: 'runners',
   onlineSeconds: 120,
   tries: 2,
-  runnerVersion: '2.338.2',
-  runnerSha256: 'baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40',
+  /** The environment image, built by runner-image.yml and tagged with the Plexus version. */
+  imageRepository: 'ghcr.io/plexus-ms/ci-runner',
   /** What the API accepts, base64 characters. */
   userDataLimit: 32768,
 } as const;
@@ -117,8 +119,7 @@ export function renderUserData(options: LaunchOptions, jitconfig: string, now: D
     APP: options.app ?? '',
     REPO: options.run.repo,
     RUN: options.run.runId,
-    RUNNER_VERSION: DEFAULTS.runnerVersion,
-    RUNNER_SHA256: DEFAULTS.runnerSha256,
+    IMAGE: options.image,
     JITCONFIG: jitconfig,
     SELF_DELETE_KEY: options.selfDelete.key,
     SELF_DELETE_SECRET: options.selfDelete.secret,
