@@ -1,5 +1,9 @@
 // The cloud-config an instance boots with (§ 8 PLX-Delivery), as text: a
-// runner's, with every teardown layer. The placeholders `@@NAME@@` are filled
+// runner's, with every teardown layer. The runner runs as on a runner host's
+// slot: in a container of the environment image (actions_runners' ci-runner),
+// on the host's network, with no Docker socket, so a job meets the same
+// machine under on-prem and hybrid; the instance's own Docker runs that one
+// container and the registry pair, and nothing for the job. The placeholders `@@NAME@@` are filled
 // by render(); a leftover placeholder is an error. Kept as string constants so
 // that the bundle carries them and the tests render them without a loader. The
 // cloud-config itself is documented inline; edit here, nowhere else.
@@ -38,8 +42,8 @@ export const RUNNER_USER_DATA = `#cloud-config
 # network, no SSH), so every layer is a systemd timer started in runcmd.
 #
 # The self-delete key and the registry bucket's write key sit in
-# /etc/plexus-ci/env, readable by root; the job that runs here could read
-# them anyway (§ 8 PLX-Delivery).
+# /etc/plexus-ci/env, readable by root on the host; the job's container
+# mounts none of /etc/plexus-ci (§ 8 PLX-Delivery).
 hostname: @@LABEL@@
 
 write_files:
@@ -66,11 +70,12 @@ write_files:
       REGISTRY_PREVIOUS_BUCKET=@@REGISTRY_PREVIOUS_BUCKET@@
       REGISTRY_ACCESS_KEY=@@REGISTRY_ACCESS_KEY@@
       REGISTRY_SECRET_KEY=@@REGISTRY_SECRET_KEY@@
-      RUNNER_VERSION=@@RUNNER_VERSION@@
-      RUNNER_SHA256=@@RUNNER_SHA256@@
-  - path: /etc/plexus-ci/jitconfig
+  # The runner's config, as a slot's container gets it (ci-runner-jit): the
+  # runner reads the variable and clears it before any job step runs.
+  - path: /etc/plexus-ci/runner.env
     permissions: "0600"
-    content: "@@JITCONFIG@@"
+    content: |
+      ACTIONS_RUNNER_INPUT_JITCONFIG=@@JITCONFIG@@
 
   # The cloud's API with curl, signed with the self-delete key (EXO2-HMAC-SHA256,
   # as egoscale signs: method and path, body, the query's values, the signed
@@ -138,9 +143,10 @@ write_files:
     content: |
       #!/bin/sh
       # Layer 1b: the runner spawns a Worker process for a job and nothing
-      # else, and logs it as _diag/Worker_*.log; _work itself exists, empty,
-      # from the runner's start, so it tells nothing. No Worker log by now
-      # means no job ever came, and nothing will.
+      # else, and logs it as _diag/Worker_*.log, which the container writes
+      # to /opt/runner/_diag on the host; _work itself exists, empty, from
+      # the runner's start, so it tells nothing. No Worker log by now means
+      # no job ever came, and nothing will.
       set -u
       if ! ls /opt/runner/_diag/Worker_*.log >/dev/null 2>&1; then
         logger -t plexus-ci "no job started, deleting"
@@ -234,22 +240,24 @@ write_files:
       dpkg --configure -a
       logger -t plexus-ci "apt-free: apt timers masked, dpkg lock free after \${i}s"
 
-  # The runner, one job, then layer 1: ExecStopPost runs as root (the +) when
-  # the runner exits for any reason.
+  # The runner, one job in a container of the environment image, then layer
+  # 1: ExecStopPost runs as root (the +) when the container ends for any
+  # reason, a runner that could not start included. The container is the
+  # one a small slot of a runner host starts (ci-runner-slot): the host's
+  # network, where the registry pair answers, and no Docker socket. Its
+  # _diag is the host's /opt/runner/_diag, which layer 1b reads and which
+  # a kept instance's disk keeps.
   - path: /etc/systemd/system/plexus-ci-runner.service
     content: |
       [Unit]
       Description=plexus-ci: GitHub Actions runner @@LABEL@@, one job
       After=network-online.target docker.service
       Wants=network-online.target
+      Requires=docker.service
       [Service]
       Type=simple
-      User=runner
-      WorkingDirectory=/opt/runner
-      Environment=HOME=/home/runner
-      ExecStart=/bin/sh -c 'exec ./run.sh --jitconfig "$(cat /etc/plexus-ci/jitconfig)"'
+      ExecStart=/usr/bin/docker run --rm --init --name runner --network host --env-file /etc/plexus-ci/runner.env -v /opt/runner/_diag:/home/runner/_diag @@IMAGE@@ ./run.sh
       ExecStopPost=+/usr/local/sbin/plexus-ci-self-delete runner-exit
-      KillMode=process
       TimeoutStopSec=2min
 
 runcmd:
@@ -257,17 +265,15 @@ runcmd:
   - systemctl daemon-reload
   - systemctl start plexus-ci-no-job.timer plexus-ci-death.timer plexus-ci-poweroff.timer
   - plexus-ci-apt-free
-  - export DEBIAN_FRONTEND=noninteractive; apt-get update -q && apt-get install -yq --no-install-recommends ca-certificates curl jq git tar unzip
+  - export DEBIAN_FRONTEND=noninteractive; apt-get update -q && apt-get install -yq --no-install-recommends ca-certificates curl
   - curl -fsSL https://get.docker.com | sh
-  - useradd -m -s /bin/bash -G docker runner && echo 'runner ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/runner
-  - cp /etc/plexus-ci/jitconfig /etc/plexus-ci/jitconfig.runner && chown runner:runner /etc/plexus-ci/jitconfig.runner && mv /etc/plexus-ci/jitconfig.runner /etc/plexus-ci/jitconfig
-  - . /etc/plexus-ci/env && mkdir -p /opt/runner && cd /opt/runner && curl -fsSLo runner.tgz "https://github.com/actions/runner/releases/download/v\${RUNNER_VERSION}/actions-runner-linux-x64-\${RUNNER_VERSION}.tar.gz" && echo "\${RUNNER_SHA256}  runner.tgz" | sha256sum -c - && tar -xzf runner.tgz && rm runner.tgz && ./bin/installdependencies.sh >/dev/null && chown -R runner:runner /opt/runner
+  # The image's user runner (1001) writes the runner's log here.
+  - install -d -o 1001 -g 1001 /opt/runner/_diag
   # The registry sidecars, when the launch named a bucket (§ 8 PLX-Delivery): :5000 on this week's bucket, read-write; :5001 on the previous week's, read-only. The same two containers as .github/ci/registry.sh starts on a GitHub runner.
   - . /etc/plexus-ci/env && if [ -n "$REGISTRY_ENDPOINT" ]; then docker run -d --name registry --restart unless-stopped -p 127.0.0.1:5000:5000 -e REGISTRY_STORAGE=s3 -e REGISTRY_STORAGE_S3_REGIONENDPOINT="$REGISTRY_ENDPOINT" -e REGISTRY_STORAGE_S3_REGION="$REGISTRY_REGION" -e REGISTRY_STORAGE_S3_BUCKET="$REGISTRY_BUCKET" -e REGISTRY_STORAGE_S3_ACCESSKEY="$REGISTRY_ACCESS_KEY" -e REGISTRY_STORAGE_S3_SECRETKEY="$REGISTRY_SECRET_KEY" -e REGISTRY_STORAGE_S3_FORCEPATHSTYLE=true -e REGISTRY_STORAGE_DELETE_ENABLED=true registry:2 >/dev/null; fi
   - . /etc/plexus-ci/env && if [ -n "$REGISTRY_ENDPOINT" ]; then docker run -d --name registry-previous --restart on-failure:3 -p 127.0.0.1:5001:5000 -e REGISTRY_STORAGE=s3 -e REGISTRY_STORAGE_S3_REGIONENDPOINT="$REGISTRY_ENDPOINT" -e REGISTRY_STORAGE_S3_REGION="$REGISTRY_REGION" -e REGISTRY_STORAGE_S3_BUCKET="$REGISTRY_PREVIOUS_BUCKET" -e REGISTRY_STORAGE_S3_ACCESSKEY="$REGISTRY_ACCESS_KEY" -e REGISTRY_STORAGE_S3_SECRETKEY="$REGISTRY_SECRET_KEY" -e REGISTRY_STORAGE_S3_FORCEPATHSTYLE=true -e 'REGISTRY_STORAGE_MAINTENANCE_READONLY={"enabled":true}' registry:2 >/dev/null; fi
-  # A builder: the docker driver cannot export a registry cache, so BuildKit runs in its own container on the host's network, where localhost:5000 is the sidecar; bootstrapped now so that the build does not wait for it. Every instance gets it and the test's images: there is one kind of instance, whatever its leg owes.
-  - su -s /bin/bash runner -c 'docker buildx create --name ci --driver docker-container --driver-opt network=host --bootstrap >/dev/null' &
-  - docker pull -q postgres:18.6 >/dev/null & docker pull -q rustfs/rustfs:1.0.4 >/dev/null &
+  # Pulled here rather than by the runner's unit, so that the log says how long the pull took.
+  - docker pull -q @@IMAGE@@
   - systemctl start plexus-ci-runner.service
 `;
 

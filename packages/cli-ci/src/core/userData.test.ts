@@ -27,9 +27,10 @@ test('the runner template is cloud-config that arms the timers first, pulls the 
   assert.match(RUNNER_USER_DATA, /SELF_LAYERS=@@SELF_LAYERS@@/);
 });
 
-/** The line of the user-data that starts with `key=`, trimmed. */
+/** The line of the runner's unit that starts with `key=`, trimmed. */
 const unitLine = (key: string) =>
-  RUNNER_USER_DATA.split('\n')
+  RUNNER_USER_DATA.slice(RUNNER_USER_DATA.indexOf('path: /etc/systemd/system/plexus-ci-runner.service'))
+    .split('\n')
     .find((l) => l.trim().startsWith(`${key}=`))
     ?.trim() ?? '';
 
