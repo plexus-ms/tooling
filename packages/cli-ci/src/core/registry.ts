@@ -3,8 +3,8 @@
 // bucket, read-write, and on 127.0.0.1:5001 for the previous week's,
 // read-only; both the same registry API over the tenant's object storage,
 // nothing reads the bucket layout directly. A runner host keeps the pair
-// running; a forge runner, a launched instance or a large slot starts it for
-// the length of its job. In the first week the previous bucket does not
+// running, and so does a launched instance from its boot (its user-data); a
+// forge runner starts it for the length of its job. In the first week the previous bucket does not
 // exist and registry:2 answers 503 (its storage health check fails): that
 // sidecar is optional, and a build names it as a cache source only when it
 // answers 200. `ghcr` is the forge's registry itself, where the published
