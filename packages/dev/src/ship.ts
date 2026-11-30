@@ -23,8 +23,8 @@
 // dry run is the one place consumers still appear: it previews the unreleased
 // templates against the workspace's consumers (preview.ts), a maintainer's
 // test. That the templates are sound is no preflight of ship's: `mise ship`
-// depends on the `newborn` task, which creates each template with `plx new`,
-// runs its own verify and the doctor of this build over it (newborns/).
+// depends on the `e2e` task, which creates each template with `plx new` and
+// runs its own verbs and the doctor of this build over it (newborns/).
 //
 // Every release lists the subjects of the commits since the previous version,
 // each a code span, so a tenant can read what a version concerns. The step of
@@ -52,10 +52,10 @@
 // ship runs from the source of the tooling checkout it cuts, never as a
 // published package: the tool that releases the version is never itself a
 // release that could lag behind it. Run it with `mise ship` there, which first
-// runs the `newborn` task, every template created and passing its own verify
-// with this checkout's own build of the packages a newborn installs, whether
-// or not that version is on npm yet (newborns/); `plx-dev ship` run directly has
-// no such guard.
+// runs `build` and the `e2e` task, every template created and passing its own
+// verbs with this checkout's own build of the packages a newborn installs,
+// whether or not that version is on npm yet (newborns/); `plx-dev ship` run
+// directly has no such guard.
 //
 //   mise ship                    # next version = minor+1 over the latest
 //   mise ship -- --to 1.0.0      # explicit Plexus version; also what finishes a half-cut one

@@ -1,6 +1,4 @@
 ---
-plexus: 0.101.0
-modules: [PLX-Repo, PLX-JS, PLX-Updates]
 ---
 
 - `tooling` ships the methodology's primitives (§ 1.6 PLX): the four `plexus.*` Ansible collections under `ansible/<collection>/` (host, platform, infrastructure, ci; § 2 PLX-Platform), the reusable workflows under `.github/workflows/_*.yml`, the Plexus-versioned packages `@plexus-ms/{cli,cli-ci,cli-template,lib}` under `packages/`, and the shared Renovate preset under `renovate/`.
