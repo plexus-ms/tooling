@@ -26,14 +26,6 @@ questions:
       - on-prem
       - hybrid
 
-  ci_registry:
-    type: str
-    help: "Where the app repos' runs keep the images they build and test (§ 8 PLX-Delivery): ghcr, the forge's registry, nothing to mount here; own, a registry on the tenant's object storage, whose monthly buckets this repo rotates"
-    choices:
-      - ghcr
-      - own
-    default: "{{ 'ghcr' if ci_strategy == 'github' else 'own' }}"
-
   ci_overlay:
     type: str
     help: "How a deploy of a third-party app reaches its host (§ 8 PLX-Delivery): none, as the inventory names it; netbird, over the tenant's overlay, which a job on the forge's runners joins for its length"
