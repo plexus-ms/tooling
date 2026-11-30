@@ -40,11 +40,12 @@ test('the checks are exactly the requirements the contract pages say doctor chec
 /** The five repo verbs, as `plx doctor` asks for them. */
 const VERBS = ['dev', 'build', 'check', 'test', 'e2e'];
 
-/** The hooks of a repo that meets PLX-Repo/Hooks: the commands of each hook's steps. `test` runs `check` first. */
-/** The mise tasks of a repo that has these: `test` runs `check` first, as the templates write it. */
-const tasksOf = (names: string[]) => ({ names, calls: { test: ['check'] } });
+/** The hooks `hk.pkl` of a repo that meets PLX-Repo/Hooks wires. */
+const HOOKS = ['pre-commit', 'pre-push'];
 
-const HOOKS = { 'pre-commit': ['mise :lint {{ files }}'], 'pre-push': ['mise :test'] };
+/** What `plx doctor` says of a verb the repo lacks, which a repo with no use for it answers with a no-op that passes. */
+const noTask = (verb: string) =>
+  `no root mise task \`${verb}\`: add one, a no-op that passes where the repo has no use for it`;
 
 const reasoned = (names: string[]) => names.map((n) => `- \`${n}\`: the reason.`).join('\n');
 
@@ -52,7 +53,7 @@ const repo = (over: Partial<RepoFacts> = {}): RepoFacts => ({
   kind: 'repo',
   path: 'r',
   marker: { declaration: { deviations: [], body: '' } },
-  tasks: tasksOf([...VERBS, 'lint', 'install']),
+  tasks: { names: [...VERBS, 'lint', 'install'] },
   hk: HOOKS,
   tracked: ['mise.toml', 'apps/a/docker/compose.yaml'],
   apps: ['apps/a'],
@@ -116,18 +117,18 @@ const FAILING: Record<string, { unit: (deviations?: string[]) => Facts; problem:
   'PLX-Repo/Verbs': {
     unit: (deviations = []) =>
       repo({
-        tasks: tasksOf(VERBS.filter((v) => v !== 'build')),
+        tasks: { names: VERBS.filter((v) => v !== 'build') },
         marker: { declaration: { deviations, body: reasoned(deviations) } },
       }),
-    problem: /^no root mise task `build`$/,
+    problem: /^no root mise task `build`: add one, a no-op that passes/,
   },
   'PLX-Repo/Hooks': {
     unit: (deviations = []) =>
       repo({
-        hk: { ...HOOKS, 'pre-push': ['mise :check'] },
+        hk: ['pre-commit'],
         marker: { declaration: { deviations, body: reasoned(deviations) } },
       }),
-    problem: /^the `pre-push` hook does not run `test`$/,
+    problem: /^hk\.pkl wires no `pre-push` hook$/,
   },
   'PLX-App/Marker': {
     unit: (d) => app(undefined, {}, d),
@@ -309,108 +310,100 @@ test('mise could not list the tasks: PLX-Repo/Verbs says why, once', () => {
 // --- the five verbs and the hooks ----------------------------------------------------
 
 test('a repo with the five verbs passes, with or without a lint task; each one missing is a finding naming it', () => {
-  assert.deepEqual(findings(repo({ tasks: tasksOf(VERBS) })), []);
+  assert.deepEqual(findings(repo({ tasks: { names: VERBS } })), []);
   for (const verb of VERBS)
-    assert.deepEqual(findings(repo({ tasks: tasksOf(VERBS.filter((v) => v !== verb)) })), [
-      { requirement: 'PLX-Repo/Verbs', problem: `no root mise task \`${verb}\`` },
+    assert.deepEqual(findings(repo({ tasks: { names: VERBS.filter((v) => v !== verb) } })), [
+      { requirement: 'PLX-Repo/Verbs', problem: noTask(verb) },
     ]);
 });
 
 test('a leftover verify task is a finding of PLX-Repo/Verbs that names its replacement', () => {
-  const found = findings(repo({ tasks: tasksOf([...VERBS, 'verify']) }));
+  const found = findings(repo({ tasks: { names: [...VERBS, 'verify'] } }));
   assert.equal(found.length, 1);
   assert.equal(found[0]?.requirement, 'PLX-Repo/Verbs');
   assert.match(found[0]?.problem ?? '', /^a root mise task `verify` is left over: `check` and `test` replace it/);
 });
 
-test('PLX-Repo/Hooks: a pre-push hook runs check and test, directly or through a task that runs them', () => {
-  const push = (commands: string[], calls: Record<string, string[]> = {}) =>
-    findings(repo({ hk: { ...HOOKS, 'pre-push': commands }, tasks: { names: VERBS, calls } })).map((f) => f.problem);
-  assert.deepEqual(push(['mise :check', 'mise :test']), []);
-  assert.deepEqual(push(['mise :test'], { test: ['check'] }), [], 'test runs check first');
-  assert.deepEqual(push(['mise run test'], { test: ['check'] }), [], 'in either spelling');
-  assert.deepEqual(push(['mise :check']), ['the `pre-push` hook does not run `test`']);
-  assert.deepEqual(push(['mise :test']), ['the `pre-push` hook does not run `check`'], 'a test that does not check');
-  assert.deepEqual(push(['mise :lint']), [
-    'the `pre-push` hook does not run `check`',
-    'the `pre-push` hook does not run `test`',
-  ]);
-  assert.deepEqual(push(['mise :gates'], { gates: ['check', 'test'] }), [], 'through a task of the repo');
-  assert.deepEqual(push(['mise :a'], { a: ['b'], b: ['a'] }), [
-    'the `pre-push` hook does not run `check`',
-    'the `pre-push` hook does not run `test`',
-  ]);
-});
-
-test('PLX-Repo/Hooks: a pre-commit hook is required, and what it runs is not read', () => {
+test('PLX-Repo/Hooks: hk.pkl must wire a pre-commit and a pre-push hook, one finding for each that is missing', () => {
+  assert.deepEqual(findings(repo({ hk: HOOKS })), []);
   assert.deepEqual(
-    findings(repo({ hk: { 'pre-push': HOOKS['pre-push'] } })).map((f) => f.problem),
+    findings(repo({ hk: ['pre-push'] })).map((f) => f.problem),
     ['hk.pkl wires no `pre-commit` hook'],
   );
-  assert.deepEqual(findings(repo({ hk: { ...HOOKS, 'pre-commit': [] } })), []);
-});
-
-test('PLX-Repo/Hooks: no hk.pkl, and no pre-push hook, are findings', () => {
+  assert.deepEqual(
+    findings(repo({ hk: ['pre-commit'] })).map((f) => f.problem),
+    ['hk.pkl wires no `pre-push` hook'],
+  );
+  assert.deepEqual(
+    findings(repo({ hk: ['commit-msg'] })).map((f) => f.problem),
+    ['hk.pkl wires no `pre-commit` hook', 'hk.pkl wires no `pre-push` hook'],
+  );
   const { hk: _, ...bare } = repo();
   assert.deepEqual(
     findings(bare).map((f) => f.problem),
     ['no hk.pkl, which wires the git hooks'],
   );
-  assert.deepEqual(
-    findings(repo({ hk: { 'pre-commit': [] } })).map((f) => f.problem),
-    ['hk.pkl wires no `pre-push` hook'],
-  );
 });
 
-/** The findings of the repo at /ws/web whose hk.pkl and `test` task are as given. */
-async function hooksOver(pkl: string | undefined, testRuns = 'mise run check\nturbo run test') {
+/** The findings of the repo at /ws/web whose hk.pkl is as given. */
+async function hooksOver(pkl: string | undefined) {
   const tree = ws();
   const web = tree.web as Tree;
   if (pkl === undefined) delete web['hk.pkl'];
   else web['hk.pkl'] = pkl;
-  const task = (name: string) => ({
-    name: `//:${name}`,
-    source: '/ws/web/mise.toml',
-    global: false,
-    ...(name === 'test' ? { run: [testRuns] } : {}),
-  });
   const git = (cwd: string, args: string[]) => (args[0] === 'ls-files' && cwd === '/ws/web' ? '' : undefined);
-  const ctx = new Context({}, fakeIo({ ws: tree }, git, { mise: () => JSON.stringify(ALL_TASKS.map(task)) }));
+  const ctx = new Context({}, fakeIo({ ws: tree }, git, { mise: miseTasks({ '/ws/web': ALL_TASKS }) }));
   return diagnose((await examine(ctx, '/ws/web')).facts).units[0]?.findings.map((f) => f.problem);
 }
 
-const PKL = (push: string, commit = 'mise :lint {{ files }}') => `amends "package://example.org/hk@1/Config.pkl"
+const STEP = '{ steps { ["s"] { check = "mise :check" } } }';
+const PKL = (hooks: string) => `amends "package://example.org/hk@1/Config.pkl"\n\nhooks {\n${hooks}\n}\n`;
+const WIRED = PKL(`  ["pre-commit"] ${STEP}\n  ["pre-push"] ${STEP}`);
 
-hooks {
-  ["pre-commit"] {
-    fix = true
-    steps {
-      ["lint"] {
-        check = "${commit}"
-        fix = "mise :lint --write {{ files }}"
-      }
-    }
-  }
-  ["pre-push"] {
-    steps {
-      ["test"] {
-        check = "${push}"
-      }
-    }
-  }
-}
-`;
+test('PLX-Repo/Hooks is existence only: a pre-push hook that runs only check passes, as does a hook without steps', async () => {
+  assert.deepEqual(await hooksOver(WIRED), []);
+  assert.deepEqual(
+    await hooksOver(PKL(`  ["pre-commit"] {}\n  ["pre-push"] ${STEP.replace('mise :check', 'true')}`)),
+    [],
+  );
+});
 
-test('doctor reads the hooks from hk.pkl and what a task runs from mise', async () => {
-  assert.deepEqual(await hooksOver(PKL('mise :test')), [], 'the template: pre-push runs test, which runs check');
-  assert.deepEqual(await hooksOver(PKL('mise :test'), 'turbo run test'), ['the `pre-push` hook does not run `check`']);
-  assert.deepEqual(await hooksOver(PKL('mise :check')), ['the `pre-push` hook does not run `test`']);
+test('PLX-Repo/Hooks: no hk.pkl, and a hook of another name, are findings', async () => {
   assert.deepEqual(await hooksOver(undefined), ['no hk.pkl, which wires the git hooks']);
-  assert.deepEqual(await hooksOver(PKL('mise :test').replace('["pre-commit"]', '["commit-msg"]')), [
+  assert.deepEqual(await hooksOver(WIRED.replace('"pre-commit"', '"commit-msg"')), [
     'hk.pkl wires no `pre-commit` hook',
   ]);
-  // A brace inside a command does not end its block.
-  assert.deepEqual(await hooksOver(PKL('echo } && mise :test', 'echo { }')), []);
+  assert.deepEqual(await hooksOver(WIRED.replace('"pre-push"', '"post-merge"')), ['hk.pkl wires no `pre-push` hook']);
+  assert.deepEqual(await hooksOver('amends "package://example.org/hk@1/Config.pkl"\n'), [
+    'hk.pkl wires no `pre-commit` hook',
+    'hk.pkl wires no `pre-push` hook',
+  ]);
+});
+
+test('PLX-Repo/Hooks: a hook behind a comment is not wired', async () => {
+  const noPush = ['hk.pkl wires no `pre-push` hook'];
+  const commit = `  ["pre-commit"] ${STEP}\n`;
+  assert.deepEqual(await hooksOver(PKL(`${commit}  /* ["pre-push"] ${STEP} */`)), noPush, 'a block comment');
+  assert.deepEqual(await hooksOver(PKL(`${commit}  /*\n  ["pre-push"] ${STEP}\n  */`)), noPush, 'over lines');
+  assert.deepEqual(await hooksOver(PKL(`${commit}  // ["pre-push"] ${STEP}`)), noPush, 'a line comment');
+  assert.deepEqual(await hooksOver(PKL(`${commit}  // ["pre-push"] {\n  }`)), noPush, 'a key line commented out');
+});
+
+test('PLX-Repo/Hooks: a hook name inside a string, or as a step of another hook, is not a hook', async () => {
+  const commit = `  ["pre-commit"] ${STEP}\n`;
+  const noPush = ['hk.pkl wires no `pre-push` hook'];
+  assert.deepEqual(
+    await hooksOver(PKL(`${commit}  ["post-merge"] { steps { ["s"] { check = "x [\\"pre-push\\"] {" } } }`)),
+    noPush,
+    'in a string',
+  );
+  assert.deepEqual(
+    await hooksOver(PKL(`  ["pre-commit"] { steps { ["pre-push"] { check = "true" } } }`)),
+    noPush,
+    'a step of that name',
+  );
+  assert.deepEqual(await hooksOver(PKL(`${commit}  ["s"] { check = "http://x" }\n  ["pre-push"] ${STEP}`)), []);
+  assert.deepEqual(await hooksOver(`["pre-push"] ${STEP}\n${PKL(commit)}`), noPush, 'outside the hooks block');
 });
 
 // --- compose's spellings -----------------------------------------------------------
@@ -740,13 +733,7 @@ const miseTasks =
     const names = own[cwd];
     if (!names) return undefined;
     return JSON.stringify([
-      // `test` runs `check` first, as the templates write it.
-      ...names.map((n) => ({
-        name: `//:${n}`,
-        source: `${cwd}/mise.toml`,
-        global: false,
-        ...(n === 'test' ? { run: ['mise run check\nturbo run test'] } : {}),
-      })),
+      ...names.map((n) => ({ name: `//:${n}`, source: `${cwd}/mise.toml`, global: false })),
       { name: 'pull', source: '/ws/mise.toml', global: false },
       { name: 'fmt', source: '/home/.config/mise/config.toml', global: true },
     ]);
@@ -836,7 +823,7 @@ test('doctor in a repo fails on a missing build task and passes once it exists',
   assert.deepEqual(
     before.units.map((u) => [u.path, u.kind, u.findings]),
     [
-      ['.', 'repo', [{ requirement: 'PLX-Repo/Verbs', problem: 'no root mise task `build`' }]],
+      ['.', 'repo', [{ requirement: 'PLX-Repo/Verbs', problem: noTask('build') }]],
       ['apps/site', 'app', []],
     ],
   );
@@ -1130,8 +1117,8 @@ test("a task from a file the repo includes from outside counts by its `dir`; a p
     ]),
   );
   assert.deepEqual(report.units[0]?.findings, [
-    { requirement: 'PLX-Repo/Verbs', problem: 'no root mise task `check`' },
-    { requirement: 'PLX-Repo/Verbs', problem: 'no root mise task `test`' },
+    { requirement: 'PLX-Repo/Verbs', problem: noTask('check') },
+    { requirement: 'PLX-Repo/Verbs', problem: noTask('test') },
   ]);
 });
 
