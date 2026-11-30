@@ -48,7 +48,7 @@ const LOCKFILE = [
 /** An app's directory: its package.json and the marker `plx new` writes, with the templates it lists. */
 const app = (name: string, templates: string[]): Tree => ({
   'package.json': JSON.stringify({ name }),
-  'PLEXUS.md': `---\ntemplates: [${templates.join(', ')}]\nname: ${name}\nprofile: stateless\n---\n`,
+  'PLEXUS.md': `---\ntemplates: [${templates.join(', ')}]\nname: '${name}'\nprofile: stateless\n---\n`,
 });
 
 /** A suite at e2e/<dir>, the package the template e2e-playwright renders. */
@@ -75,7 +75,12 @@ const REPO: Tree = {
 };
 
 /** What a context narrated so far. */
-const narrated = (ctx: Context): string => String((ctx.io.stderr as PassThrough).read() ?? '');
+function narrated(ctx: Context): string {
+  const chunks: string[] = [];
+  for (let chunk = (ctx.io.stderr as PassThrough).read(); chunk !== null; chunk = (ctx.io.stderr as PassThrough).read())
+    chunks.push(String(chunk));
+  return chunks.join('');
+}
 
 test('hashesOf keeps the build hash of each app’s package and nothing else', () => {
   assert.deepEqual(hashes, [
