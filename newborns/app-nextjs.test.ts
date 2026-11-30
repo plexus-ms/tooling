@@ -9,7 +9,7 @@
 // the whole app wherever it lies, started as the standalone server, and is
 // what the build task's cache holds.
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -122,6 +122,24 @@ test("the platform is in the hash of an app's build, and not in its check's", as
   const mac = await hashes('stateless', 'macos-arm64');
   assert.notEqual(linux.build, mac.build);
   assert.equal(linux.check, mac.check);
+});
+
+test("the build ID is the hash of the app's build, and a build outside Turbo or without the platform fails", async () => {
+  await sh('mise', ['run', 'build', 'stateless'], repo, PLATFORM);
+  const { build } = await hashes('stateless', PLATFORM.PLX_PLATFORM);
+  assert.equal(readFileSync(join(output('stateless'), 'apps', 'stateless', '.next', 'BUILD_ID'), 'utf8'), build);
+  const outside = await tryRun(
+    'mise',
+    ['exec', '--', 'pnpm', '--filter', '@acme/stateless', 'run', 'build'],
+    repo,
+    PLATFORM,
+  );
+  assert.equal(outside.ok, false, outside.output);
+  assert.match(outside.output, /TURBO_HASH/);
+  const bare = ['exec', '--', 'env', '-u', 'PLX_PLATFORM', 'turbo', 'run', 'build', '--filter=@acme/stateless'];
+  const unplatformed = await tryRun('mise', bare, repo);
+  assert.equal(unplatformed.ok, false, unplatformed.output);
+  assert.match(unplatformed.output, /PLX_PLATFORM/);
 });
 
 test('the repo around the apps passes its own verify', async () => {
