@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { awaitingDoctor, born, close, open, pass, plxNew, sh, tryRun } from './helpers.ts';
+import { born, close, open, pass, plxNew, sh, tryRun } from './helpers.ts';
 
 let here = '';
 let repo = '';
@@ -17,7 +17,7 @@ const PROFILES = ['stateless', 'stateful'];
 
 before(async () => {
   here = await open('app-nextjs');
-  repo = await awaitingDoctor(await born(join(here, 'acme'), ['repo-turbo', 'updates'], { tenant: 'acme' }));
+  repo = await born(join(here, 'acme'), ['repo-turbo', 'updates'], { tenant: 'acme' });
   for (const profile of PROFILES)
     await born(join(repo, 'apps', profile), ['app-nextjs'], { name: `@acme/${profile}`, profile });
 });
