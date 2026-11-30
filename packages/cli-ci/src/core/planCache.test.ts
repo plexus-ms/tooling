@@ -257,6 +257,28 @@ test('a plan that cannot ask the cache says why in one line and leaves every sta
       /^Turbo’s dry run \(turbo@2\.11\.13\) gave no cache status for @acme\/website#build$/,
     ],
     [
+      'a server that does not answer',
+      checkout(),
+      {
+        out: dryRun({
+          website: 'MISS',
+          websiteE2e: 'MISS',
+          myApp: 'MISS',
+          solver: 'MISS',
+          worker: 'MISS',
+          workerE2e: 'MISS',
+        }),
+        // What Turbo 2.11.13 writes when the named server does not answer; every status is then a MISS.
+        err: [
+          'turbow: the trusted remote cache at http://127.0.0.1:8586, team acme-web',
+          ' WARNING     • Remote caching unavailable (Could not connect to "http://127.0.0.1:8586")',
+          ' WARNING  Remote artifact cache is temporarily unavailable; retrying after a 30-second cooldown',
+          '',
+        ].join('\n'),
+      },
+      /^Remote caching unavailable \(Could not connect to "http:\/\/127\.0\.0\.1:8586"\)$/,
+    ],
+    [
       'a checkout without turbow',
       checkout(false),
       { err: '' },
