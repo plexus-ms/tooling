@@ -142,7 +142,7 @@ test('_e2e.yml plans, then per app builds the app and runs its suites on a large
   // Nothing before the build reads the shared cache: no check and no test in this job.
   assert.doesNotMatch(lines, /mise run (check|test)|turbo run/);
   // The key reaches the build alone.
-  const keyed = (e2e?.steps ?? []).filter((s) => JSON.stringify(s.env ?? {}).includes('SERVER_ACTIONS'));
+  const keyed = (e2e?.steps ?? []).filter((s) => s.run && JSON.stringify(s.env ?? {}).includes('SERVER_ACTIONS'));
   assert.deepEqual(
     keyed.map((s) => s.run),
     ['mise run build "$APP"'],

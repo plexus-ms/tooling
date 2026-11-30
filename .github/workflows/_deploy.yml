@@ -5,8 +5,8 @@ name: _deploy
 # pinned in the caller's mise.toml), never here; the caller supplies the host
 # and the environment. The caller is the app's SOURCE repo, because the verb
 # reads apps/<app>/docker/compose.yaml from the checkout and renders it onto
-# the host with the image ref pinned: an app repo's release after the
-# publish, or the platform repo's deploy.yml for a third-party app, whose
+# the host with the image ref pinned: an app repo's _publish-deploy.yml after
+# the publish, or the platform repo's deploy.yml for a third-party app, whose
 # compose.yaml pins its own image (no image-ref).
 #
 # The keys come from the vault `<owner>-ci` (§ 3 PLX-Secrets), read with its

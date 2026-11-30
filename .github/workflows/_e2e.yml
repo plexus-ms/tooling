@@ -1,41 +1,43 @@
-name: _verify
+name: _e2e
 
-# Mounts `verify` for an app repo (§§ 1, 2 and 8 PLX-Delivery): build every
-# app's image and test it, for the whole repo and run. The tenant's on_pr.yml
-# and on_push.yml run it after _check.yml, which gates it: a commit that
-# fails the check builds and launches nothing. The logic is plx-ci's
-# (@plexus-ms/cli-ci, pinned in the caller's mise.toml); every step here is
+# Mounts the e2e job of an app repo (§§ 1, 2 and 8 PLX-Delivery), and the plan
+# in front of it: per app, on a large runner, the app's build and the suites
+# that need it, the repo's own `mise run build <app>`, then `mise run e2e
+# <app>`, against the trusted cache. The tenant's on_pr.yml and on_push.yml
+# run it after _test.yml, which gates it: a commit that fails its test plans,
+# builds and launches nothing. The logic is plx-ci's (@plexus-ms/cli-ci,
+# pinned in the caller's mise.toml) and the repo's verbs; every step here is
 # one invocation.
 #
-#   plan             small   the build and test hashes from one Turbo dry run, the look-ups,
-#                            the matrix; under hybrid, one instance per app that owes something
-#   build-and-test   large   per app, on one machine: `build`, the image from the pruned
-#                            context, pushed to the registry as build-<hash>; then `test`, the
-#                            app's compose stack on the candidate, its tests, the tag test-<hash>
-#   cleanup          small   hybrid only: delete what this run launched
+#   plan      small   every app's build hash from one Turbo dry run, its image
+#                     looked up in the forge's registry, the matrix; under
+#                     hybrid, one instance per app
+#   e2e       large   per app: `mise run build <app>`, the browser of its suite
+#                     where it has one, `mise run e2e <app>`
+#   cleanup   small   hybrid only: delete what this run launched
 #
-# The large job carries two verbs because they want the same machine: a test
-# starts when its own build ends, no second machine boots or idles meanwhile,
-# and a failed build tests nothing. Which of the two a leg owes is the plan's:
-# both, the test alone where the registry holds the build, or the build alone
-# for an app without tests. The job's name is fixed, `build, test`, whatever a
-# leg owes; the plan's log and the steps that run say which.
+# Every app gets an e2e job, whatever the registry holds: a suite or a test
+# file is no input of the app's build, so only Turbo's cache knows whether
+# the job has anything to run, and a run on content it has seen replays both
+# verbs from the cache. The build runs first, also for an app without a suite,
+# so that the trusted cache holds every app's build output for its publish,
+# which restores it from there (_publish-deploy.yml). The job neither checks
+# nor tests (the test job did) and reaches the trusted cache alone, from a
+# fresh checkout, so that nothing the shared cache supplied enters a build
+# that is written to the trusted cache or shipped. CI is the trusted cache's
+# boundary, a pull request's jobs included; a pull request from a fork gets
+# no secrets and so no cache. The job needs no Docker daemon. The app's
+# server-actions key reaches its build alone, which puts it into the output.
 #
 # Where a job of a size runs is the strategy's (`strategy`): the forge's
 # runners, the slots of the tenant's runner hosts, or, for a large job under
-# hybrid, an instance of its own. Where the candidates live is `registry`:
-# the pair on the tenant's object storage, or the forge's registry.
-#
-# A decision comes from a content hash, never from a diff: the same inputs
-# are built once and tested once, and a run whose hashes all hit has no
-# large job at all.
+# hybrid, an instance of its own.
 #
 # The caller's secrets are one: the vault's service account token.
 # Everything else is read from the vault `<owner>-ci` (§ 3 PLX-Secrets): the
-# apps' build-time keys always; the object-storage keys with a registry of
-# the tenant's own; the cloud keys, the relay and the GitHub App under
-# hybrid; the App also where the run plans a deploy, to read the operations
-# repo's inventory.
+# trusted cache's keys and the apps' server-actions keys always; the cloud
+# keys, the relay and the GitHub App under hybrid; the App also where the run
+# plans a deploy, to read the operations repo's inventory.
 
 on:
   workflow_call:
@@ -49,19 +51,14 @@ on:
         required: false
         type: string
         default: github
-      registry:
-        description: "Where the candidates live: `ghcr`, the forge's registry, beside the published images; `own`, the registry pair on the tenant's object storage."
-        required: false
-        type: string
-        default: ghcr
       deploy:
-        description: Plan the deploys too, for the release that follows on an environment branch; a pull request deploys nowhere.
+        description: Plan the deploys too, for the publish and deploy that follow on an environment branch; a pull request deploys nowhere.
         required: false
         type: boolean
         default: false
       environment:
         description: >-
-          With `deploy`: the environment the run releases into. Empty derives
+          With `deploy`: the environment the run deploys into. Empty derives
           it from the branch (main → production, develop → staging, else
           none), which is the rule; a caller sets it only to stand in for an
           environment branch.
@@ -115,25 +112,24 @@ on:
         required: true
     outputs:
       apps:
-        description: Every app planned, with its hashes, JSON; what _release.yml publishes.
-        value: ${{ jobs.plan.outputs.apps }}
+        description: Every app planned, with its build hash and what its publish does, JSON; what _publish-deploy.yml publishes.
+        value: ${{ jobs.plan.outputs.matrix }}
       deploys:
-        description: With `deploy`, the deploys of the release, JSON, for _release.yml; `[]` without an environment.
+        description: With `deploy`, the deploys of the run, JSON, for _publish-deploy.yml; `[]` without an environment.
         value: ${{ jobs.plan.outputs.deploys }}
       environment:
-        description: With `deploy`, the environment the run releases into; empty for none.
+        description: With `deploy`, the environment the run deploys into; empty for none.
         value: ${{ jobs.plan.outputs.environment }}
 
 permissions:
   contents: read
-  packages: write
+  packages: read
   actions: read
 
 env:
   EXO_VERSION: 1.103.2
   CRANE_VERSION: 0.22.1
   CI_STRATEGY: ${{ inputs.strategy }}
-  CI_REGISTRY: ${{ inputs.registry }}
   MAIL_TO: ${{ inputs.alerts-email }}
   VAULT: ${{ inputs.vault || format('{0}-ci', github.repository_owner) }}
   IMAGE_PREFIX: ${{ inputs.image-prefix || format('ghcr.io/{0}', github.repository_owner) }}
@@ -143,7 +139,6 @@ jobs:
     runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || 'ci-small' }}
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
-      apps: ${{ steps.plan.outputs.apps }}
       deploys: ${{ steps.plan.outputs.deploys }}
       environment: ${{ steps.plan.outputs.environment }}
     steps:
@@ -191,16 +186,6 @@ jobs:
           pnpm --filter @plexus-ms/cli-ci... run build >/dev/null
           mkdir -p bin && ln -sf "$PWD/packages/cli-ci/dist/plx-ci.js" bin/plx-ci && echo "$PWD/bin" >> "$GITHUB_PATH"
       - run: plx-ci --version
-      - name: Load the registry's keys from the vault
-        if: ${{ inputs.registry == 'own' }}
-        uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5.0.1
-        with:
-          export-env: true
-        env:
-          REGISTRY_ENDPOINT: op://${{ env.VAULT }}/bucket-registry/endpoint
-          REGISTRY_REGION: op://${{ env.VAULT }}/bucket-registry/region
-          REGISTRY_ACCESS_KEY: op://${{ env.VAULT }}/bucket-registry/access-key-id
-          REGISTRY_SECRET_KEY: op://${{ env.VAULT }}/bucket-registry/secret-access-key
       - name: Load the App's key from the vault
         if: ${{ inputs.deploy || inputs.strategy == 'hybrid' }}
         uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5.0.1
@@ -242,17 +227,14 @@ jobs:
       # On the forge's runners only: the environment image of a slot or an
       # instance carries it (actions_runners).
       - name: Install crane
-        if: ${{ runner.environment == 'github-hosted' && inputs.registry == 'ghcr' }}
+        if: ${{ runner.environment == 'github-hosted' }}
         run: |
           mkdir -p "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           curl -fsSL "https://github.com/google/go-containerregistry/releases/download/v${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" | tar -xz -C "$HOME/.local/bin" crane
       - name: Log in to the forge's registry
-        if: ${{ inputs.registry == 'ghcr' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: printf '%s' "$GITHUB_TOKEN" | crane auth login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      - name: The registry
-        run: plx-ci registry
       # Where each app deploys is the operations repo's inventory
       # (PLX-Environment), checked out with the tenant's App.
       - name: A token that may read the operations repo
@@ -276,7 +258,7 @@ jobs:
         env:
           DEPLOY: ${{ inputs.deploy && 'yes' || '' }}
           ENVIRONMENT: ${{ inputs.environment }}
-        run: plx-ci plan --test ${DEPLOY:+--deploy --environment "$ENVIRONMENT" --inventory operations/inventory}
+        run: plx-ci plan ${DEPLOY:+--deploy --environment "$ENVIRONMENT" --inventory operations/inventory}
       # Hybrid: one instance per leg, created at once, each waited for until
       # its runner is online. One that misses is kept, stopped and mailed
       # about, and replaced once.
@@ -298,18 +280,18 @@ jobs:
           INSTANCE_TYPE: ${{ inputs.instance-type }}
           # Minutes after boot, each a timer the user-data arms (userData.ts).
           NO_JOB_MINUTES: 10 # no job started by then: the instance deletes itself, no mail
-          DEATH_MINUTES: 45 # a few minutes past build-and-test's timeout-minutes: a mail, then self-delete
+          DEATH_MINUTES: 45 # a few minutes past e2e's timeout-minutes: a mail, then self-delete
           POWEROFF_MINUTES: 50 # the last resort after the death deadline: power-off, the sweep removes it
         run: plx-ci hybrid create-instances "$MATRIX"
 
-  # One job per leg of the plan, an app that owes something, and one machine
-  # for it: the build where `matrix.build` says so, then the test where
-  # `matrix.test` carries its hash. A build that fails ends the job, so its
-  # test never starts; the other apps' legs run on (fail-fast off). The name
-  # is fixed: the forge does not evaluate `matrix` for a job it skips, and
-  # most runs owe nothing. What a leg owes is in the plan's log and its steps.
-  build-and-test:
-    name: build, test
+  # One job per app of the plan, on one machine: the app's build, the browser
+  # of its suite, its suites. The other apps' jobs run on when one fails
+  # (fail-fast off), and every publish of the run waits for all of them. The
+  # name is fixed: the forge does not evaluate `matrix` for a job it skips.
+  # The plan's mise steps hand PLX_PLATFORM to `plx-ci plan` as this job's
+  # hand it to the build, so that the two compute one hash.
+  e2e:
+    name: e2e
     needs: plan
     if: ${{ needs.plan.outputs.matrix != '[]' }}
     strategy:
@@ -334,66 +316,13 @@ jobs:
             echo "With the service account."
           fi
       - uses: actions/checkout@v7
-      # mise, the repo's pins and its [env] for the later steps: on the forge's
-      # runners from mise-action; in the environment image of a slot or an
-      # instance (actions_runners), which carries mise and the common tools,
-      # from its ci-mise-install.
-      - uses: jdx/mise-action@v5
-        if: ${{ inputs.tooling-ref == '' && runner.environment == 'github-hosted' }}
+      - name: Start the trusted cache server
+        uses: $/.github/actions/turbo-cache
         with:
-          install_args: node npm:@plexus-ms/cli-ci
-      - if: ${{ inputs.tooling-ref == '' && runner.environment != 'github-hosted' }}
-        env:
-          MISE_GITHUB_TOKEN: ${{ github.token }}
-        run: ci-mise-install node npm:@plexus-ms/cli-ci
-      - uses: actions/checkout@v7
-        if: ${{ inputs.tooling-ref != '' }}
-        with:
-          repository: plexus-ms/tooling
-          ref: ${{ inputs.tooling-ref }}
-          path: .plx-ci
-      - uses: actions/setup-node@v7
-        if: ${{ inputs.tooling-ref != '' }}
-        with:
-          node-version-file: .plx-ci/mise.toml
-      - name: plx-ci from the unreleased tooling
-        if: ${{ inputs.tooling-ref != '' }}
-        run: |
-          cd .plx-ci && corepack enable && pnpm install --frozen-lockfile --ignore-scripts >/dev/null
-          pnpm --filter @plexus-ms/cli-ci... run build >/dev/null
-          mkdir -p bin && ln -sf "$PWD/packages/cli-ci/dist/plx-ci.js" bin/plx-ci && echo "$PWD/bin" >> "$GITHUB_PATH"
-      # A step output, not the job's environment: the key is the build's, and
-      # the test that follows on this machine has no business with it.
-      - name: The app's fixed Next key
-        id: key
-        if: ${{ matrix.build }}
-        uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5.0.1
-        env:
-          NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: op://${{ env.VAULT }}/app_${{ matrix.app }}/server-actions-key
-      - name: Load the registry's keys from the vault
-        if: ${{ inputs.registry == 'own' && inputs.strategy != 'hybrid' }}
-        uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5.0.1
-        with:
-          export-env: true
-        env:
-          REGISTRY_ENDPOINT: op://${{ env.VAULT }}/bucket-registry/endpoint
-          REGISTRY_REGION: op://${{ env.VAULT }}/bucket-registry/region
-          REGISTRY_ACCESS_KEY: op://${{ env.VAULT }}/bucket-registry/access-key-id
-          REGISTRY_SECRET_KEY: op://${{ env.VAULT }}/bucket-registry/secret-access-key
-      # plx-ci test finds the candidate with crane, which reads the login
-      # docker writes below; into the job's home, as in plan.
-      - name: Install crane
-        if: ${{ runner.environment == 'github-hosted' && inputs.registry == 'ghcr' && matrix.test != '' }}
-        run: |
-          mkdir -p "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          curl -fsSL "https://github.com/google/go-containerregistry/releases/download/v${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" | tar -xz -C "$HOME/.local/bin" crane
-      - name: Log in to the forge's registry
-        if: ${{ inputs.registry == 'ghcr' }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      # The tenant's private packages (§ 5 PLX-Delivery), for the test's install
-      # and, as a BuildKit secret, for the image's (plx-ci build): the job's own token
+          cache: trusted
+          vault: ${{ inputs.vault }}
+          op-service-account-token: ${{ secrets.op-service-account-token }}
+      # The tenant's private packages (§ 5 PLX-Delivery): the job's own token
       # in a user-level npmrc of the job's own, which pnpm and npm read beside
       # the scope's registry in pnpm-workspace.yaml. The repo holds no token,
       # and the package grants this repo's workflows read access on the forge.
@@ -404,42 +333,40 @@ jobs:
         run: |
           printf '//npm.pkg.github.com/:_authToken=%s\n' "$GITHUB_TOKEN" > "$RUNNER_TEMP/npmrc"
           echo "NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/npmrc" >> "$GITHUB_ENV"
-      - name: The registry
-        run: plx-ci registry
-      # The specs and their dependencies, the app's own; Chromium's headless
-      # shell, which is all a headless spec launches, at the Playwright version
-      # the lockfile pins, with its system libraries on the forge's runners
-      # (the environment image carries them). Started here in the background,
-      # so that it runs beside the build, and awaited below.
-      - name: Start installing the app's dependencies and the browser
-        if: ${{ matrix.test != '' }}
-        run: |
-          {
-            set +e
-            (
-              set -e
-              corepack enable
-              pnpm install --frozen-lockfile --filter "{./apps/${{ matrix.app }}}..."
-              pnpm --filter "./apps/${{ matrix.app }}" exec playwright install ${{ runner.environment == 'github-hosted' && '--with-deps' || '' }} --only-shell chromium
-            )
-            echo $? > "$RUNNER_TEMP/install.exit"
-          } > "$RUNNER_TEMP/install.log" 2>&1 &
-          echo $! > "$RUNNER_TEMP/install.pid"
-      - name: Build
-        if: ${{ matrix.build }}
+      # mise, all of the repo's pins and its [env] for the later steps: on the
+      # forge's runners from mise-action; in the environment image of a slot
+      # or an instance (actions_runners), which carries mise and the common
+      # tools, from its ci-mise-install.
+      - uses: jdx/mise-action@v5
+        if: ${{ runner.environment == 'github-hosted' }}
+      - if: ${{ runner.environment != 'github-hosted' }}
         env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: ci-mise-install
+      # A step output, not the job's environment: the key is the build's.
+      - name: The app's server-actions key
+        id: key
+        uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5.0.1
+        env:
+          NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: op://${{ env.VAULT }}/app_${{ matrix.app }}/server-actions-key
+      - name: Build
+        env:
+          APP: ${{ matrix.app }}
           NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${{ steps.key.outputs.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY }}
-        run: plx-ci build "${{ matrix.app }}" "${{ matrix.hash }}" "$GITHUB_SHA"
-      # The install's log, to its end, and its outcome; an install that died
-      # without one has failed.
-      - name: Install the app's dependencies and the browser
-        if: ${{ matrix.test != '' }}
-        run: |
-          tail --pid="$(cat "$RUNNER_TEMP/install.pid")" -n +1 -f "$RUNNER_TEMP/install.log"
-          exit "$(cat "$RUNNER_TEMP/install.exit" 2>/dev/null || echo 1)"
-      - name: Test
-        if: ${{ matrix.test != '' }}
-        run: plx-ci test "${{ matrix.app }}" "${{ matrix.hash }}" "${{ matrix.test }}"
+        run: mise run build "$APP"
+      # Chromium at the version the suite's Playwright pins, into the cache
+      # the medium and large slots share; with its system libraries on the
+      # forge's runners (the environment image carries them).
+      - name: The suite's browser
+        if: ${{ matrix.suite != '' }}
+        env:
+          SUITE: ${{ matrix.suite }}
+          WITH_DEPS: ${{ runner.environment == 'github-hosted' && 'yes' || '' }}
+        run: cd "$SUITE" && pnpm exec playwright install ${WITH_DEPS:+--with-deps} chromium
+      - name: E2E
+        env:
+          APP: ${{ matrix.app }}
+        run: mise run e2e "$APP"
 
   # Hybrid: delete what this run launched, whatever the jobs ended in: an
   # instance a failed job left, or a runner that never took one. Skipped
@@ -449,7 +376,7 @@ jobs:
   # fails the run: what it leaves, the instances' own deadlines and the
   # daily housekeeping remove.
   cleanup:
-    needs: [plan, build-and-test]
+    needs: [plan, e2e]
     if: >-
       ${{ always() && inputs.strategy == 'hybrid' && needs.plan.result != 'skipped'
           && !(needs.plan.result == 'success' && needs.plan.outputs.matrix == '[]') }}

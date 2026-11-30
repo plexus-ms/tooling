@@ -1,17 +1,20 @@
-name: _check
+name: _test
 
-# Mounts `check` (§§ 1 and 2 PLX-Delivery): the steps that ascertain code
-# quality and need no machine in particular, repo-wide. In an app repo that
-# is lint, typecheck and the pure tests, the part of verify that gates
-# everything else: a commit that fails here builds and launches nothing. A
-# repo without images to build passes `tasks: verify`, its whole contract
-# verb. The incantations are the repo's own mise tasks.
+# Mounts the test job (§§ 1 and 2 PLX-Delivery): the repo's own mise tasks,
+# by default `test`, which runs `check` first, repo-wide, on a medium runner,
+# in a checkout of the repo exactly as a developer runs them. It needs no
+# built app and no Docker daemon, and gates everything after it: a commit that
+# fails here plans, builds and launches nothing. Every repo mounts it, on
+# every commit and every pull request; a repo with other verbs to run in the
+# same job names them in `tasks`.
 #
 # Turbo's shared remote cache (§ 8 PLX-Delivery), for every repo: a cache
 # server for the length of the job, on loopback, backed by the bucket
 # <owner>-ci-turbo, started by the step turbo-cache of this repo at the
 # commit of this workflow; a task whose inputs did not change is replayed from
-# any earlier job on any runner. A tenant without the bucket runs without it.
+# any earlier job or machine that wrote the bucket. A tenant without the
+# bucket runs without it. This job never starts the trusted cache: what the
+# shared bucket supplied stays out of every build that ships (_e2e.yml).
 
 on:
   workflow_call:
@@ -31,10 +34,10 @@ on:
         type: string
         default: medium
       tasks:
-        description: The repo's mise tasks to run, in order, separated by spaces. `check` includes `lint` by contract (`PLX-Repo/SubVerbs`).
+        description: The repo's mise tasks to run, in order, separated by spaces; `test` runs `check` first.
         required: false
         type: string
-        default: check
+        default: test
       private-packages:
         description: >-
           The repo installs private packages of the tenant's from the forge's
@@ -58,7 +61,7 @@ on:
 # have to name the larger set, and every caller would then have to grant it.
 
 jobs:
-  check:
+  test:
     runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || format('ci-{0}', inputs.size) }}
     steps:
       - uses: actions/checkout@v7
@@ -89,7 +92,7 @@ jobs:
         env:
           MISE_GITHUB_TOKEN: ${{ github.token }}
         run: ci-mise-install
-      - name: Check
+      - name: Test
         env:
           TASKS: ${{ inputs.tasks }}
         run: for task in $TASKS; do mise run "$task"; done

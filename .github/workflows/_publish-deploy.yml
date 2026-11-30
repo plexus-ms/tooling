@@ -1,34 +1,47 @@
-name: _release
+name: _publish-deploy
 
-# Mounts `release` for an app repo (§§ 1, 2 and 8 PLX-Delivery): publish
-# every app's tested image under its commit and deploy it into the run's
-# environment. The tenant's on_push.yml runs it after _check.yml and
-# _verify.yml on a push to an environment branch, and hands it what the
-# verify planned: the apps, the environment, and where each app deploys.
+# Mounts publish and deploy for an app repo (§§ 1, 2, 4 and 8 PLX-Delivery):
+# every app's image under its commit in the forge's registry, then each
+# deployed into the run's environment. The tenant's on_push.yml runs it on a
+# push to an environment branch after _test.yml and _e2e.yml, whose jobs it
+# needs, and hands it what the plan of _e2e.yml said: the apps, the
+# environment, and where each app deploys.
 #
-#   publish              small   the tested manifest under its commit in the forge's registry
+#   publish              small   per app: tag the image the registry holds, or
+#                                build it from the app's build output, restored
+#                                from the trusted cache, and push it
 #   display-versions     small   what each app shows as its version, and the version production cuts
 #   deploy               small   _deploy.yml per app with a target in the environment
 #   tag-display-version  small   the cut version's tag and GitHub Release, once every deploy is green
 #
+# That a published image was tested is the order of the jobs, and nothing
+# records it: this workflow runs only once the run's test job and every e2e
+# job have passed, so an app's image is published from content whose test and
+# e2e passed in the same run, and a failed e2e of one app publishes nothing.
+# A publish that builds reaches the trusted cache alone, from a fresh checkout,
+# where the app's e2e job left the build output, and builds the image through
+# the runner's Docker under github and the runner host's BuildKit service
+# under on-prem and hybrid (plx-ci publish says how). One whose image exists,
+# a promotion's or a change to tests alone, builds nothing, adds the commit's
+# tag, and its deploy leaves the app running where the host serves that image.
+#
 # The two display-version jobs run only with the input `display-versions`;
-# without it the release is publish and deploy and nothing else. A repo that
+# without it this workflow is publish and deploy and nothing else. A repo that
 # turns it on states `major:` in its PLEXUS.md, grants this workflow
 # `contents: write` (the tag and the Release), uses ${PLEXUS_DISPLAY_VERSION}
-# in the compose files of the apps that show it, and serializes its release
-# job (a concurrency group per ref that cancels nothing), so that two pushes
-# to main never take the same number. plx-ci's display-versions states how
-# the versions are read from the tags and the registry (PLX-Releases).
+# in the compose files of the apps that show it, and serializes the job that
+# calls this workflow (a concurrency group per ref that cancels nothing), so
+# that two pushes to main never take the same number. plx-ci's
+# display-versions states how the versions are read from the tags and the
+# registry (PLX-Releases).
 #
-# Every deploy is handed the commit released, display versions or not: an
+# Every deploy is handed the commit deployed, display versions or not: an
 # app whose compose file uses ${PLEXUS_COMMIT_SHA} shows the commit it was
 # started from, and one that does not is deployed as before.
 #
-# A promotion never builds: a commit whose images the registry holds is
-# published from them and deployed. Without an environment (a run by hand on
-# a branch that names none) nothing is released. A release once started runs
-# to its end: the caller cancels a superseded check or verify, never this
-# (§ 2 PLX-Delivery).
+# Without an environment (a run by hand on a branch that names none) nothing
+# is published or deployed. Once started it runs to its end: the caller
+# cancels a superseded test or e2e, never this (§ 2 PLX-Delivery).
 
 on:
   workflow_call:
@@ -42,26 +55,21 @@ on:
         required: false
         type: string
         default: github
-      registry:
-        description: "Where the candidates live: `ghcr`, the forge's registry, beside the published images; `own`, the registry pair on the tenant's object storage."
-        required: false
-        type: string
-        default: ghcr
       overlay:
         description: "How a deploy reaches the hosts: `netbird`, over the tenant's overlay, which the job joins itself where its runner is not on it; `none`, as named."
         required: false
         type: string
         default: none
       apps:
-        description: The apps to publish, with their hashes, JSON; _verify.yml's output `apps`.
+        description: The apps to publish, with their hashes and what each publish does, JSON; _e2e.yml's output `apps`.
         required: true
         type: string
       deploys:
-        description: The deploys, JSON; _verify.yml's output `deploys`.
+        description: The deploys, JSON; _e2e.yml's output `deploys`.
         required: true
         type: string
       environment:
-        description: The environment released into; _verify.yml's output `environment`. Empty releases nothing.
+        description: The environment deployed into; _e2e.yml's output `environment`. Empty publishes and deploys nothing.
         required: true
         type: string
       image-prefix:
@@ -82,9 +90,17 @@ on:
       display-versions:
         description: >-
           Give every deployed app a display version, PLEXUS_DISPLAY_VERSION,
-          and cut a version tag with a GitHub Release when a production release
-          changes an app (PLX-Releases). Off: the release neither computes nor
-          tags anything.
+          and cut a version tag with a GitHub Release when a deploy to production
+          changes an app (PLX-Releases). Off: nothing computes or tags a version.
+        required: false
+        type: boolean
+        default: false
+      private-packages:
+        description: >-
+          The repo installs private packages of the tenant's from the forge's
+          package registry (§ 5 PLX-Delivery): a publish that builds logs in to
+          it with the job's own token, which needs `packages: read` from the
+          caller.
         required: false
         type: boolean
         default: false
@@ -109,14 +125,13 @@ on:
 env:
   CRANE_VERSION: 0.22.1
   CI_STRATEGY: ${{ inputs.strategy }}
-  CI_REGISTRY: ${{ inputs.registry }}
   CI_OVERLAY: ${{ inputs.overlay }}
   VAULT: ${{ inputs.vault || format('{0}-ci', github.repository_owner) }}
   IMAGE_PREFIX: ${{ inputs.image-prefix || format('ghcr.io/{0}', github.repository_owner) }}
 
 jobs:
   publish:
-    if: ${{ inputs.environment != '' }}
+    if: ${{ inputs.environment != '' && inputs.apps != '[]' }}
     permissions:
       contents: read
       packages: write
@@ -141,6 +156,25 @@ jobs:
             echo "With the service account."
           fi
       - uses: actions/checkout@v7
+      # Only where publish builds from the output: the restore of `mise run
+      # build <app>` reads the trusted cache, where the app's e2e job left it.
+      - name: Start the trusted cache server
+        if: ${{ matrix.build && matrix.context == 'output' }}
+        uses: $/.github/actions/turbo-cache
+        with:
+          cache: trusted
+          vault: ${{ inputs.vault }}
+          op-service-account-token: ${{ secrets.op-service-account-token }}
+      # The tenant's private packages (§ 5 PLX-Delivery), for the restore's
+      # install and, as a BuildKit secret, for a Dockerfile of the app's own:
+      # the job's own token in a user-level npmrc of the job's own.
+      - name: Log in to the forge's package registry
+        if: ${{ inputs.private-packages && matrix.build }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          printf '//npm.pkg.github.com/:_authToken=%s\n' "$GITHUB_TOKEN" > "$RUNNER_TEMP/npmrc"
+          echo "NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/npmrc" >> "$GITHUB_ENV"
       # mise, the repo's pins and its [env] for the later steps: on the forge's
       # runners from mise-action; in the environment image of a slot or an
       # instance (actions_runners), which carries mise and the common tools,
@@ -169,16 +203,14 @@ jobs:
           cd .plx-ci && corepack enable && pnpm install --frozen-lockfile --ignore-scripts >/dev/null
           pnpm --filter @plexus-ms/cli-ci... run build >/dev/null
           mkdir -p bin && ln -sf "$PWD/packages/cli-ci/dist/plx-ci.js" bin/plx-ci && echo "$PWD/bin" >> "$GITHUB_PATH"
-      - name: Load the registry's keys from the vault
-        if: ${{ inputs.registry == 'own' }}
+      # A step output, not the job's environment: the key is the build's, where
+      # the restore misses the cache, or a Dockerfile of the app's own's.
+      - name: The app's server-actions key
+        id: key
+        if: ${{ matrix.build }}
         uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5.0.1
-        with:
-          export-env: true
         env:
-          REGISTRY_ENDPOINT: op://${{ env.VAULT }}/bucket-registry/endpoint
-          REGISTRY_REGION: op://${{ env.VAULT }}/bucket-registry/region
-          REGISTRY_ACCESS_KEY: op://${{ env.VAULT }}/bucket-registry/access-key-id
-          REGISTRY_SECRET_KEY: op://${{ env.VAULT }}/bucket-registry/secret-access-key
+          NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: op://${{ env.VAULT }}/app_${{ matrix.app }}/server-actions-key
       # On the forge's runners only: the environment image of a slot or an
       # instance carries it (actions_runners).
       - name: Install crane
@@ -190,12 +222,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: printf '%s' "$GITHUB_TOKEN" | crane auth login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      - name: The registry
-        run: plx-ci registry
       - name: Publish
         env:
-          TEST: ${{ matrix.test }}
-        run: plx-ci publish "${{ matrix.app }}" "${{ matrix.hash }}" "$GITHUB_SHA" ${TEST:+--test "$TEST"}
+          APP: ${{ matrix.app }}
+          HASH: ${{ matrix.hash }}
+          NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${{ steps.key.outputs.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY }}
+        run: plx-ci publish "$APP" "$HASH" "$GITHUB_SHA"
 
   # One deploy per app with a target in the environment; an app without a
   # record there has no deployment there, which the plan said. The nested
@@ -291,7 +323,7 @@ jobs:
       op-service-account-token: ${{ secrets.op-service-account-token }}
 
   # The version names a state of production that happened: only once every
-  # deploy of the release is green, and only when it cut one. A re-run of the
+  # deploy of the run is green, and only when it cut one. A re-run of the
   # failed deploys gets here with the same number.
   tag-display-version:
     needs: [display-versions, deploy]
