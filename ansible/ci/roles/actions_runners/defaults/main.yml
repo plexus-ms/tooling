@@ -18,9 +18,9 @@
 # socket, since no job needs a daemon and a socket would be root on this
 # host, no privileges, and the host's network, so that it reaches the
 # registry pair on localhost and the overlay's names the host resolves. The
-# size decides only the memory limit. Every slot holds the job's secrets in
-# flight like any runner: one host serves one tenant and runs nothing else
-# (§ 1 PLX-Tenancy).
+# size decides the memory limit and which caches the slot shares (below).
+# Every slot holds the job's secrets in flight like any runner: one host
+# serves one tenant and runs nothing else (§ 1 PLX-Tenancy).
 #
 # The host needs Docker before this role (docker). The role opens no
 # port: the runner polls the forge, and the registry pair listens on loopback.
@@ -97,16 +97,36 @@ actions_runners_registry_region: "{{ lookup('env', 'REGISTRY_REGION') | default(
 actions_runners_registry_access_key: "{{ lookup('env', 'REGISTRY_ACCESS_KEY') | default('', true) }}"
 actions_runners_registry_secret_key: "{{ lookup('env', 'REGISTRY_SECRET_KEY') | default('', true) }}"
 
-# The caches shared by every slot, bind-mounted into each container
-# (ci-runner-slot), each safe for concurrent jobs: the pnpm store
-# (content-addressed, files added by atomic rename); mise's data, state and
-# cache directories, where a repo's pins the image lacks install, its node
-# and its PostgreSQL among them (mise locks a version while it installs it);
-# corepack's downloads of the pnpm a repo names (each moved into place whole);
-# and Playwright's browsers, whose version follows each repo (Playwright
-# locks the directory while it installs). Nothing prunes them: a version no
-# repo pins any more stays until removed by hand. Owned by the image's
-# runner user.
+# The caches the slots share, bind-mounted into their containers
+# (ci-runner-slot), each safe for concurrent jobs. A cache one job writes and
+# another runs from is a way for the first to plant code in the second, so
+# which slots share what follows the secrets their jobs hold (the
+# maintainer's decision):
+#
+#   every size      the pnpm store (content-addressed, files added by atomic
+#                   rename). pnpm checks a cached file against the hash its
+#                   index records, which catches corruption, not a job that
+#                   rewrites both; its documentation (storeDir,
+#                   verifyStoreIntegrity) keeps a store to mutually trusted
+#                   jobs. So a package a test job altered here can run in a
+#                   small slot's job that installs it: shared all the same,
+#                   as before, and open with the maintainer
+#   medium, large   mise's data, state and cache directories, where a repo's
+#                   pins the image lacks install, its node and its
+#                   PostgreSQL among them (mise locks a version while it
+#                   installs it); corepack's downloads of the pnpm a repo
+#                   names (each moved into place whole); and Playwright's
+#                   browsers, whose version follows each repo (Playwright
+#                   locks the directory while it installs)
+#
+# A small slot runs plan, publish, deploy and housekeeping, the jobs that
+# hold the deploy and publish secrets: it shares none of the second row, runs
+# only what the image carries, read-only, and installs a repo's pin it needs
+# into its own container, which goes with the job. The medium and large
+# slots run test and e2e and share the second row among themselves, a job
+# there able to change what a later one runs: accepted, since none of them
+# holds those secrets. Nothing prunes the caches: a version no repo pins any
+# more stays until removed by hand. Owned by the image's runner user.
 actions_runners_cache_dir: /var/cache/ci-runner
 actions_runners_runner_uid: 1001
 

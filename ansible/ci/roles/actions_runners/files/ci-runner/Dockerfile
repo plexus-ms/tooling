@@ -36,9 +36,13 @@
 # directory, which mise searches after its data directory, and the shims of
 # both dispatch by the config of the directory a command runs in. A version
 # the image lacks installs into mise's directories under ~/.local/share,
-# ~/.local/state and ~/.cache, which a runner host shares between its slots,
-# all three, so that two jobs installing one version wait on mise's own lock;
-# corepack's and Playwright's downloads are shared the same way.
+# ~/.local/state and ~/.cache. A runner host shares those between its medium
+# and large slots, which run test and e2e, all three, so that two jobs
+# installing one version wait on mise's own lock, and corepack's and
+# Playwright's downloads the same way. A small slot, whose jobs hold the
+# deploy and publish secrets, and an instance, which runs one job, share
+# none of them: there the image's own tools run, and a pin they lack installs
+# into the container and goes with it (actions_runners' ci-runner-slot).
 #
 # mise loads a project's config only under ~/_work, where the runner checks
 # a job's repo out: mise.toml turns on paranoid mode for config, which ends
@@ -50,7 +54,7 @@
 #
 #   browsers    their version follows each repo's Playwright; a repo installs
 #               them into ~/.cache/ms-playwright, which a runner host shares
-#               between its slots like mise's data directory
+#               between its medium and large slots like mise's directories
 #   PostgreSQL  its version follows each repo's pin, which mise installs into
 #               its data directory
 #   libvips     sharp brings its own; a system libvips at or above the
