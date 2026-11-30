@@ -1,33 +1,39 @@
 // A newborn app repo through its pipeline: the commands the jobs of its
 // workflows call (_check.yml, _e2e.yml, _publish-deploy.yml and _deploy.yml),
 // in the order the jobs run and each job from a fresh clone of the repo's
-// origin, with its tools installed as a job installs them. The workflows
-// themselves run only on the forge; what of them this file stands in for:
+// origin, with its tools installed as a job installs them, and each as a job
+// of the forge (GITHUB_ACTIONS=true) with the one cache server its job starts.
+// The workflows themselves run only on the forge; what of them this file
+// stands in for:
 //
-//   test      mise run test
-//   plan      plx-ci plan --deploy, in the repo's mise environment, with crane
-//   e2e       per app: mise run build <app>, the suite's Chromium, mise run e2e <app>
-//   publish   per app: plx-ci publish <app> <hash> <sha>, under the strategy github,
-//             through this machine's Docker, into a registry on loopback
+//   test      mise run test, with the shared cache
+//   plan      plx-ci plan --deploy, in the repo's mise environment, with crane,
+//             asking the trusted cache which large jobs have work
+//   e2e       per app the plan gives a large job: mise run build <app>, the
+//             suite's Chromium, mise run e2e <app>, with the trusted cache
+//   publish   per app: plx-ci publish <app> <hash> <sha> --context <context>,
+//             with the trusted cache, without BUILDKIT_HOST, so through this
+//             machine's Docker, into a registry on loopback
 //   deploy    per deploy: plx deploy, over an ssh that runs each line here with
 //             bash, into a directory standing in for the host's /opt/stacks, with
 //             this machine's Docker
 //
-// The repo has one app from app-nextjs, `web`, with its E2E suite. Turbo's
-// two remote caches are stood in for by one local cache directory that every
-// clone shares (TURBO_CACHE_DIR; turbow runs the verbs uncached-remote, as a
-// newborn's PLX_TURBO_* are none): what a later job finds there is what an
-// earlier one wrote. The first run builds the app in its e2e job, publishes
-// the image from a restore of that output under build-<hash> and the commit,
-// and deploys it healthy. A second run on the same content runs no task,
-// every Turbo task a cache hit, finds the image, builds none, and leaves the
-// app running. A change to a spec alone runs the suite again and moves no
-// build hash: publish builds no image and the deploy restarts nothing. Needs
-// Docker and the network, as the newborns do.
+// The caches are the cache servers the step turbo-cache starts, against an S3
+// stand-in with the two buckets (caches.ts). The repo has two apps from
+// app-nextjs: `web`, with its E2E suite, and `site`, without one. The first
+// run gives both a large job, publishes each image from a restore of the
+// output its large job built, and deploys `web` healthy. A second run on the
+// same content gives no app a large job, builds no image, and leaves `web`
+// running; the plan's requests to the trusted server are HEAD requests only.
+// A change to a spec alone gives exactly `web` a large job, which runs its
+// suite and no build, and publish builds no image. A change to `site` alone
+// gives exactly `site` a large job, and publish builds its image. Needs Docker
+// and the network, as the newborns do.
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { artifactMethods, type Caches, startCaches } from './caches.ts';
 import { born, close, freePort, git, open, put, relock, sh, tryRun } from './helpers.ts';
 
 const BROWSERS = join(import.meta.dirname, '..', 'node_modules', '.cache', 'ms-playwright');
@@ -40,8 +46,14 @@ let origin = '';
 let registry = '';
 let container = '';
 let port = 0;
-/** Every job's environment beyond the world's: the caches every clone shares, and where the images go. */
+let caches: Caches | undefined;
+/** Every job's environment beyond the world's: a job of the forge, and where the images go. */
 let env: Record<string, string> = {};
+/** What the step announces in a job that starts the shared cache, and in one that starts the trusted cache. */
+let shared: Record<string, string> = {};
+let trusted: Record<string, string> = {};
+/** The trusted server's log. */
+let trustedLog: string[] = [];
 const deployments: string[] = [];
 
 /** `git` that must succeed. */
@@ -60,6 +72,13 @@ before(async () => {
   container = started?.[0] ?? '';
   if (!container) throw new Error('docker run printed no container id');
   registry = (await sh('docker', ['port', container, '5000/tcp'], here)).trim().split('\n')[0] ?? '';
+  // The two caches, each a server with a token of its own, as the step starts them in a job.
+  caches = await startCaches(here, ['acme-ci-turbo', 'acme-ci-turbo-trusted']);
+  const [sharedPort, trustedPort] = [await freePort(), await freePort()];
+  await caches.serve('acme-ci-turbo', sharedPort, 'a-shared-token');
+  trustedLog = await caches.serve('acme-ci-turbo-trusted', trustedPort, 'a-trusted-token');
+  shared = { PLX_TURBO_SHARED: `http://127.0.0.1:${sharedPort}`, PLX_TURBO_SHARED_TOKEN: 'a-shared-token' };
+  trusted = { PLX_TURBO_TRUSTED: `http://127.0.0.1:${trustedPort}`, PLX_TURBO_TRUSTED_TOKEN: 'a-trusted-token' };
   // The ssh of a deploy: every line it is given runs here, with bash.
   const bin = join(here, 'bin');
   mkdirSync(bin);
@@ -69,10 +88,13 @@ before(async () => {
   );
   chmodSync(join(bin, 'ssh'), 0o755);
   env = {
-    TURBO_CACHE_DIR: join(here, 'turbo-cache'),
+    GITHUB_ACTIONS: 'true',
+    // A job announces only the cache it starts.
+    PLX_TURBO_SHARED: '',
+    PLX_TURBO_TRUSTED: '',
     PLAYWRIGHT_BROWSERS_PATH: BROWSERS,
     IMAGE_PREFIX: `${registry}/acme`,
-    CI_STRATEGY: 'github',
+    BUILDKIT_HOST: '',
     PATH: `${bin}:${process.env.PATH}`,
   };
   port = await freePort();
@@ -80,6 +102,7 @@ before(async () => {
   const repo = await born(join(here, 'web'), ['repo-turbo'], { tenant: 'acme' });
   await born(join(repo, 'apps', 'web'), ['app-nextjs'], { name: '@acme/web', profile: 'stateless' });
   await born(join(repo, 'e2e', 'web'), ['e2e-playwright'], { app: '@acme/web' });
+  await born(join(repo, 'apps', 'site'), ['app-nextjs'], { name: '@acme/site', profile: 'stateless' });
   // Where the app deploys in staging: the operations repo's inventory, as the plan reads it.
   put(here, {
     'operations/inventory/host_vars/app-host.yml':
@@ -95,17 +118,20 @@ before(async () => {
 after(async () => {
   for (const dir of deployments) await tryRun('docker', ['compose', 'down', '--volumes'], dir);
   if (container) await tryRun('docker', ['rm', '-f', container], here);
-  for (const tag of ['web'])
+  for (const tag of ['web', 'site'])
     await tryRun('sh', ['-c', `docker image ls -q '${registry}/acme/${tag}' | xargs -r docker image rm -f`], here);
+  await caches?.stop();
   await close();
 });
 
 let jobs = 0;
-/** A fresh clone of the origin at `sha`, its tools installed: the checkout of one job. */
+/** A fresh clone of the origin at `sha`, named as the forge's repo, its tools installed: the checkout of one job. */
 async function checkout(sha: string): Promise<string> {
   const dir = join(here, 'jobs', String(jobs++));
   await gitOk(here, 'clone', '-q', origin, dir);
   await gitOk(dir, 'checkout', '-q', sha);
+  // The team of the caches is owner-repo, from origin's URL (turbow).
+  await gitOk(dir, 'remote', 'set-url', 'origin', 'https://github.com/acme/web.git');
   await sh('sh', ['-c', 'mise trust -q && mise install -q'], dir);
   return dir;
 }
@@ -122,20 +148,33 @@ async function step(dir: string, command: string[], extra: Record<string, string
 const summaries = (output: string): [number, number][] =>
   [...output.matchAll(/Cached:\s+(\d+) cached, (\d+) total/g)].map((m) => [Number(m[1]), Number(m[2])]);
 
+/** The tasks a Turbo dry run of `task` would run, by id: those whose package has the script. */
+async function planned(dir: string, task: string): Promise<string[]> {
+  const out = await step(dir, ['mise', 'exec', '--', 'turbo', 'run', task, '--dry=json'], shared);
+  const dry = JSON.parse(out.slice(out.indexOf('{')));
+  return dry.tasks
+    .filter((t: { command: string }) => t.command !== '<NONEXISTENT>')
+    .map((t: { taskId: string }) => t.taskId)
+    .sort();
+}
+
 interface Leg {
   app: string;
   hash: string;
   suite: string;
   context: string;
   build: boolean;
+  large: boolean;
 }
 
 interface Run {
   test: string;
   plan: { legs: Leg[]; deploys: { app: string; host: string; image: string }[]; environment: string };
-  build: string;
-  e2e: string;
-  published: { built: boolean; tags: string[]; digest?: string };
+  /** The methods of the plan's requests to the trusted server's artifacts. */
+  asked: string[];
+  /** The output of each large job, by app. */
+  large: Record<string, { build: string; e2e: string }>;
+  published: Record<string, { built: boolean; tags: string[]; digest?: string }>;
   deployed: { healthy: boolean; unchanged?: boolean; live?: string };
 }
 
@@ -143,34 +182,45 @@ interface Run {
 async function pipeline(sha: string): Promise<Run> {
   const ci = { GITHUB_SHA: sha, GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'develop' };
   const testJob = await checkout(sha);
-  const test = await step(testJob, ['mise', 'run', 'test']);
+  const test = await step(testJob, ['mise', 'run', 'test'], shared);
   // The test job needs no built app (§ 1.5 of the verbs), a suite's app included.
   assert.equal(existsSync(join(testJob, 'apps', 'web', '.next', 'standalone')), false, 'the test job built the app');
 
   const planned = await checkout(sha);
   const inventory = join(here, 'operations', 'inventory');
+  const before = trustedLog.length;
   const planOut = await step(
     planned,
     ['mise', 'exec', CRANE, '--', 'plx-ci', '--json', 'plan', '--deploy', '--inventory', inventory],
-    ci,
+    { ...ci, ...trusted },
   );
+  const asked = artifactMethods(trustedLog.slice(before));
   const plan = JSON.parse(planOut.slice(planOut.indexOf('{\n')));
   assert.equal(plan.environment, 'staging');
-  const [leg] = plan.legs as Leg[];
-  assert.ok(leg, planOut);
 
-  const e2eJob = await checkout(sha);
-  const build = await step(e2eJob, ['mise', 'run', 'build', leg.app], { NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: KEY });
-  await step(join(e2eJob, leg.suite), ['mise', 'exec', '--', 'pnpm', 'exec', 'playwright', 'install', 'chromium']);
-  const e2e = await step(e2eJob, ['mise', 'run', 'e2e', leg.app]);
+  const large: Run['large'] = {};
+  for (const leg of (plan.legs as Leg[]).filter((l) => l.large)) {
+    const job = await checkout(sha);
+    const build = await step(job, ['mise', 'run', 'build', leg.app], {
+      ...trusted,
+      NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: KEY,
+    });
+    if (leg.suite)
+      await step(join(job, leg.suite), ['mise', 'exec', '--', 'pnpm', 'exec', 'playwright', 'install', 'chromium']);
+    const e2e = await step(job, ['mise', 'run', 'e2e', leg.app], trusted);
+    large[leg.app] = { build, e2e };
+  }
 
-  const publishJob = await checkout(sha);
-  const publishOut = await step(
-    publishJob,
-    ['mise', 'exec', CRANE, '--', 'plx-ci', '--json', 'publish', leg.app, leg.hash, sha, '--context', leg.context],
-    { ...ci, NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: KEY },
-  );
-  const published = JSON.parse(publishOut.slice(publishOut.indexOf('{\n')));
+  const published: Run['published'] = {};
+  for (const leg of plan.legs as Leg[]) {
+    const job = await checkout(sha);
+    const out = await step(
+      job,
+      ['mise', 'exec', CRANE, '--', 'plx-ci', '--json', 'publish', leg.app, leg.hash, sha, '--context', leg.context],
+      { ...ci, ...(leg.build && leg.context === 'output' ? trusted : {}), NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: KEY },
+    );
+    published[leg.app] = JSON.parse(out.slice(out.indexOf('{\n')));
+  }
 
   const [target] = plan.deploys;
   assert.ok(target, planOut);
@@ -198,20 +248,24 @@ async function pipeline(sha: string): Promise<Run> {
     appDir,
   ]);
   const deployed = JSON.parse(deployOut.slice(deployOut.indexOf('{\n')));
-  return { test, plan, build, e2e, published, deployed };
+  return { test, plan, asked, large, published, deployed };
 }
 
 /** The digest the registry holds under `ref`. */
 const digestOf = async (ref: string) => (await sh('mise', ['exec', CRANE, '--', 'crane', 'digest', ref], here)).trim();
 
-/** The tasks a Turbo dry run of `task` would run, by id: those whose package has the script. */
-async function planned(dir: string, task: string): Promise<string[]> {
-  const out = await step(dir, ['mise', 'exec', '--', 'turbo', 'run', task, '--dry=json']);
-  const dry = JSON.parse(out.slice(out.indexOf('{')));
-  return dry.tasks
-    .filter((t: { command: string }) => t.command !== '<NONEXISTENT>')
-    .map((t: { taskId: string }) => t.taskId)
-    .sort();
+/** The apps the plan gave a large job. */
+const withJob = (run: Run) => run.plan.legs.filter((l) => l.large).map((l) => l.app);
+
+/** Commits `edit` to a clone of the origin and pushes it; the new commit. */
+async function push(name: string, edit: (dir: string) => void): Promise<string> {
+  const clone = join(here, name);
+  await gitOk(here, 'clone', '-q', origin, clone);
+  edit(clone);
+  await gitOk(clone, 'add', '-A');
+  await gitOk(clone, 'commit', '--no-verify', '--allow-empty', '-q', '-m', name);
+  await gitOk(clone, 'push', '-q', 'origin', 'HEAD');
+  return gitOk(clone, 'rev-parse', 'HEAD');
 }
 
 test('check and test build no app, a suite’s app included, and e2e builds the app before its suite', async () => {
@@ -224,49 +278,48 @@ test('check and test build no app, a suite’s app included, and e2e builds the 
 let first: Run;
 let firstSha = '';
 
-test('the first run builds the app in its e2e job, publishes its image from that output, and deploys it healthy', async () => {
+test('the first run gives both apps a large job, publishes each image from the output it built, and deploys web healthy', async () => {
   firstSha = await gitOk(origin, 'rev-parse', 'HEAD');
   first = await pipeline(firstSha);
-  const [leg] = first.plan.legs;
-  assert.deepEqual(leg && { ...leg, hash: '' }, {
+  assert.deepEqual(withJob(first), ['site', 'web']);
+  const web = first.plan.legs.find((l) => l.app === 'web');
+  assert.deepEqual(web && { ...web, hash: '' }, {
     app: 'web',
     hash: '',
     runner: 'ubuntu-latest',
     suite: 'e2e/web',
     context: 'output',
     build: true,
+    large: true,
   });
-  assert.match(first.e2e, /\d+ passed \(/, 'the suite ran');
-  assert.equal(first.published.built, true);
-  const image = `${registry}/acme/web`;
-  const digest = await digestOf(`${image}:build-${leg?.hash}`);
-  assert.equal(await digestOf(`${image}:${firstSha}`), digest, 'build-<hash> and the commit are one image');
-  assert.equal(first.published.digest, digest);
-  assert.deepEqual(first.plan.deploys, [{ app: 'web', host: 'ssh://deploy@app-host', image: `${image}:${firstSha}` }]);
+  assert.match(first.large.web?.e2e ?? '', /\d+ passed \(/, 'the suite ran');
+  for (const app of ['web', 'site']) {
+    assert.equal(first.published[app]?.built, true, app);
+    const image = `${registry}/acme/${app}`;
+    const hash = first.plan.legs.find((l) => l.app === app)?.hash;
+    const digest = await digestOf(`${image}:build-${hash}`);
+    assert.equal(await digestOf(`${image}:${firstSha}`), digest, `${app}: build-<hash> and the commit are one image`);
+    assert.equal(first.published[app]?.digest, digest);
+  }
+  assert.deepEqual(first.plan.deploys, [
+    { app: 'web', host: 'ssh://deploy@app-host', image: `${registry}/acme/web:${firstSha}` },
+  ]);
   assert.equal(first.deployed.healthy, true, JSON.stringify(first.deployed));
-  const page = await fetch(`http://127.0.0.1:${port}/`);
-  assert.equal(page.status, 200);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 200);
+  // The plan only asks: HEAD requests, no artifact read or written.
+  assert.ok(first.asked.length > 0, 'the plan asked the trusted server');
+  assert.deepEqual([...new Set(first.asked)], ['HEAD']);
 });
 
-test('a second run on the same content runs no task and builds no image, and the deploy leaves the app running', async () => {
-  const clone = join(here, 'push-2');
-  await gitOk(here, 'clone', '-q', origin, clone);
-  await gitOk(clone, 'commit', '--no-verify', '--allow-empty', '-q', '-m', 'the same content again');
-  await gitOk(clone, 'push', '-q', 'origin', 'HEAD');
-  const sha = await gitOk(clone, 'rev-parse', 'HEAD');
+test('a second run on the same content gives no app a large job, runs no task and builds no image, and the deploy leaves web running', async () => {
+  const sha = await push('push-2', () => {});
   const again = await pipeline(sha);
-  assert.equal(again.plan.legs[0]?.hash, first.plan.legs[0]?.hash);
-  assert.equal(again.plan.legs[0]?.build, false, 'the registry holds the image');
-  for (const [job, output] of [
-    ['test', again.test],
-    ['build', again.build],
-    ['e2e', again.e2e],
-  ] as const) {
-    const runs = summaries(output);
-    assert.ok(runs.length > 0, `${job}: ${output}`);
-    for (const [cached, total] of runs) assert.equal(cached, total, `${job} runs a task:\n${output}`);
-  }
-  assert.equal(again.published.built, false);
+  assert.deepEqual(withJob(again), []);
+  assert.deepEqual([...new Set(again.asked)], ['HEAD']);
+  const runs = summaries(again.test);
+  assert.ok(runs.length > 0, again.test);
+  for (const [cached, total] of runs) assert.equal(cached, total, `the test job runs a task:\n${again.test}`);
+  for (const app of ['web', 'site']) assert.equal(again.published[app]?.built, false, app);
   assert.equal(
     await digestOf(`${registry}/acme/web:${sha}`),
     await digestOf(`${registry}/acme/web:${firstSha}`),
@@ -276,18 +329,29 @@ test('a second run on the same content runs no task and builds no image, and the
   assert.equal(again.deployed.unchanged, true, JSON.stringify(again.deployed));
 });
 
-test('a change to a spec alone runs the suite again, and builds no image and restarts nothing', async () => {
-  const clone = join(here, 'push-3');
-  await gitOk(here, 'clone', '-q', origin, clone);
-  const spec = join(clone, 'e2e', 'web', 'specs', 'home.spec.ts');
-  writeFileSync(spec, `${readFileSync(spec, 'utf8')}// a spec edited, and nothing else\n`);
-  await gitOk(clone, 'commit', '--no-verify', '-q', '-am', 'a spec alone');
-  await gitOk(clone, 'push', '-q', 'origin', 'HEAD');
-  const run = await pipeline(await gitOk(clone, 'rev-parse', 'HEAD'));
-  assert.equal(run.plan.legs[0]?.hash, first.plan.legs[0]?.hash, 'the build hash did not move');
-  assert.equal(run.plan.legs[0]?.build, false);
-  for (const [cached, total] of summaries(run.build)) assert.equal(cached, total, run.build);
-  assert.match(run.e2e, /\d+ passed \(/, 'the suite ran again');
-  assert.equal(run.published.built, false);
+test('a change to a spec alone gives exactly web a large job, which runs its suite and no build, and builds no image', async () => {
+  const sha = await push('push-3', (dir) => {
+    const spec = join(dir, 'e2e', 'web', 'specs', 'home.spec.ts');
+    writeFileSync(spec, `${readFileSync(spec, 'utf8')}// a spec edited, and nothing else\n`);
+  });
+  const run = await pipeline(sha);
+  assert.deepEqual(withJob(run), ['web']);
+  assert.equal(run.plan.legs.find((l) => l.app === 'web')?.hash, first.plan.legs.find((l) => l.app === 'web')?.hash);
+  for (const [cached, total] of summaries(run.large.web?.build ?? ''))
+    assert.equal(cached, total, run.large.web?.build);
+  assert.match(run.large.web?.e2e ?? '', /\d+ passed \(/, 'the suite ran again');
+  for (const app of ['web', 'site']) assert.equal(run.published[app]?.built, false, app);
+  assert.equal(run.deployed.unchanged, true, JSON.stringify(run.deployed));
+});
+
+test('a change to site alone gives exactly site a large job, and publish builds its image', async () => {
+  const sha = await push('push-4', (dir) => {
+    const page = join(dir, 'apps', 'site', 'src', 'app', 'page.tsx');
+    writeFileSync(page, `${readFileSync(page, 'utf8')}// site edited, and nothing else\n`);
+  });
+  const run = await pipeline(sha);
+  assert.deepEqual(withJob(run), ['site']);
+  assert.equal(run.published.site?.built, true);
+  assert.equal(run.published.web?.built, false);
   assert.equal(run.deployed.unchanged, true, JSON.stringify(run.deployed));
 });
