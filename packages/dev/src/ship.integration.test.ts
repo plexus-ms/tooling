@@ -1865,7 +1865,7 @@ for (const [template, answers, edits] of [
     },
   ],
 ] as const)
-  test(`update: ${template} loses the files updates now holds, and adding updates on the branch gives back the repo as it was`, async () => {
+  test(`update: ${template} loses the files updates now holds, keeps its local edits, and gets those files back, with the marker, when updates is added on the branch`, async () => {
     fixture(`move-${template}`);
     const { dir, name, start } = await bornBefore(template, answers, edits);
     for (const path of MOVED) assert.ok(path in start, `born with ${path}`);
@@ -1882,6 +1882,8 @@ for (const [template, answers, edits] of [
     assert.match(marker, new RegExp(`^---\\nversion: ${CURRENT}\\ntemplates: \\[${template}\\]\\n`));
     assert.match(marker, /\npr_reviewers: alice\n/, 'the answers stay in the marker');
     assert.equal(pull(name, CURRENT, '.reviewers'), 'alice', 'and are read');
+    if (template === 'repo-operations')
+      assert.match(onVersion(name, CURRENT, 'inventory/hosts.yml'), /^# our hosts$/m, 'the local edit kept');
     if (template === 'repo-turbo') {
       const onPr = onVersion(name, CURRENT, '.github/workflows/on_pr.yml');
       assert.doesNotMatch(onPr, /^ {2}changeset:$/m, "no job writes the bot's changesets without updates");
