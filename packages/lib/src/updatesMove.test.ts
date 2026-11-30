@@ -1,5 +1,6 @@
-// The move of PLX-Updates' files out of the two repo templates and into
-// `updates` changes nothing a repo holds: in every answer shape, a repo
+// The move of PLX-Updates' files out of the repo template of operations and
+// into `updates` changes nothing a repo holds (repo-turbo's template has
+// changed since, which ended the test for it): in every answer shape, a repo
 // template rendered beside `updates` gives the tree that template alone gave
 // at 0.132.0, the version before the move (testing/before.ts), byte for byte
 // and mode for mode, with the same policies. The one line that differs is the
@@ -46,7 +47,7 @@ function comparable(tree: Tree, files: ReadonlyMap<string, { policy: string }>, 
   );
 }
 
-for (const repo of ['repo-turbo', 'repo-operations'] as const)
+for (const repo of ['repo-operations'] as const)
   test(`${repo} beside updates renders what ${repo} alone rendered before the move, in every answer shape`, async () => {
     const old = [await readTree(join(before, repo))];
     const now = [await readTree(join(templatesRoot(), repo)), await readTree(join(templatesRoot(), 'updates'))];
