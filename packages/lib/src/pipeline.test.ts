@@ -159,7 +159,12 @@ test('_publish-deploy.yml publishes on a small runner with the trusted cache, de
   const publish = jobs.publish;
   assert.match(publish?.['runs-on'] ?? '', /'ci-small'/);
   assert.deepEqual(caches(publish), ['trusted']);
-  assert.match(runs(publish), /plx-ci publish "\$APP" "\$HASH" "\$GITHUB_SHA"/);
+  // The trusted cache exactly where publish builds from the output, whose restore reads it; the plan's context is publish's.
+  const step = (publish?.steps ?? []).find((s) => s.uses?.endsWith('/.github/actions/turbo-cache'));
+  assert.equal(step?.if, "${{ matrix.build && matrix.context == 'output' }}");
+  assert.match(runs(publish), /plx-ci publish "\$APP" "\$HASH" "\$GITHUB_SHA" --context "\$CONTEXT"/);
+  const publishStep = (publish?.steps ?? []).find((s) => /plx-ci publish/.test(s.run ?? ''));
+  assert.equal(publishStep?.env?.CONTEXT, '${{ matrix.context }}');
   assert.ok(needsOf(jobs.deploy).includes('publish'));
   for (const name of ['_e2e.yml', '_publish-deploy.yml']) {
     const text = readFileSync(join(WORKFLOWS, name), 'utf8');

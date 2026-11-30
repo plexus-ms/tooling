@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { Context } from '@plexus-ms/lib';
 import { REPO } from '../testing/checkout.ts';
@@ -72,7 +73,6 @@ const options = {
   sha: SHA,
   prefix: 'ghcr.io/Acme',
   dir: '/repo',
-  strategy: 'github' as const,
   encryptionKey: KEY,
 };
 
@@ -80,7 +80,7 @@ const buildOf = (calls: Call[]) => calls.find((c) => c.command === 'docker' && c
 
 test('an image the forge’s registry holds gets the commit’s tag, and nothing is built or restored', async () => {
   const { ctx, calls } = world({ holds: ['ghcr.io/acme/website:build-0f2a'] });
-  const result = await publish(ctx, { ...options, app: 'website' });
+  const result = await publish(ctx, { ...options, app: 'website', context: 'output' });
   assert.deepEqual(result, {
     app: 'website',
     image: 'ghcr.io/acme/website',
@@ -98,7 +98,7 @@ test('an image the forge’s registry holds gets the commit’s tag, and nothing
 
 test('a missing image of an app from app-nextjs: a fresh restore of its output through the verb, copied into the image', async () => {
   const { ctx, calls } = world({ outputs: { website: '0f2a' } });
-  const result = await publish(ctx, { ...options, app: 'website' });
+  const result = await publish(ctx, { ...options, app: 'website', context: 'output' });
   assert.equal(result.built, true);
   assert.equal(result.digest, 'sha256:built');
   assert.deepEqual(result.tags, ['build-0f2a', SHA]);
@@ -108,7 +108,7 @@ test('a missing image of an app from app-nextjs: a fresh restore of its output t
   assert.ok(at(/^rm -rf \/repo\/apps\/website\/\.next\/standalone$/) === 0, order.join('\n'));
   assert.ok(at(/^mise run build website$/) === 1, order.join('\n'));
   assert.ok(at(/^docker buildx build /) > 1, order.join('\n'));
-  assert.match(order.at(-1) ?? '', /^rm -rf \/tmp\/plx-ci-build-[0-9a-f]+$/);
+  assert.ok(order.at(-1)?.startsWith(`rm -rf ${tmpdir()}/plx-ci-build-`), order.at(-1));
   // The repo's own verb, in the checkout, with the key a build that misses the cache needs.
   const restore = calls.find((c) => c.command === 'mise');
   assert.deepEqual(restore?.args, ['run', 'build', 'website']);
@@ -133,38 +133,41 @@ test('a missing image of an app from app-nextjs: a fresh restore of its output t
   assert.match(args, /--provenance=false --sbom=false/);
   // No layer cache, no key and no package token: the build output holds what the image runs.
   assert.doesNotMatch(args, /--cache-from|--cache-to|:cache|--secret|BUILD_HASH/);
-  // Under github the runner's own Docker builds: no builder is made.
+  // Without BUILDKIT_HOST, as under github, the runner's own Docker builds: no builder is made.
   assert.doesNotMatch(args, /--builder/);
   assert.ok(!calls.some((c) => c.command === 'docker' && c.args[1] === 'create'));
   assert.equal(build?.env?.SOURCE_DATE_EPOCH, '0');
 });
 
-test('under on-prem and hybrid the image is built by the BuildKit service on the runner host', async () => {
-  for (const strategy of ['on-prem', 'hybrid'] as const) {
-    const { ctx, calls } = world({ outputs: { website: '0f2a' } });
-    await publish(ctx, { ...options, strategy, app: 'website' });
-    assert.deepEqual(
-      calls.filter((c) => c.command === 'docker' && c.args[1] !== 'build').map((c) => c.args),
-      [
-        ['buildx', 'inspect', 'plexus-buildkit'],
-        ['buildx', 'create', '--name', 'plexus-buildkit', '--driver', 'remote', 'tcp://127.0.0.1:1234'],
-      ],
-    );
-    assert.match(buildOf(calls)?.args.join(' ') ?? '', /--builder plexus-buildkit/);
-  }
-  // A builder of the name made by an earlier publish on the machine is used as it is; BUILDKIT_HOST names another service.
-  const { ctx, calls } = world({ outputs: { website: '0f2a' }, builders: ['plexus-buildkit'] });
-  await publish(ctx, { ...options, strategy: 'on-prem', app: 'website', buildkit: 'tcp://127.0.0.1:4321' });
-  assert.ok(!calls.some((c) => c.args[1] === 'create'));
-  const other = world({ outputs: { website: '0f2a' } });
-  await publish(other.ctx, { ...options, strategy: 'on-prem', app: 'website', buildkit: 'tcp://127.0.0.1:4321' });
-  assert.ok(other.calls.some((c) => c.args.join(' ').endsWith('--driver remote tcp://127.0.0.1:4321')));
+test('with BUILDKIT_HOST, as a slot of a runner host has it, the image is built by that BuildKit service', async () => {
+  const { ctx, calls } = world({ outputs: { website: '0f2a' } });
+  await publish(ctx, { ...options, app: 'website', context: 'output', buildkit: 'tcp://127.0.0.1:4321' });
+  assert.deepEqual(
+    calls.filter((c) => c.command === 'docker' && c.args[1] !== 'build').map((c) => c.args),
+    [
+      ['buildx', 'inspect', 'plexus-buildkit'],
+      ['buildx', 'create', '--name', 'plexus-buildkit', '--driver', 'remote', 'tcp://127.0.0.1:4321'],
+    ],
+  );
+  assert.match(buildOf(calls)?.args.join(' ') ?? '', /--builder plexus-buildkit/);
+  // A builder of the name made by an earlier publish on the machine is used as it is.
+  const again = world({ outputs: { website: '0f2a' }, builders: ['plexus-buildkit'] });
+  await publish(again.ctx, { ...options, app: 'website', context: 'output', buildkit: 'tcp://127.0.0.1:4321' });
+  assert.ok(!again.calls.some((c) => c.args[1] === 'create'));
+});
+
+test('publish builds from the context the plan gave it and reads no marker', async () => {
+  // website's marker lists app-nextjs; told `pruned`, publish prunes.
+  const { ctx, calls } = world();
+  await publish(ctx, { ...options, app: 'website', context: 'pruned' });
+  assert.ok(calls.some((c) => c.command === 'npx' && c.args.includes('prune')));
+  assert.ok(!calls.some((c) => c.command === 'mise'));
 });
 
 test('an output whose BUILD_ID is not the plan’s hash is not published under it', async () => {
   const { ctx, calls } = world({ outputs: { website: '9999' } });
   await assert.rejects(
-    publish(ctx, { ...options, app: 'website' }),
+    publish(ctx, { ...options, app: 'website', context: 'output' }),
     /apps\/website\/\.next\/standalone holds the build 9999, not 0f2a/,
   );
   assert.equal(buildOf(calls), undefined);
@@ -172,13 +175,22 @@ test('an output whose BUILD_ID is not the plan’s hash is not published under i
 
 test('an output without BUILD_ID under apps/<app> is not published: the Dockerfile would start nothing', async () => {
   const { ctx, calls } = world({ outputs: {} });
-  await assert.rejects(publish(ctx, { ...options, app: 'website' }), /no apps\/website\/\.next\/BUILD_ID/);
+  await assert.rejects(
+    publish(ctx, { ...options, app: 'website', context: 'output' }),
+    /no apps\/website\/\.next\/BUILD_ID/,
+  );
   assert.equal(buildOf(calls), undefined);
 });
 
 test('a missing image of an app with a Dockerfile of its own is built from its pruned context, by the lockfile’s Turbo', async () => {
   const { ctx, calls } = world();
-  const result = await publish(ctx, { ...options, app: 'solver', hash: '9e1d', npmrc: '/run/npmrc' });
+  const result = await publish(ctx, {
+    ...options,
+    app: 'solver',
+    hash: '9e1d',
+    context: 'pruned',
+    npmrc: '/run/npmrc',
+  });
   assert.equal(result.built, true);
   assert.ok(!calls.some((c) => c.command === 'mise'), 'no restore of a build output');
   const prune = calls.find((c) => c.command === 'npx');
@@ -194,6 +206,12 @@ test('a missing image of an app with a Dockerfile of its own is built from its p
   assert.match(args, /--tag ghcr\.io\/acme\/solver:build-9e1d --tag ghcr\.io\/acme\/solver:deadbeef/);
   assert.doesNotMatch(args, /--cache-from|--cache-to|:cache/);
   assert.equal(build?.env?.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY, KEY);
+  // The key reaches the build as a secret from the environment, never as a build argument or on the command line.
+  assert.ok(!build?.args.some((a) => a.includes(KEY)), args);
+  assert.deepEqual(
+    build?.args.filter((a, i) => build.args[i - 1] === '--build-arg'),
+    ['APP=solver', 'BUILD_HASH=9e1d'],
+  );
   // The pruned context goes after the build.
   assert.deepEqual(calls.at(-1)?.args, ['-rf', out]);
 });
@@ -201,10 +219,13 @@ test('a missing image of an app with a Dockerfile of its own is built from its p
 test('a publish that would build refuses without the app’s key; one that only tags needs none', async () => {
   const { ctx, calls } = world({ outputs: { website: '0f2a' } });
   await assert.rejects(
-    publish(ctx, { ...options, app: 'website', encryptionKey: '' }),
+    publish(ctx, { ...options, app: 'website', context: 'output', encryptionKey: '' }),
     /NEXT_SERVER_ACTIONS_ENCRYPTION_KEY is empty/,
   );
   assert.ok(!calls.some((c) => c.command !== 'crane'));
   const there = world({ holds: ['ghcr.io/acme/website:build-0f2a'] });
-  assert.equal((await publish(there.ctx, { ...options, app: 'website', encryptionKey: '' })).built, false);
+  assert.equal(
+    (await publish(there.ctx, { ...options, app: 'website', context: 'output', encryptionKey: '' })).built,
+    false,
+  );
 });
