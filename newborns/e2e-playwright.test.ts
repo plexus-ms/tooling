@@ -208,35 +208,62 @@ describe('a repo with a stateful app, its suite and the answer postgres', () => 
     assert.match(ran.output, /@acme\/stateful-e2e:e2e: .*2 passed/);
   });
 
+  /** The pid of the one process whose parent is `parent` (any, where undefined) and whose command line matches `pattern`. */
+  async function pidOf(pattern: RegExp, parent?: number): Promise<number> {
+    const ps = await sh('ps', ['-axww', '-o', 'pid=,ppid=,args='], here);
+    const found = ps
+      .split('\n')
+      .map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line))
+      .filter((m) => m && (parent === undefined || Number(m[2]) === parent) && pattern.test(m[3] as string));
+    assert.equal(found.length, 1, `${pattern} under ${parent}:\n${ps}`);
+    return Number(found[0]?.[1]);
+  }
+
+  // The run is started from a shell, as from a terminal: mise then neither leads its process group nor its session,
+  // and a SIGINT to the group reaches it as a Ctrl-C does. (A mise that leads its own session hands a SIGINT on to
+  // no task, and the run goes on to its end.)
   const kills: [string, (run: Launched) => Promise<void>][] = [
-    ['SIGINT of mise', async (run) => void process.kill(run.pid as number, 'SIGINT')],
-    ['SIGKILL of mise', async (run) => void process.kill(run.pid as number, 'SIGKILL')],
+    ['SIGINT of the run, as a Ctrl-C', async (run) => void process.kill(-(run.pid as number), 'SIGINT')],
+    [
+      'SIGKILL of mise',
+      async (run) => process.kill(await pidOf(/^mise run e2e stateful$/, run.pid as number), 'SIGKILL'),
+    ],
     [
       'SIGKILL of the Playwright runner',
       async () => {
-        const ps = await sh('ps', ['-axww', '-o', 'pid=,args='], here);
-        const runner = ps
-          .split('\n')
-          .find(
-            (line) => line.includes(join(clone, 'e2e', 'stateful')) && /@playwright\/test\/cli\.js test/.test(line),
-          );
-        assert.ok(runner, ps);
-        process.kill(Number.parseInt(runner, 10), 'SIGKILL');
+        const where = join(clone, 'e2e', 'stateful');
+        const runner = new RegExp(`${where.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\S*@playwright/test/cli\\.js test$`);
+        process.kill(await pidOf(runner), 'SIGKILL');
       },
     ],
   ];
-  for (const [how, kill] of kills)
+  for (const [at, [how, kill]] of kills.entries())
     test(`a run killed by ${how} leaves no server and no PostgreSQL behind`, async () => {
-      // A spec that outlasts the kill; its temporary files, the database's cluster among them, are found by TMPDIR.
-      const tmp = join(here, `tmp-${how.replace(/\W+/g, '-')}`);
+      // A spec that outlasts the kill; the run's temporary files, the database's cluster among them, are found by TMPDIR.
+      // Short, as the database's socket lies in it and a socket's path holds at most about a hundred bytes.
+      const tmp = join(here, `t${at}`);
       mkdirSync(tmp, { recursive: true });
+      // A spec of its own in each run, so that a run that went on to its end leaves no cache hit for the next.
       put(clone, {
-        'e2e/stateful/specs/slow.spec.ts':
-          "import { test } from '@playwright/test';\n\ntest('waits', async () => {\n  await new Promise((resolve) => setTimeout(resolve, 20_000));\n});\n",
+        'e2e/stateful/specs/slow.spec.ts': [
+          "import { test } from '@playwright/test';",
+          '',
+          `test('waits, to be killed by ${how}', async () => {`,
+          '  await new Promise((resolve) => setTimeout(resolve, 20_000));',
+          '});',
+          '',
+        ].join('\n'),
       });
-      const run = launch('mise', ['run', 'e2e', 'stateful'], clone, { ...SHARED, TMPDIR: tmp });
+      const run = launch('sh', ['-c', 'mise run e2e stateful; exit'], clone, { ...SHARED, TMPDIR: tmp });
       try {
-        await until('the specs run', 300, () => /Running \d+ tests/.test(run.output()));
+        let ended = false;
+        void run.closed.then(() => {
+          ended = true;
+        });
+        await until('the specs run', 300, () => {
+          assert.ok(!ended, `the run ended before its specs ran:\n${run.output()}`);
+          return /Running \d+ tests/.test(run.output());
+        });
         const port = /http:\/\/127\.0\.0\.1:(\d+)/.exec(run.output())?.[1];
         assert.ok(port, run.output());
         const answers = () =>
