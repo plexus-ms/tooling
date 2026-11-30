@@ -7,8 +7,11 @@
 // (PLX-App/LoopbackPort), which needs docker compose.
 // An app's `build`, run by the repo's verb, leaves one directory that serves
 // the whole app wherever it lies, started as the standalone server, and is
-// what the build task's cache holds.
+// what the build task's cache holds. The image built from that directory alone
+// holds it and nothing else, and becomes healthy under the app's compose file,
+// a stateful app migrated first from what the directory holds; that needs docker.
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -163,6 +166,76 @@ test("an app's tests run by the repo's verb, and pass while it has none", async 
   for (const profile of PROFILES)
     assert.match(await sh('mise', ['run', 'test', profile], repo, PLATFORM), new RegExp(`@acme/${profile}:test`));
 });
+
+/** Every path below `dir`, sorted, as Node lists it: the same call inside an image and outside. */
+const LIST = "console.log(JSON.stringify(require('fs').readdirSync(process.argv[1], { recursive: true }).sort()))";
+
+for (const profile of PROFILES) {
+  test(`the image of a ${profile} app holds the directory and nothing else, and becomes healthy under its compose file`, async () => {
+    const app = join(repo, 'apps', profile);
+    if (profile === 'stateful') {
+      // What the migrate service runs is put into the directory by the build, here a file Next traces in.
+      const manifest = JSON.parse(readFileSync(join(app, 'package.json'), 'utf8'));
+      manifest.scripts.migrate = 'node migrate.mjs';
+      const config = readFileSync(join(app, 'next.config.ts'), 'utf8').replace(
+        "output: 'standalone',",
+        "output: 'standalone',\n  outputFileTracingIncludes: { '/*': ['./migrate.mjs'] },",
+      );
+      put(app, {
+        'package.json': manifest,
+        'next.config.ts': config,
+        'migrate.mjs': "console.log('migrated in', process.cwd());\n",
+      });
+      await sh('git', ['add', '-A'], repo);
+    }
+    await sh('mise', ['run', 'build', profile], repo, PLATFORM);
+    const id = randomBytes(4).toString('hex');
+    const tag = `plx-newborn-${profile}:${id}`;
+    // Limits for every container and build, on a machine others share; the build itself runs nothing.
+    const limits = { cpus: 4, mem_limit: '6g', pids_limit: 1000 };
+    const resources = ['--resource', 'memory=6g', '--resource', 'cpu-quota=400000'];
+    // As the Dockerfile's header says: the directory is the context.
+    const dockerfile = join(app, 'docker', 'Dockerfile');
+    await sh(
+      'docker',
+      ['build', ...resources, '--build-arg', `APP=${profile}`, '-f', dockerfile, '-t', tag, output(profile)],
+      repo,
+    );
+    try {
+      const run = ['run', '--rm', '--cpus', '4', '--memory', '6g', '--pids-limit', '1000', '--entrypoint', 'node'];
+      const held = JSON.parse(
+        (await sh('docker', [...run, tag, '-e', LIST, '/repo'], here)).trim().split('\n').at(-1) ?? '',
+      );
+      const local = JSON.parse((await sh(process.execPath, ['-e', LIST, output(profile)], here)).trim());
+      assert.deepEqual(held, local);
+      assert.deepEqual(
+        held.filter((path: string) => !path.split('/').includes('node_modules') && /(?<!\.d)\.[mc]?tsx?$/.test(path)),
+        [],
+      );
+      assert.ok(!held.includes(`apps/${profile}/src`));
+      put(here, {
+        [`limits-${id}.yaml`]: { services: { web: limits, ...(profile === 'stateful' && { migrate: limits }) } },
+      });
+      const compose = ['compose', '-p', `plx-newborn-${id}`, '-f', join(app, 'docker', 'compose.yaml')];
+      compose.push('-f', join(here, `limits-${id}.yaml`));
+      const port = await freePort();
+      const env = { PLEXUS_DEPLOYMENT_IMAGE: tag, PLEXUS_LOOPBACK_PORT: String(port) };
+      try {
+        if (profile === 'stateful')
+          assert.match(
+            await sh('docker', [...compose, 'run', '--rm', 'migrate'], here, env),
+            /migrated in \/repo\/apps\/stateful/,
+          );
+        await sh('docker', [...compose, 'up', '--detach', '--wait'], here, env);
+        assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 200);
+      } finally {
+        await tryRun('docker', [...compose, 'down', '--volumes'], here, env);
+      }
+    } finally {
+      await tryRun('docker', ['image', 'rm', tag], here);
+    }
+  });
+}
 
 test('the repo around the apps passes its own verify', async () => {
   // The lockfile predates the apps, and under CI=true the check's frozen install refuses it.

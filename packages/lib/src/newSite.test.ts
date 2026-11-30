@@ -375,7 +375,6 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
     '.gitignore',
     'PLEXUS.md',
     'docker/Dockerfile',
-    'docker/compose.ci.yaml',
     'docker/compose.yaml',
     'next.config.ts',
     'package.json',

@@ -12,7 +12,6 @@ test('an app is rendered with its docker files and its source', async () => {
     '.gitignore',
     'PLEXUS.md',
     'docker/Dockerfile',
-    'docker/compose.ci.yaml',
     'docker/compose.yaml',
     'next.config.ts',
     'package.json',
@@ -62,7 +61,12 @@ test('the profile is stateless unless the app says stateful', async () => {
   assert.ok('migrate' in scripts && 'seed' in scripts);
   assert.match(textOf(stateful, 'docker/compose.yaml'), /profiles: \["migrate"\]/);
   assert.match(textOf(stateful, 'PLEXUS.md'), /`migrate` and `seed`/);
-  assert.notEqual(textOf(stateful, 'docker/compose.ci.yaml'), textOf(stateless, 'docker/compose.ci.yaml'));
+});
+
+test('the Dockerfile has one stage, which builds and installs nothing', async () => {
+  const dockerfile = textOf(await render(), 'docker/Dockerfile');
+  assert.equal(dockerfile.match(/^FROM /gm)?.length, 1);
+  assert.doesNotMatch(dockerfile, /^RUN /m);
 });
 
 test('a profile is one of the two the app contract names', async () => {
