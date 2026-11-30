@@ -87,49 +87,66 @@ export interface Ran {
  */
 export const LIMIT = 10 * 60_000;
 
+/** A command started leading a process group of its own: what it printed so far, the group's kill, and its end. */
+interface Launched {
+  output(): string;
+  kill(): void;
+  /** Its exit code once its output is closed; null where it was killed or could not start. */
+  closed: Promise<number | null>;
+}
+
+/**
+ * Starts a command in a process group of its own and collects what it prints;
+ * the group is killed once the command exits, so that nothing it started
+ * outlives it. A command that cannot start ends with the error as its output.
+ */
+function launch(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Launched {
+  const child = spawn(command, args, { cwd, env: cleanEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  let output = '';
+  const collect = (chunk: Buffer) => {
+    output += chunk;
+  };
+  child.stdout.on('data', collect);
+  child.stderr.on('data', collect);
+  const kill = () => {
+    try {
+      if (child.pid) process.kill(-child.pid, 'SIGKILL');
+    } catch {}
+  };
+  child.on('exit', kill);
+  const closed = new Promise<number | null>((resolve) => {
+    child.on('error', (error) => {
+      output = error.message;
+      resolve(null);
+    });
+    child.on('close', resolve);
+  });
+  return { output: () => output, kill, closed };
+}
+
 /**
  * Runs a command and returns what it printed; a failure, a command killed at
  * its limit included, is returned, never thrown. The command leads a process
  * group of its own, which is killed at the limit and when the command is done,
  * so that nothing it started outlives it.
  */
-export function tryRun(
+export async function tryRun(
   command: string,
   args: string[],
   cwd: string,
   env: NodeJS.ProcessEnv = {},
   limit = LIMIT,
 ): Promise<Ran> {
-  return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd, env: cleanEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-    const killGroup = () => {
-      try {
-        if (child.pid) process.kill(-child.pid, 'SIGKILL');
-      } catch {}
-    };
-    let output = '';
-    let timedOut = false;
-    child.stdout.on('data', (chunk: Buffer) => {
-      output += chunk;
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      output += chunk;
-    });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killGroup();
-    }, limit);
-    child.on('error', (error) => {
-      clearTimeout(timer);
-      resolve({ ok: false, output: error.message });
-    });
-    child.on('exit', () => killGroup());
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (timedOut) resolve({ ok: false, output: `${command} timed out after ${limit} ms and was killed\n${output}` });
-      else resolve({ ok: code === 0, output });
-    });
-  });
+  const run = launch(command, args, cwd, env);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    run.kill();
+  }, limit);
+  const code = await run.closed;
+  clearTimeout(timer);
+  if (timedOut) return { ok: false, output: `${command} timed out after ${limit} ms and was killed\n${run.output()}` };
+  return { ok: code === 0, output: run.output() };
 }
 
 /** Runs a command that must succeed; its output goes with the error otherwise. */
@@ -376,25 +393,14 @@ export async function start(
   env: NodeJS.ProcessEnv,
   ready: () => Promise<boolean>,
 ): Promise<Started> {
-  const child = spawn(command, args, { cwd, env: cleanEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-  let output = '';
-  const collect = (chunk: Buffer) => {
-    output += chunk;
-  };
-  child.stdout.on('data', collect);
-  child.stderr.on('data', collect);
+  const run = launch(command, args, cwd, env);
   let gone = false;
-  const exited = new Promise<void>((resolve) =>
-    child.on('close', () => {
-      gone = true;
-      resolve();
-    }),
-  );
+  void run.closed.then(() => {
+    gone = true;
+  });
   const stop = async () => {
-    try {
-      if (child.pid) process.kill(-child.pid, 'SIGKILL');
-    } catch {}
-    await exited;
+    run.kill();
+    await run.closed;
   };
   const until = Date.now() + LIMIT;
   while (!gone && Date.now() < until) {
@@ -402,5 +408,5 @@ export async function start(
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   await stop();
-  throw new Error(`${command} ${args.join(' ')} ${gone ? 'exited' : 'never became ready'} in ${cwd}:\n${output}`);
+  throw new Error(`${command} ${args.join(' ')} ${gone ? 'exited' : 'never became ready'} in ${cwd}:\n${run.output()}`);
 }
