@@ -26,6 +26,7 @@ const COMMON = [
   'packages/.gitkeep',
   'pnpm-workspace.yaml',
   'turbo.json',
+  'turbow',
 ];
 
 test('an app repo is rendered with its apps directory and its commit workflows', async () => {
@@ -212,24 +213,27 @@ test('check is lint, then plx doctor, then the check of Turbo', async () => {
     const run = runOf(textOf(await render(answers), 'mise.toml'), 'check');
     const at = (needle: RegExp) => run.search(needle);
     assert.ok(at(/mise run lint/) >= 0 && at(/plx doctor/) > at(/mise run lint/), 'doctor after lint');
-    assert.ok(at(/turbo run check/) > at(/plx doctor/), 'turbo after doctor');
-    assert.doesNotMatch(run, /turbo run (test|build|e2e)/);
+    assert.ok(at(/turbow \w+ run check/) > at(/plx doctor/), 'turbo after doctor');
+    assert.doesNotMatch(run, /turbow \w+ run (test|build|e2e)/);
   }
 });
 
 test('test runs check, then the test of Turbo, in a run of its own', async () => {
   for (const answers of SHAPES) {
     const run = runOf(textOf(await render(answers), 'mise.toml'), 'test');
-    assert.ok(run.search(/mise run check/) >= 0 && run.search(/turbo run test/) > run.search(/mise run check/), run);
-    assert.doesNotMatch(run, /turbo run (check|build|e2e)/);
+    assert.ok(
+      run.search(/mise run check/) >= 0 && run.search(/turbow \w+ run test/) > run.search(/mise run check/),
+      run,
+    );
+    assert.doesNotMatch(run, /turbow \w+ run (check|build|e2e)/);
   }
 });
 
 test('e2e runs the e2e of Turbo alone: it neither tests nor checks', async () => {
   for (const answers of SHAPES) {
     const run = runOf(textOf(await render(answers), 'mise.toml'), 'e2e');
-    assert.match(run, /turbo run e2e/);
-    assert.doesNotMatch(run, /mise run (test|check)|turbo run (check|test|build)/);
+    assert.match(run, /turbow \w+ run e2e/);
+    assert.doesNotMatch(run, /mise run (test|check)|turbow \w+ run (check|test|build)/);
   }
 });
 

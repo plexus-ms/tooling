@@ -1,0 +1,86 @@
+#!/bin/sh
+# Generated from plexus-ms/tooling, templates/repo-turbo.
+# Turbo with the remote cache its verb may use, as the tasks call it: ./turbow <shared|trusted> <turbo arguments>.
+set -eu
+
+cache=${1:-}
+case $cache in
+  shared | trusted) shift ;;
+  *)
+    echo "usage: ./turbow <shared|trusted> <turbo arguments>" >&2
+    exit 2
+    ;;
+esac
+
+# Where and how artifacts go is turbow's alone: no remote-cache setting of the caller's shell reaches Turbo, and no
+# artifact is signed.
+unset TURBO_API TURBO_TEAM TURBO_TEAMID TURBO_TOKEN TURBO_CACHE TURBO_REMOTE_CACHE_SIGNATURE_KEY \
+  TURBO_REMOTE_CACHE_READ_ONLY TURBO_PREFLIGHT TURBO_REMOTE_ONLY
+
+reason=
+# Outside a job of the forge no machine holds the trusted keys: every verb uses the shared server, by default this
+# machine's own, run without a token. In a job (GITHUB_ACTIONS=true, which the forge's runner sets and CI alone does not)
+# a verb uses only the server its job started (.github/actions/turbo-cache of plexus-ms/tooling), with the job's token,
+# and build and e2e never use the shared one. A server named none is a tenant without the bucket.
+if [ "${GITHUB_ACTIONS:-}" != true ]; then
+  from=shared server=${PLX_TURBO_SHARED:-http://127.0.0.1:8585} token=${PLX_TURBO_SHARED_TOKEN:-local}
+  if [ "$server" != none ] && ! node -e '
+    fetch(process.argv[1], { signal: AbortSignal.timeout(2000) }).then(
+      (answer) => process.exit(answer.ok ? 0 : 1),
+      () => process.exit(1),
+    );' "$server/management/health"; then
+    reason="nothing answers at $server"
+  fi
+elif [ "$cache" = trusted ]; then
+  if [ -z "${PLX_TURBO_TRUSTED:-}" ]; then
+    echo "turbow: in a job of the forge, build and e2e need the trusted cache server, and this job started none (PLX_TURBO_TRUSTED is unset); they never use the shared one" >&2
+    exit 1
+  fi
+  from=trusted server=$PLX_TURBO_TRUSTED token=${PLX_TURBO_TRUSTED_TOKEN:-local}
+else
+  from=shared server=${PLX_TURBO_SHARED:-} token=${PLX_TURBO_SHARED_TOKEN:-local}
+  [ -n "$server" ] || reason="this job started no shared cache server (PLX_TURBO_SHARED is unset)"
+fi
+if [ "$server" = none ]; then
+  reason="the tenant has no $from bucket"
+fi
+
+# The team keeps the repos of a tenant apart in a bucket: owner-repo, the last two names of the path of origin's URL
+# (a nested group keeps its last two), in lower case, without .git, every character but [a-z0-9._-] a dash.
+if [ -z "$reason" ]; then
+  if url=$(git remote get-url origin 2>/dev/null); then
+    path=$(printf '%s' "$url" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+    case $path in
+      *://*)
+        path=${path#*://}
+        path=${path#*/}
+        ;;
+      *) case ${path%%/*} in *:*) path=${path#*:} ;; esac ;;
+    esac
+    path=${path%/}
+    path=${path%.git}
+    case $path in
+      */*)
+        rest=${path%/*}
+        team=$(printf '%s-%s' "${rest##*/}" "${path##*/}" | LC_ALL=C sed 's/[^a-z0-9._-]/-/g')
+        ;;
+      *) reason="origin's URL names no owner to name the team with ($url)" ;;
+    esac
+  else
+    reason="the checkout has no origin to name its team"
+  fi
+fi
+
+if [ -n "$reason" ]; then
+  echo "turbow: without a remote cache: $reason" >&2
+  # Told to Turbo too: a login and a linked repo would otherwise send the artifacts there.
+  export TURBO_API='' TURBO_TEAM='' TURBO_TOKEN='' TURBO_CACHE=local:rw
+elif [ "$from" = trusted ]; then
+  echo "turbow: the trusted remote cache at $server, team $team" >&2
+  # Never the local cache, which a shared run of this checkout may have filled from the shared bucket.
+  export TURBO_API="$server" TURBO_TEAM="$team" TURBO_TOKEN="$token" TURBO_CACHE=remote:rw
+else
+  echo "turbow: the shared remote cache at $server, team $team" >&2
+  export TURBO_API="$server" TURBO_TEAM="$team" TURBO_TOKEN="$token" TURBO_CACHE=local:rw,remote:rw
+fi
+exec turbo "$@"
