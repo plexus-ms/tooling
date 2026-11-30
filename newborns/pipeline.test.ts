@@ -20,13 +20,14 @@
 //
 // The caches are the cache servers the step turbo-cache starts, against an S3
 // stand-in with the two buckets (caches.ts). The repo has two apps from
-// app-nextjs: `web`, with its E2E suite, and `site`, without one. The first
+// app-nextjs: `web`, with two E2E suites, and `site`, without one. The first
 // run gives both a large job, publishes each image from a restore of the
 // output its large job built, and deploys `web` healthy. A second run on the
 // same content gives no app a large job, builds no image, and leaves `web`
 // running; the plan's requests to the trusted server are HEAD requests only.
 // A change to a spec alone gives exactly `web` a large job, which runs its
-// suite and no build, and publish builds no image. A change to `site` alone
+// suites and no build, and publish builds no image; so does a change to a spec
+// of its second suite alone. A change to `site` alone
 // gives exactly `site` a large job, and publish builds its image. Needs Docker
 // and the network, as the newborns do.
 import assert from 'node:assert/strict';
@@ -102,6 +103,10 @@ before(async () => {
   const repo = await born(join(here, 'web'), ['repo-turbo'], { tenant: 'acme' });
   await born(join(repo, 'apps', 'web'), ['app-nextjs'], { name: '@acme/web', profile: 'stateless' });
   await born(join(repo, 'e2e', 'web'), ['e2e-playwright'], { app: '@acme/web' });
+  // A second suite of web: the template names a suite's package after its app, so this one is renamed.
+  await born(join(repo, 'e2e', 'web2'), ['e2e-playwright'], { app: '@acme/web' });
+  const second = join(repo, 'e2e', 'web2', 'package.json');
+  writeFileSync(second, readFileSync(second, 'utf8').replace('"@acme/web-e2e"', '"@acme/web-e2e2"'));
   await born(join(repo, 'apps', 'site'), ['app-nextjs'], { name: '@acme/site', profile: 'stateless' });
   // Where the app deploys in staging: the operations repo's inventory, as the plan reads it.
   put(here, {
@@ -161,7 +166,7 @@ async function planned(dir: string, task: string): Promise<string[]> {
 interface Leg {
   app: string;
   hash: string;
-  suite: string;
+  suites: string[];
   context: string;
   build: boolean;
   large: boolean;
@@ -205,8 +210,8 @@ async function pipeline(sha: string): Promise<Run> {
       ...trusted,
       NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: KEY,
     });
-    if (leg.suite)
-      await step(join(job, leg.suite), ['mise', 'exec', '--', 'pnpm', 'exec', 'playwright', 'install', 'chromium']);
+    for (const suite of leg.suites)
+      await step(join(job, suite), ['mise', 'exec', '--', 'pnpm', 'exec', 'playwright', 'install', 'chromium']);
     const e2e = await step(job, ['mise', 'run', 'e2e', leg.app], trusted);
     large[leg.app] = { build, e2e };
   }
@@ -272,7 +277,7 @@ test('check and test build no app, a suite’s app included, and e2e builds the 
   const dir = await checkout(await gitOk(origin, 'rev-parse', 'HEAD'));
   await step(dir, ['mise', 'run', 'install']);
   for (const task of ['check', 'test']) assert.ok(!(await planned(dir, task)).includes('@acme/web#build'), task);
-  assert.deepEqual(await planned(dir, 'e2e'), ['@acme/web#build', '@acme/web-e2e#e2e']);
+  assert.deepEqual(await planned(dir, 'e2e'), ['@acme/web#build', '@acme/web-e2e#e2e', '@acme/web-e2e2#e2e']);
 });
 
 let first: Run;
@@ -287,7 +292,7 @@ test('the first run gives both apps a large job, publishes each image from the o
     app: 'web',
     hash: '',
     runner: 'ubuntu-latest',
-    suite: 'e2e/web',
+    suites: ['e2e/web', 'e2e/web2'],
     context: 'output',
     build: true,
     large: true,
@@ -353,5 +358,17 @@ test('a change to site alone gives exactly site a large job, and publish builds 
   assert.deepEqual(withJob(run), ['site']);
   assert.equal(run.published.site?.built, true);
   assert.equal(run.published.web?.built, false);
+  assert.equal(run.deployed.unchanged, true, JSON.stringify(run.deployed));
+});
+
+test('a change to a spec of web’s second suite alone gives web a large job, which runs both suites', async () => {
+  const sha = await push('push-5', (dir) => {
+    const spec = join(dir, 'e2e', 'web2', 'specs', 'home.spec.ts');
+    writeFileSync(spec, `${readFileSync(spec, 'utf8')}// the second suite's spec edited, and nothing else\n`);
+  });
+  const run = await pipeline(sha);
+  assert.deepEqual(withJob(run), ['web']);
+  assert.equal([...(run.large.web?.e2e ?? '').matchAll(/\d+ passed \(/g)].length, 2, 'both suites ran');
+  for (const app of ['web', 'site']) assert.equal(run.published[app]?.built, false, app);
   assert.equal(run.deployed.unchanged, true, JSON.stringify(run.deployed));
 });
