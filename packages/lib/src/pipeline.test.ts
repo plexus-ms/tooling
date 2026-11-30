@@ -84,6 +84,10 @@ test('an app repo’s on_push runs test, e2e per app, then publish and deploy, w
     assert.deepEqual(needsOf(publish).sort(), ['e2e', 'test']);
     for (const output of ['apps', 'deploys', 'environment'])
       assert.equal(publish?.with?.[output], `\${{ needs.e2e.outputs.${output} }}`, output);
+    // Run on the default `success()`: an e2e job whose matrix was empty, every large job skipped by its `if`, ends
+    // in success, so publish runs and tags; a large job that failed or was cancelled fails or cancels it, and
+    // publish is skipped (on_push runs of the workflows this replaced show the first; `needs` documents the second).
+    assert.equal(publish?.if, undefined);
     // A newer push cancels test and e2e of the older one, never a publish or a deploy.
     for (const name of ['test', 'e2e']) assert.equal(jobs[name]?.concurrency?.['cancel-in-progress'], true, name);
     assert.notEqual(publish?.concurrency?.['cancel-in-progress'], true);
@@ -174,4 +178,32 @@ test('_publish-deploy.yml publishes on a small runner with the trusted cache, de
       name,
     );
   }
+});
+
+test('_e2e.yml: the plan asks the trusted cache, the large jobs are the apps with work, publish gets every app', () => {
+  const workflow = reusable('_e2e.yml') as ReturnType<typeof reusable> & {
+    on: { workflow_call: { outputs: Record<string, { value: string }> } };
+  };
+  const { plan, e2e, cleanup } = workflow.jobs;
+  // The trusted cache, before the plan, and nothing else of a cache.
+  assert.deepEqual(caches(plan), ['trusted']);
+  const steps = plan?.steps ?? [];
+  const cacheAt = steps.findIndex((s) => s.uses?.endsWith('/.github/actions/turbo-cache'));
+  const planAt = steps.findIndex((s) => /plx-ci plan/.test(s.run ?? ''));
+  assert.ok(cacheAt >= 0 && planAt > cacheAt, 'the cache step precedes the plan');
+  // § 5.3: the plan job builds, checks, tests and installs nothing that could bring an output into its tree.
+  assert.doesNotMatch(runs(plan), /mise run|pnpm (install|i\b)|turbo run/);
+  // The large jobs: the plan's matrix, skipped as a job where it is empty, since an empty matrix is no job.
+  assert.equal(e2e?.if, "${{ needs.plan.outputs.matrix != '[]' }}");
+  assert.equal(
+    (e2e as { strategy?: { matrix?: { include?: string } } }).strategy?.matrix?.include,
+    '${{ fromJSON(needs.plan.outputs.matrix) }}',
+  );
+  assert.match(cleanup?.if ?? '', /needs\.plan\.outputs\.matrix == '\[\]'/);
+  const instances = steps.find((s) => /hybrid create-instances/.test(s.run ?? ''));
+  assert.equal(instances?.env?.MATRIX, '${{ steps.plan.outputs.matrix }}');
+  // Publish fans out over every app, the ones without a large job among them.
+  assert.equal(workflow.on.workflow_call.outputs.apps?.value, '${{ jobs.plan.outputs.apps }}');
+  const publish = reusable('_publish-deploy.yml').jobs.publish;
+  assert.match(publish?.if ?? '', /inputs\.apps != '\[\]'/);
 });
