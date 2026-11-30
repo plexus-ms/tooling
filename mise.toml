@@ -53,15 +53,31 @@ depends = ["install"]
 description = "Build the packages (the collection and the workflows ship as source)"
 run = "turbo run build"
 
-[tasks.verify]
-depends = ["lint", "check", "test", "newborn"]
-description = "Perform all steps that verify code quality"
+[tasks.check]
+depends = ["lint", "check-js", "check-ops", "check-requirements", "check-doctor"]
+description = "Run every static check, executing no test: lint, the packages' types, the workflows, the collection, the citations, the repo contract"
+
+[tasks.test]
+depends = ["check", "install"]
+description = "Run check, then the unit tests of the packages (the roles are exercised by the dogfood tenant's playbook runs, the mounts by its pipelines)"
+usage = 'arg "[package]" help="Package to test (defaults to all)"'
+run = 'turbo run test ${usage_package:+--filter=$usage_package}'
+
+[tasks.e2e]
+depends = ["build"]
+description = "Each template as a newborn: created by plx new from this checkout's build, birth commands included, and its own verbs run (newborns/); it neither checks nor tests this repo"
+# Never a turbo task, so never cached: what it exercises is the network (the
+# tools a newborn installs). The packages of this workspace are packed once and
+# served to the newborns by a registry of the run's own, so a newborn runs the
+# plx being cut, also where its version is not on npm yet (newborns/helpers.ts).
+env = { NEWBORN_TARBALLS = "{{config_root}}/node_modules/.cache/newborn-tarballs" }
+run = ["node newborns/pack.ts", "node --test newborns/*.test.ts"]
 
 # The upstream's verb (§ 1.5 PLX)
 
 [tasks.ship]
-depends = ["build", "newborn"]
-description = "Cut the version from this checkout's own build, after every template has passed as a newborn: plx-dev ship over the workspace this checkout sits in (plexus-ms/tooling under it)"
+depends = ["build", "e2e"]
+description = "Cut the version from this checkout's own build, after every template has passed as a newborn (e2e): plx-dev ship over the workspace this checkout sits in (plexus-ms/tooling under it)"
 # Never a published package: the tool that releases the version is the code at
 # main, built here, so it cannot lag behind the release it cuts. Flags follow
 # `--`: `mise ship -- -n` previews, `mise ship -- -y` runs unattended.
@@ -84,21 +100,6 @@ flag "--write" help="Apply safe fixes and formatting in place"
 arg "<paths>" var=#true default="." help="Files or directories to lint (defaults to the whole repo)"
 '''
 run = "biome check ${usage_write:+--write} --no-errors-on-unmatched $usage_paths"
-
-[tasks.check]
-depends = ["lint", "check-js", "check-ops", "check-requirements", "check-doctor"]
-description = "Run every static check, executing no test: lint, the packages' types, the workflows, the collection, the citations, the repo contract"
-
-[tasks.newborn]
-depends = ["build"]
-description = "Each template as a newborn: created by plx new from this checkout's build, birth commands included, and its own verify run (newborns/)"
-hide = true
-# Never a turbo task, so never cached: what it exercises is the network (the
-# tools a newborn installs). The packages of this workspace are packed once and
-# served to the newborns by a registry of the run's own, so a newborn runs the
-# plx being cut, also where its version is not on npm yet (newborns/helpers.ts).
-env = { NEWBORN_TARBALLS = "{{config_root}}/node_modules/.cache/newborn-tarballs" }
-run = ["node newborns/pack.ts", "node --test newborns/*.test.ts"]
 
 [tasks.check-js]
 depends = ["install"]
@@ -149,9 +150,3 @@ run = [
 # puts the four plexus.* collections there and installs what their galaxy.yml
 # files depend on, which no other path would supply.
 env = { ANSIBLE_HOME = "{{config_root}}/.ansible", ANSIBLE_COLLECTIONS_PATH = "{{config_root}}/.ansible/collections" }
-
-[tasks.test]
-depends = ["install"]
-description = "Run tests on the packages (the roles are exercised by the dogfood tenant's playbook runs, the mounts by its pipelines)"
-usage = 'arg "[package]" help="Package to test (defaults to all)"'
-run = 'turbo run test ${usage_package:+--filter=$usage_package}'
