@@ -167,7 +167,7 @@ async function pipeline(sha: string): Promise<Run> {
   const publishJob = await checkout(sha);
   const publishOut = await step(
     publishJob,
-    ['mise', 'exec', CRANE, '--', 'plx-ci', '--json', 'publish', leg.app, leg.hash, sha],
+    ['mise', 'exec', CRANE, '--', 'plx-ci', '--json', 'publish', leg.app, leg.hash, sha, '--context', leg.context],
     { ...ci, NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: KEY },
   );
   const published = JSON.parse(publishOut.slice(publishOut.indexOf('{\n')));
