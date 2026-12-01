@@ -86,7 +86,8 @@ if [ -n "${usage_name:-}" ]; then
   [ -n "$dir" ] || { echo "test: no package $usage_name under packages/" >&2; exit 1; }
 fi
 mise run check ${usage_name:+"$usage_name"}
-turbo run test ${dir:+--filter="{./$dir}"}
+# Below a directory of the run's own on disk, which it removes (newborns/scratch.ts).
+node newborns/scratch.ts turbo run test ${dir:+--filter="{./$dir}"}
 '''
 
 [tasks.e2e]
@@ -98,7 +99,9 @@ usage = 'arg "[name]" hide=#true'
 # served to the newborns by a registry of the run's own, so a newborn runs the
 # plx being cut, also where its version is not on npm yet (newborns/helpers.ts).
 env = { NEWBORN_TARBALLS = "{{config_root}}/node_modules/.cache/newborn-tarballs" }
-run = ["node newborns/pack.ts", "node --test newborns/*.test.ts"]
+# Every file of a run, and all they start, write below one directory of the
+# run's own on disk, which it removes (newborns/scratch.ts).
+run = ["node newborns/pack.ts", "node newborns/scratch.ts node --test newborns/*.test.ts"]
 
 # The upstream's verb (§ 1.5 PLX)
 
