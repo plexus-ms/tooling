@@ -5,6 +5,35 @@
 # that the service answers once this file has run, and restarted by what is
 # on disk rather than by what this run changed, so that a run that failed
 # halfway leaves no daemon behind its files.
+
+# A bridge that takes a network the host is in, or its gateway, takes the host off that network.
+# The guard reads the kernel through `ip -j`, since Ansible's facts hold the default route alone and are as old as their gathering.
+# It runs before anything changes, in a dry run too.
+- name: Find what the bridge's subnet would take from the host
+  ansible.builtin.script:
+    cmd: ci-buildkit-subnet {{ actions_runners_buildkit_subnet | quote }}
+  register: actions_runners_buildkit_subnet_check
+  changed_when: false
+  failed_when: actions_runners_buildkit_subnet_check.rc not in [0, 2]
+  check_mode: false
+
+# Status 2 is a value the script refuses, its reason on stderr.
+- name: Refuse a value that names no subnet for the bridge
+  when: actions_runners_buildkit_subnet_check.rc == 2
+  ansible.builtin.fail:
+    msg: "{{ actions_runners_buildkit_subnet_check.stderr | trim }}"
+
+- name: Refuse a subnet that would take a network or gateway of the host
+  vars:
+    overlaps: "{{ (actions_runners_buildkit_subnet_check.stdout | from_json).overlaps }}"
+  when: overlaps | length > 0
+  ansible.builtin.fail:
+    msg: >-
+      The BuildKit bridge buildkit0 would take {{ actions_runners_buildkit_subnet }},
+      which overlaps what the host uses: {{ overlaps | join(', ') }}.
+      Such a bridge cuts the host off those networks.
+      Set actions_runners_buildkit_subnet to a network the host has no address in, no route to and no gateway in.
+
 - name: Which buildkitd is installed
   ansible.builtin.command:
     cmd: /usr/local/bin/buildkitd --version
@@ -84,9 +113,7 @@
       [worker.oci]
         enabled = true
         networkMode = "bridge"
-      {% if actions_runners_buildkit_subnet %}
         bridgeSubnet = "{{ actions_runners_buildkit_subnet }}"
-      {% endif %}
         gc = true
         maxUsedSpace = "{{ actions_runners_buildkit_cache_max }}"
         defaultCgroupParent = "system.slice/ci-buildkit.service"
@@ -149,6 +176,28 @@
   register: actions_runners_buildkit_newer
   changed_when: false
   check_mode: false
+
+# buildkitd does not readdress a bridge that exists, and fails to start on one of another subnet.
+# The bridge outlives a stop of the service, so a changed subnet takes the old bridge away first.
+- name: Delete a bridge of another subnet
+  when: (actions_runners_buildkit_subnet_check.stdout | from_json).stale
+  block:
+    # The unit is missing only in a dry run on a host that has none yet, as for the start below.
+    - name: Stop the BuildKit service on a bridge of another subnet
+      when: not (ansible_check_mode and actions_runners_buildkit_unit is changed)
+      ansible.builtin.systemd_service:
+        name: ci-buildkit.service
+        state: stopped
+
+    # A bridge gone since the guard read it is what this task is for.
+    - name: Delete the bridge of another subnet
+      ansible.builtin.command:
+        cmd: ip link delete buildkit0
+      register: actions_runners_buildkit_bridge_deleted
+      changed_when: actions_runners_buildkit_bridge_deleted.rc == 0
+      failed_when: >-
+        actions_runners_buildkit_bridge_deleted.rc != 0
+        and 'Cannot find device' not in actions_runners_buildkit_bridge_deleted.stderr
 
 # A dry run writes nothing, so there what this run would change stands in
 # for the files; and it has no unit to look up while the unit is new.
