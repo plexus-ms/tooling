@@ -117,6 +117,7 @@ export {
   parseMarkerConfig,
   RESERVED_KEYS,
   reasonGiven,
+  removeMarkerKeys,
   setMarkerKeys,
   splitFrontmatter,
 } from './marker.ts';

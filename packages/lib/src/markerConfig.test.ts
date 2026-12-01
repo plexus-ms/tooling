@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseMarkerConfig, RESERVED_KEYS, setMarkerKeys } from './index.ts';
+import { parseMarkerConfig, RESERVED_KEYS, removeMarkerKeys, setMarkerKeys } from './index.ts';
 
 test('parseMarkerConfig reads version, templates and deviations, and every other key as an answer', () => {
   const text = [
@@ -257,4 +257,85 @@ test('setMarkerKeys sets a key beside a key that is not a scalar', () => {
   const text = '---\n[x]: 1\nb: 2\n---\n';
   assert.equal(setMarkerKeys(text, { b: 3 }), '---\n[x]: 1\nb: 3\n---\n');
   assert.equal(setMarkerKeys(text, { templates: ['t'], c: 4 }), '---\ntemplates: [t]\n[x]: 1\nb: 2\nc: 4\n---\n');
+});
+
+test('removeMarkerKeys takes out the entry of each key it removes, and every other byte stays: comments, spacing, the body', () => {
+  const body = ['', '- `PLX-Repo/Verbs`: a reason.', '', '---', 'ci_registry: in the body, not frontmatter.', ''];
+  const text = [
+    '---',
+    '# Written by hand; plx keeps what it does not remove.',
+    'version:   "0.131.0"   # moved by plx update only',
+    'templates:',
+    '    - repo-turbo   # the base',
+    '',
+    '# the registry, decided once',
+    'ci_registry:    own     # our own',
+    '',
+    "tenant:   'acme'",
+    'deviations: [ PLX-Repo/Verbs ]   # see below',
+    '---',
+    ...body,
+  ].join('\n');
+  assert.equal(
+    removeMarkerKeys(text, ['ci_registry']),
+    [
+      '---',
+      '# Written by hand; plx keeps what it does not remove.',
+      'version:   "0.131.0"   # moved by plx update only',
+      'templates:',
+      '    - repo-turbo   # the base',
+      '',
+      '# the registry, decided once',
+      '',
+      "tenant:   'acme'",
+      'deviations: [ PLX-Repo/Verbs ]   # see below',
+      '---',
+      ...body,
+    ].join('\n'),
+    'the comment above the key and the blank lines around it stay; the comment on its line goes with it',
+  );
+  assert.equal(removeMarkerKeys(text, ['absent']), text, 'a key the marker lacks: nothing to take out');
+  assert.equal(removeMarkerKeys(text, []), text);
+});
+
+test('removeMarkerKeys takes out a value written over several lines whole, and nothing after it', () => {
+  const list = '---\na: 1\nextra:\n  - x\n  # inside\n  - y\n# about b\nb: 2\n---\n';
+  assert.equal(removeMarkerKeys(list, ['extra']), '---\na: 1\n# about b\nb: 2\n---\n', 'a block list');
+  const block = '---\na: 1\nnote: |\n  one\n  two\n\nb: 2\n---\n';
+  assert.equal(removeMarkerKeys(block, ['note']), '---\na: 1\n\nb: 2\n---\n', 'a block scalar');
+  const folded = '---\nnote: >-\n  one\n  two\nb: 2\n---\n';
+  assert.equal(removeMarkerKeys(folded, ['note']), '---\nb: 2\n---\n', 'a folded one');
+  const flow = '---\nextra: [1,\n  2] # c\nb: 2\n---\n';
+  assert.equal(removeMarkerKeys(flow, ['extra']), '---\nb: 2\n---\n', 'a flow list over two lines');
+  const plain = '---\nnote: some\n  continued\nb: 2\n---\n';
+  assert.equal(removeMarkerKeys(plain, ['note']), '---\nb: 2\n---\n', 'a plain scalar over two lines');
+  const map = '---\nextra:\n  x: 1\n  y: [2]\nb: 2\n---\n';
+  assert.equal(removeMarkerKeys(map, ['extra']), '---\nb: 2\n---\n', 'a block mapping');
+  const empty = '---\na:\n# about b\nb: 2\n---\n';
+  assert.equal(removeMarkerKeys(empty, ['a']), '---\n# about b\nb: 2\n---\n', 'a key without a value');
+});
+
+test('removeMarkerKeys takes out the last key and the only key, and keeps the line breaks of the page', () => {
+  assert.equal(removeMarkerKeys('---\na: 1\nb: [2]\n---\nbody\n', ['b']), '---\na: 1\n---\nbody\n');
+  assert.equal(removeMarkerKeys('---\nb:\n  - 2\n---\n', ['b']), '---\n---\n', 'the only key');
+  assert.equal(removeMarkerKeys('---\r\na: 1\r\nb: 2\r\nc: 3\r\n---\r\n', ['b']), '---\r\na: 1\r\nc: 3\r\n---\r\n');
+  assert.equal(
+    removeMarkerKeys('---\n  a: 1\n  b: 2\n---\n', ['a', 'b']),
+    '---\n---\n',
+    'two keys of an indented frontmatter',
+  );
+  assert.deepEqual(parseMarkerConfig(removeMarkerKeys('---\nversion: 0.1.0\nx: 1\n---\n', ['x'])).answers, {});
+});
+
+test('removeMarkerKeys removes no reserved key, and refuses what it cannot take out without guessing', () => {
+  for (const key of RESERVED_KEYS)
+    assert.throws(() => removeMarkerKeys(`---\n${key}: [a]\n---\n`, [key]), new RegExp(`\`${key}\` is reserved`));
+  assert.throws(() => removeMarkerKeys('# just prose', ['a']), /no frontmatter/);
+  assert.throws(() => removeMarkerKeys('---\n{a: 1}\n---\n', ['a']), /block mapping/);
+  assert.throws(() => removeMarkerKeys('---\na: 1\n...\n---\n', ['a']), /`\.\.\.`/);
+  assert.throws(() => removeMarkerKeys('---\n? a\n: 1\n---\n', ['a']), /`a` is not written as `a: value`/);
+  assert.throws(() => removeMarkerKeys('---\n&k a: 1\n---\n', ['a']), /`a` is not written as `a: value`/);
+  assert.throws(() => removeMarkerKeys('---\na: &x [1]\nb: *x\n---\n', ['a']), /`a` carries the anchor `x`/);
+  assert.equal(removeMarkerKeys('---\na: &x [1]\nb: *x\n---\n', ['b']), '---\na: &x [1]\n---\n', 'an alias goes');
+  assert.equal(removeMarkerKeys('---\na: !!str 1\nb: 2\n---\n', ['a']), '---\nb: 2\n---\n', 'a tagged value goes');
 });

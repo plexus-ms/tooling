@@ -41,6 +41,9 @@
 // one splice with its defaults, read when the plan is made: a write of its own
 // before or after would be lost to the other. It is written whether or not the
 // root renders anything or is merged, since every site of the repo moves to it.
+// The answers a caller names for removal (`update`, never `apply`: those no
+// template asks any more, update.ts) are taken out in the same splice
+// (`removeMarkerKeys`), which leaves every other byte as it was.
 //
 // Performing a plan writes the merges, each site's in turn, then the markers.
 // A conflicted path is left in the file between the engine's markers, or kept
@@ -62,7 +65,7 @@ import { loadTemplate, readTemplate } from './bundled.ts';
 import type { Context } from './context.ts';
 import { type Plan, write } from './effects.ts';
 import { engine } from './engine.ts';
-import { MARKER_FILE, setMarkerKeys } from './marker.ts';
+import { MARKER_FILE, removeMarkerKeys, setMarkerKeys } from './marker.ts';
 
 /** Templates, by name below a root, and the answers to render them with. */
 export interface Source {
@@ -111,6 +114,8 @@ export interface SyncOptions {
   siblings?: readonly { dir: string; templates: readonly string[]; answers: Answers }[];
   /** The version to write into the root marker, which must be among the sites; none: the version is left as it is. */
   version?: string;
+  /** The answers to take out of the markers, by site directory, each among the sites; none: every key stays. */
+  remove?: Readonly<Record<string, readonly string[]>>;
 }
 
 /** What planning decided for one site. */
@@ -242,13 +247,16 @@ export async function planSync(
   const dropped: Record<string, string[]> = {};
   if (options.version !== undefined && !rootEntry)
     throw new Error('the version goes into the root marker, and the root is not among the sites');
+  const strays = Object.keys(options.remove ?? {}).filter((dir) => !rendered.some((r) => r.site.dir === dir));
+  if (strays.length > 0) throw new Error(`answers to remove from ${strays.join(', ')}, which is among no site`);
   for (const entry of rendered) {
     const { dir, contextOnly } = entry.site;
     const defaults = contextOnly ? {} : defaultsOf(entry);
     const keys = { ...defaults, ...(dir === '.' && options.version !== undefined ? { version: options.version } : {}) };
-    if (Object.keys(keys).length > 0) {
+    const removed = options.remove?.[dir] ?? [];
+    if (Object.keys(keys).length > 0 || removed.length > 0) {
       const path = join(repo, dir, MARKER_FILE);
-      markers.push(write(path, setMarkerKeys(await ctx.readFile(path), keys)));
+      markers.push(write(path, removeMarkerKeys(setMarkerKeys(await ctx.readFile(path), keys), removed)));
     }
     if (contextOnly) continue;
     const plan = await planMerge(join(repo, dir), entry.old, entry.new);
