@@ -203,7 +203,10 @@ if (import.meta.main) {
     release(dir);
     process.exit(127);
   });
-  child.on('exit', (code, signal) => {
+  child.on('exit', async (code, signal) => {
+    // An interrupted test file ends what it started within its grace (helpers.ts): it is given that, and a little more.
+    for (const end = Date.now() + 15_000; used(dir) && Date.now() < end; )
+      await new Promise((resolve) => setTimeout(resolve, 250));
     release(dir);
     process.exitCode = code ?? 128 + (signal ? os.signals[signal] : 0);
   });

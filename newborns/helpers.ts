@@ -70,21 +70,33 @@ import { type Registry, startRegistry } from './registry.ts';
 import { claim, keep, onStoreFilesystem, ours, release, root } from './scratch.ts';
 
 /**
- * The process groups of the commands still running. A test file that is
- * interrupted (Ctrl-C reaches it, not them, as each leads a group of its own)
- * kills them as it exits, so that none runs on in the run's directory and
- * keeps it from being removed.
+ * The process groups of the commands still running, each with its end. A
+ * Ctrl-C reaches a test file and not its commands, as each leads a group of
+ * its own: an interrupted test file hands the signal on to them, as a Ctrl-C
+ * would have, waits up to GRACE for them to end, and kills what is left, so
+ * that nothing runs on in the run's directory and keeps it from being removed.
  */
-const running = new Set<number>();
-const killRunning = () => {
-  for (const pid of running)
+const running = new Map<number, Promise<unknown>>();
+const GRACE = 10_000;
+process.on('exit', () => {
+  for (const pid of running.keys())
     try {
       process.kill(-pid, 'SIGKILL');
     } catch {}
-};
-process.on('exit', killRunning);
+});
+let interrupted = false;
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
-  process.on(signal, () => process.exit(128 + osConstants.signals[signal]));
+  process.on(signal, async () => {
+    if (interrupted) return;
+    interrupted = true;
+    for (const pid of running.keys())
+      try {
+        process.kill(-pid, signal);
+      } catch {}
+    const grace = new Promise((resolve) => setTimeout(resolve, GRACE).unref());
+    await Promise.race([Promise.all(running.values()), grace]);
+    process.exit(128 + osConstants.signals[signal]);
+  });
 
 if (!ours(process.env.TMPDIR, root())) {
   const dir = claim(process.pid);
@@ -148,7 +160,6 @@ export interface Launched {
  */
 export function launch(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Launched {
   const child = spawn(command, args, { cwd, env: cleanEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-  if (child.pid) running.add(child.pid);
   let output = '';
   const collect = (chunk: Buffer) => {
     output += chunk;
@@ -169,6 +180,7 @@ export function launch(command: string, args: string[], cwd: string, env: NodeJS
     });
     child.on('close', resolve);
   });
+  if (child.pid) running.set(child.pid, closed);
   return { pid: child.pid, output: () => output, kill, closed };
 }
 
