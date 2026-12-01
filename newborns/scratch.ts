@@ -269,7 +269,8 @@ if (import.meta.main) {
   });
   child.on('exit', async (code, signal) => {
     // An interrupted test file ends what it started within its grace (helpers.ts): it is given that, and a little more.
-    for (const end = Date.now() + 15_000; !hurry && used(dir) && Date.now() < end; )
+    // After a second signal, only the moment the killed processes take to go.
+    for (const start = Date.now(); used(dir) && Date.now() < start + (hurry ? 2000 : 15_000); )
       await new Promise((resolve) => setTimeout(resolve, 250));
     release(dir);
     // Ended by a signal: the first this run was sent, which a second only hurried.
