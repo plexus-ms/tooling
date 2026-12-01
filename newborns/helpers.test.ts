@@ -51,27 +51,31 @@ test('what a command that succeeded started is killed with it', async () => {
   assert.equal(alive(grandchild), false);
 });
 
-test('a test file interrupted as by Ctrl-C kills what its commands started, so that nothing holds on to the run’s directory', async () => {
-  // A test file of its own, whose command runs on in a process group of its own, as every command of a newborn test does.
+test('a test file interrupted as by Ctrl-C ends what its commands and servers started, so that nothing holds on to the run’s directory', async () => {
+  // A test file of its own, whose command and server run on in process groups of their own, as a newborn test's do.
   const file = [
-    "import { launch } from './helpers.ts';",
+    "import { spawn } from 'node:child_process';",
+    "import { adopt, launch } from './helpers.ts';",
     "const run = launch('sh', ['-c', 'echo $$; exec sleep 30'], process.cwd(), {});",
-    'const wait = setInterval(() => { if (run.output()) { console.log(run.output().trim()); clearInterval(wait); } }, 20);',
+    "const server = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });",
+    'adopt(server);',
+    'const wait = setInterval(() => { if (run.output()) { console.log([run.output().trim(), server.pid].join(" ")); clearInterval(wait); } }, 20);',
     'setTimeout(() => {}, 30_000);',
   ].join('\n');
   const child = spawn(process.execPath, ['--input-type=module', '-e', file], {
     cwd: import.meta.dirname,
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  const command = await new Promise<number>((resolve) =>
-    child.stdout.on('data', (chunk) => resolve(Number(String(chunk).trim()))),
+  const pids = await new Promise<number[]>((resolve) =>
+    child.stdout.on('data', (chunk) => resolve(String(chunk).trim().split(' ').map(Number))),
   );
-  assert.ok(alive(command));
+  assert.equal(pids.length, 2);
+  for (const pid of pids) assert.ok(alive(pid));
   const ended = new Promise((resolve) => child.on('exit', (code, signal) => resolve(code ?? signal)));
   child.kill('SIGINT');
   assert.equal(await ended, 130);
   await new Promise((resolve) => setTimeout(resolve, 100));
-  assert.equal(alive(command), false, 'the command is killed with the file');
+  for (const pid of pids) assert.equal(alive(pid), false, `${pid} ended with the file`);
 });
 
 test('a command prints the same plain text whether or not the run has a terminal', async () => {
