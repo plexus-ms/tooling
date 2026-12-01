@@ -32,6 +32,13 @@
 // package built here: mise installs those, into scratch. Nothing is written to
 // the user's `~/.npmrc` or mise configuration.
 //
+// Where. Every newborn lies in the run's directory of scratch.ts, which is on
+// disk and on the filesystem of the user's pnpm store, so that pnpm hard-links
+// a newborn's packages from that store (none of them built here: the
+// registry passes those it does not hold to npm), and which everything the
+// run starts gets as TMPDIR. `mise run e2e` makes it; a test file run by hand
+// makes its own here, and removes it when it exits.
+//
 // Remote cache. A newborn's verbs reach no Turbo remote cache unless its test
 // names the server (PLX_TURBO_SHARED, PLX_TURBO_TRUSTED, read by repo-turbo's
 // turbow): never the server the user's machine may run on its fixed port, and
@@ -60,6 +67,13 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { PUBLISHED, pack } from './pack.ts';
 import { type Registry, startRegistry } from './registry.ts';
+import { claim, onStoreFilesystem, ours, release, root } from './scratch.ts';
+
+if (!ours(process.env.TMPDIR, root())) {
+  const dir = claim(process.pid);
+  process.env.TMPDIR = dir;
+  process.on('exit', () => release(dir));
+}
 
 const WORKSPACE = join(import.meta.dirname, '..');
 
@@ -331,6 +345,9 @@ export async function born(
 ): Promise<string> {
   const ran = await plxNew(dir, templates, answers, env);
   if (!ran.ok) throw new Error(`plx new ${templates.join(' ')} failed:\n${ran.output}`);
+  // pnpm's warning when it copies into a store of the filesystem's own: where the run is on the user's store's, never.
+  if (onStoreFilesystem(dir) && /cannot be hard linked from it/.test(ran.output))
+    throw new Error(`plx new ${templates.join(' ')}: pnpm does not hard-link from the user's store:\n${ran.output}`);
   return dir;
 }
 
