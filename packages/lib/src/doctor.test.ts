@@ -122,14 +122,6 @@ const FAILING: Record<string, { unit: (deviations?: string[]) => Facts; problem:
     unit: () => repo({ marker: { problem: 'PLEXUS.md: no frontmatter: expected a `---` block at the top' } }),
     problem: /^PLEXUS\.md: no frontmatter/,
   },
-  'PLX-Repo/Verbs': {
-    unit: (deviations = []) =>
-      repo({
-        tasks: { names: VERBS.filter((v) => v !== 'build') },
-        marker: { declaration: { deviations, body: reasoned(deviations) } },
-      }),
-    problem: /^no root mise task `build`: add one, a no-op that passes/,
-  },
   'PLX-Repo/Hooks': {
     unit: (deviations = []) =>
       repo({
@@ -137,6 +129,14 @@ const FAILING: Record<string, { unit: (deviations?: string[]) => Facts; problem:
         marker: { declaration: { deviations, body: reasoned(deviations) } },
       }),
     problem: /^hk\.pkl wires no `pre-push` hook$/,
+  },
+  'PLX-Repo/Verbs': {
+    unit: (deviations = []) =>
+      repo({
+        tasks: { names: VERBS.filter((v) => v !== 'build') },
+        marker: { declaration: { deviations, body: reasoned(deviations) } },
+      }),
+    problem: /^no root mise task `build`: add one, a no-op that passes/,
   },
   'PLX-App/Marker': {
     unit: (d) => app(undefined, {}, d),
