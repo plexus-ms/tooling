@@ -47,6 +47,23 @@ test('what a command that succeeded started is killed with it', async () => {
   assert.equal(alive(grandchild), false);
 });
 
+test('a command prints the same plain text whether or not the run has a terminal', async () => {
+  // In a terminal, node --test gives each test file FORCE_COLOR=1; without one it gives none.
+  const colouring = ['-e', "console.log(require('node:util').styleText('green', '2 passed'))"];
+  const before = process.env.FORCE_COLOR;
+  try {
+    delete process.env.FORCE_COLOR;
+    const without = await tryRun('node', colouring, tmpdir());
+    process.env.FORCE_COLOR = '1';
+    const within = await tryRun('node', colouring, tmpdir());
+    assert.equal(without.output, '2 passed\n');
+    assert.equal(within.output, without.output);
+  } finally {
+    if (before === undefined) delete process.env.FORCE_COLOR;
+    else process.env.FORCE_COLOR = before;
+  }
+});
+
 /** A workspace of the four published packages at `version`, and templates that pin the plx at the given versions. */
 function workspace(version: string, pins: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), 'plx-newborn-test-'));
