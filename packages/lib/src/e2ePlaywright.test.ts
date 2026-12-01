@@ -54,33 +54,37 @@ test('check type-checks the suite, running no test, with the TypeScript, the nod
     assert.equal(manifest.devDependencies[name], app.devDependencies[name], name);
 });
 
-test("tsconfig.json extends the app's base, so that what a spec imports of the app is read as the app reads it", async () => {
+test("tsconfig.json extends the app's own tsconfig.json, through the suite's workspace link to the app, and maps no alias of its own", async () => {
+  const config = jsonc(textOf(await render({ app: '@acme/shop' }), 'tsconfig.json'));
+  // Not the package's name: TypeScript would resolve it through the app's exports, which need not export the file.
+  assert.equal(config.extends, './node_modules/@acme/shop/tsconfig.json');
+  // The app's own options, its paths, target, lib and jsx among them, are the app's; the suite sets only its own.
+  assert.equal(config.compilerOptions.paths, undefined);
+  assert.equal(config.compilerOptions.target, undefined);
+});
+
+test("the app's tsconfig.json, which a suite extends, is at the app's root as app-nextjs renders it", async () => {
+  assert.ok(pathsOf(await appRender()).includes('tsconfig.json'));
+});
+
+test("tsconfig.json overrides only what is the suite's: its files, no emit and no build info, no editor plugin of the app's, the .ts imports, node's types", async () => {
   const config = jsonc(textOf(await render(), 'tsconfig.json'));
-  assert.equal(config.extends, jsonc(textOf(await appRender(), 'tsconfig.json')).extends);
-  // The specs, setup.ts, run.ts and playwright.config.ts.
+  // The specs, setup.ts, run.ts and playwright.config.ts; include and exclude are never inherited.
   assert.deepEqual(config.include, ['**/*.ts']);
-  // The setup runs in node; run.ts imports setup.ts by its .ts name, which Playwright resolves.
-  const { paths, ...rest } = config.compilerOptions;
-  assert.deepEqual(rest, { allowImportingTsExtensions: true, types: ['node'] });
+  assert.deepEqual(config.exclude, ['node_modules']);
+  assert.deepEqual(config.compilerOptions, {
+    noEmit: true,
+    // tsc 6 reused its build info across a change of the extended config's target alone, both ways (tried).
+    incremental: false,
+    plugins: [],
+    allowImportingTsExtensions: true,
+    types: ['node'],
+  });
 });
 
-test("tsconfig.json maps the app's own aliases into the app, through the suite's workspace dependency on it", async () => {
-  const app = jsonc(textOf(await appRender(), 'tsconfig.json')).compilerOptions.paths;
-  const suite = jsonc(textOf(await render({ app: '@acme/shop' }), 'tsconfig.json')).compilerOptions.paths;
-  // Each of the app's targets, relative to the app, as the app's directory is linked into the suite's node_modules.
-  const mapped = Object.fromEntries(
-    Object.entries(app as Record<string, string[]>).map(([alias, targets]) => [
-      alias,
-      targets.map((target) => target.replace(/^\.\//, './node_modules/@acme/shop/')),
-    ]),
-  );
-  assert.deepEqual(suite, mapped);
-  assert.deepEqual(suite, { '@/*': ['./node_modules/@acme/shop/src/*'] });
-});
-
-test('tsconfig.json says where a repo puts the aliases of an app that has others, and that the file is merged on update', async () => {
+test('tsconfig.json says whose options it reads, and that plx update merges it', async () => {
   const text = textOf(await render(), 'tsconfig.json');
-  assert.match(text, /paths/);
+  assert.match(text, /the app's own/);
   assert.match(text, /plx update merges/);
 });
 
