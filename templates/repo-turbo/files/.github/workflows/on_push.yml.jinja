@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   test:
-    uses: plexus-ms/tooling/.github/workflows/_check.yml@0.134.0
+    uses: plexus-ms/tooling/.github/workflows/_check.yml@0.134.1
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
       tasks: test{% endraw %}{% if private_packages_scope %}
@@ -37,7 +37,7 @@ jobs:
 
   publish:
     needs: test
-    uses: plexus-ms/tooling/.github/workflows/_publish-package.yml@0.134.0
+    uses: plexus-ms/tooling/.github/workflows/_publish-package.yml@0.134.1
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
       registry: {% endraw %}{{ package_registry }}{% raw %}
@@ -64,7 +64,7 @@ jobs:
     concurrency:
       group: on_push-test-${{ github.ref }}
       cancel-in-progress: true
-    uses: plexus-ms/tooling/.github/workflows/_check.yml@0.134.0
+    uses: plexus-ms/tooling/.github/workflows/_check.yml@0.134.1
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}{% endraw %}{% if private_packages_scope %}
       private-packages: true{% endif %}{% raw %}
@@ -76,7 +76,7 @@ jobs:
     concurrency:
       group: on_push-test-${{ github.ref }}
       cancel-in-progress: true
-    uses: plexus-ms/tooling/.github/workflows/_e2e.yml@0.134.0
+    uses: plexus-ms/tooling/.github/workflows/_e2e.yml@0.134.1
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
       deploy: true
@@ -97,7 +97,7 @@ jobs:
       contents: write
       packages: write
       actions: read{% endraw %}{% endif %}{% raw %}
-    uses: plexus-ms/tooling/.github/workflows/_publish-deploy.yml@0.134.0
+    uses: plexus-ms/tooling/.github/workflows/_publish-deploy.yml@0.134.1
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
       overlay: {% endraw %}{{ ci_overlay }}{% raw %}
