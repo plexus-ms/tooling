@@ -40,7 +40,17 @@ export function fakeIo(tree: Tree, git: FakeExec = () => undefined, other: Recor
       if (typeof node !== 'string') throw new Error(`no file ${path}`);
       return node;
     },
-    writeFile: async () => {},
+    // A write lands in the tree, where a later read finds it.
+    writeFile: async (path, content) => {
+      const parts = path.split('/').filter(Boolean);
+      const name = parts.pop() ?? '';
+      let node = tree;
+      for (const part of parts) {
+        node[part] ??= {};
+        node = node[part] as Tree;
+      }
+      node[name] = content;
+    },
     readDir: async (path) => {
       const node = at(path);
       if (typeof node !== 'object') throw new Error(`no directory ${path}`);
