@@ -57,6 +57,19 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - uses: docker/setup-buildx-action@v4
+      # Every command a job's step runs in the image is on its PATH, shown in
+      # a container of the image before anything is pushed
+      # (tests/runner-image-commands.sh); the push below builds from the
+      # builder's cache of this build.
+      - name: Build for the check
+        uses: docker/build-push-action@v7
+        with:
+          context: ansible/ci/roles/actions_runners/files/ci-runner
+          platforms: linux/amd64
+          load: true
+          tags: ci-runner:check
+      - name: The commands the jobs run are in the image
+        run: ./tests/runner-image-commands.sh ci-runner:check
       - name: Build and push
         id: push
         uses: docker/build-push-action@v7
