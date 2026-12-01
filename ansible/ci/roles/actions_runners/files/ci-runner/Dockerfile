@@ -28,8 +28,13 @@
 #   packages         git for actions/checkout, jq, unzip, zstd for the cache
 #                    actions, xz and bzip2 for archives mise unpacks,
 #                    libatomic1 for a node 26 mise installs, openssl, by
-#                    which Prisma picks its engine at build time, and the
-#                    libraries a Chromium needs, as Playwright lists them
+#                    which Prisma picks its engine at build time,
+#                    openssh-client for the deploy's ssh-agent, ssh-add and
+#                    ssh, and the libraries a Chromium needs, as Playwright
+#                    lists them
+#
+# tests/runner-image-commands.sh lists every command a job's step runs here,
+# each with the package or step of this file that brings it.
 #
 # A repo's own pin of a tool wins once the job has run `mise install`: mise.toml
 # here is the lowest of mise's configs, its tools sit in mise's system
@@ -70,7 +75,7 @@ ENV RUNNER_MANUALLY_TRAP_SIG=1 ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=1
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      bzip2 ca-certificates curl git gnupg jq libatomic1 openssl sudo unzip xz-utils zstd \
+      bzip2 ca-certificates curl git gnupg jq libatomic1 openssh-client openssl sudo unzip xz-utils zstd \
  && rm -rf /var/lib/apt/lists/*
 
 # renovate: datasource=github-releases depName=actions/runner

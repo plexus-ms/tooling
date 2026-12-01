@@ -174,7 +174,7 @@ hide = true
 run = "pnpm plx doctor"
 
 [tasks.check-ops]
-description = "actionlint over the workflows; ansible-lint over the collections (their Galaxy dependencies installed on first use), a syntax check of their playbooks and of a playbook that lists every role; the runner image on the apps' runtime base; what each size of slot mounts, that every slot is told where the BuildKit service listens, and what the guard of its bridge finds on a host"
+description = "actionlint over the workflows; ansible-lint over the collections (their Galaxy dependencies installed on first use), a syntax check of their playbooks and of a playbook that lists every role; the runner image on the apps' runtime base and with every command a job's step runs; what each size of slot mounts, that every slot is told where the BuildKit service listens, and what the guard of its bridge finds on a host"
 hide = true
 run = [
     'actionlint',
@@ -184,6 +184,7 @@ run = [
     'ansible-playbook --syntax-check -i tests/inventory.yml plexus.platform.playbook plexus.infrastructure.playbook plexus.ci.playbook',
     './tests/all-roles-listed.sh',
     './tests/runner-image-base.sh',
+    './tests/runner-image-commands.sh',
     './tests/runner-slot-mounts.sh',
     './tests/runner-slot-buildkit.sh',
     './tests/buildkit-subnet.sh',
