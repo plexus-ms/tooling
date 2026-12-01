@@ -18,12 +18,14 @@ import { CHOICES, distinct } from './testing/shapes.ts';
 const WORKFLOWS = join(import.meta.dirname, '..', '..', '..', '.github', 'workflows');
 
 interface Step {
+  id?: string;
   name?: string;
   uses?: string;
   if?: string;
   run?: string;
   with?: Record<string, unknown>;
   env?: Record<string, string>;
+  'continue-on-error'?: unknown;
 }
 interface Job {
   uses?: string;
@@ -161,6 +163,54 @@ test('_e2e.yml plans, then per app builds the app and runs its suites on a large
   assert.equal(browser?.env?.SUITES, "${{ join(matrix.suites, ' ') }}");
   assert.match(browser?.run ?? '', /for suite in \$SUITES; do/);
   assert.deepEqual(needsOf(jobs.cleanup).sort(), ['e2e', 'plan']);
+});
+
+// What no machine here can show, since only a runner evaluates `if`, names an artifact and stores it: the shape of the
+// step that keeps a failed suite's results. newborns/pipeline.test.ts shows what the step's path finds after a suite
+// failed in a newborn, for an app with one suite and one with two.
+test('_e2e.yml keeps the results of a failed suite: one upload per app and attempt, only after its E2E step failed, for a few days', () => {
+  const steps = reusable('_e2e.yml').jobs.e2e?.steps ?? [];
+  const suiteAt = steps.findIndex((s) => s.run === 'mise run e2e "$APP"');
+  const uploads = steps.filter((s) => s.uses?.startsWith('actions/upload-artifact@'));
+  assert.equal(uploads.length, 1);
+  const [upload] = uploads;
+  // The last step, after the suites; pinned by its major, as the job's other actions of GitHub's own are.
+  assert.ok(suiteAt >= 0 && steps.at(-1) === upload, 'the upload follows the E2E step and ends the job');
+  // v6 and later run on Node 24 and need Actions Runner 2.327.1, which the environment image passes; the major chosen.
+  assert.equal(upload?.uses, 'actions/upload-artifact@v7');
+  // Only where the E2E step ran and failed: failure() lifts the default success(), and the step's conclusion is
+  // `failure` only where it failed, `skipped` where an earlier step failed, `success` on a green run.
+  const suite = steps[suiteAt];
+  assert.equal(suite?.id, 'e2e');
+  assert.equal(upload?.if, "${{ failure() && steps.e2e.conclusion == 'failure' }}");
+  // The failure stays the job's: neither step continues on error.
+  for (const step of [suite, upload]) assert.equal(step?.['continue-on-error'], undefined, step?.name);
+  // Each suite's test-results/ under the suite's directory name: after the wildcard the artifact keeps the path, so
+  // two suites of one app never meet; the app and the attempt name the artifact, so two apps of a run, or a re-run of
+  // the job, never do. Hidden files stay out (Playwright's .last-run.json).
+  assert.equal(upload?.with?.path, 'e2e/*/test-results/');
+  assert.equal(upload?.with?.name, 'e2e-${{ matrix.app }}-attempt-${{ github.run_attempt }}');
+  assert.equal(upload?.with?.['include-hidden-files'], undefined);
+  // A suite that failed before Playwright wrote anything (no build output, no browser) uploads nothing, and says nothing.
+  assert.equal(upload?.with?.['if-no-files-found'], 'ignore');
+  assert.equal(upload?.with?.['retention-days'], 5);
+});
+
+test("the suite's generated config writes its results to test-results/ beside it and no report directory, which the upload would miss", async () => {
+  const config = textOf(await renderBundled(['e2e-playwright'], { app: '@acme/web' }), 'playwright.config.ts');
+  // Playwright's own default for outputDir: test-results beside the package.json; the list reporter writes no file.
+  assert.doesNotMatch(config, /outputDir/);
+  assert.match(config, /reporter: 'list'/);
+});
+
+test("_e2e.yml's header says in one line what a failed suite uploads", () => {
+  const header = readFileSync(join(WORKFLOWS, '_e2e.yml'), 'utf8').split('\non:')[0] ?? '';
+  const lines = header.split('\n').filter((line) => /test-results/.test(line));
+  assert.equal(lines.length, 1, header);
+  // One sentence: as generated, the error, the spec's source and the page's text; with the repo's own settings, more.
+  const sentence = /^# Uploaded[^.]*\.(?:\n|$)/m.exec(header.replace(/\n# (?=[^\n])/g, ' '))?.[0] ?? '';
+  for (const what of ['test-results/', 'page', 'traces', 'screenshots', 'videos', 'read the repository'])
+    assert.ok(sentence.includes(what), `${what}: ${sentence}`);
 });
 
 test('_publish-deploy.yml publishes on a small runner with the trusted cache, deploys after it, and reads no candidate registry', () => {

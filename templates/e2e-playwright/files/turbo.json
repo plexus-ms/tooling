@@ -1,9 +1,9 @@
 {
-  // A suite has no check or test of its own, and the root's ^build would still build the app it tests for them:
-  // neither needs a build, so the test job builds no app. Its e2e keeps the root's ^build.
+  // check follows the checks of the suite's dependencies, whose hashes carry the app's source it reads, and builds no
+  // app; neither does test (the root's ^build would build it). e2e keeps the root's ^build.
   "extends": ["//"],
   "tasks": {
-    "check": { "dependsOn": [] },
+    "check": { "dependsOn": ["^check"] },
     "test": { "dependsOn": [] }
   }
 }

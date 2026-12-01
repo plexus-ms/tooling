@@ -28,14 +28,52 @@
 // A change to a spec alone gives exactly `web` a large job, which runs its
 // suites and no build, and publish builds no image; so does a change to a spec
 // of its second suite alone. A change to `site` alone
-// gives exactly `site` a large job, and publish builds its image. Needs Docker
-// and the network, as the newborns do.
+// gives exactly `site` a large job, and publish builds its image. Where a suite
+// fails, its large job fails and the run publishes nothing; the step that keeps
+// the results, which runs on the forge only after the E2E step failed (its
+// shape is packages/lib/src/pipeline.test.ts's), finds in that job's checkout,
+// at the path it names, the results of the failed suites and no other, under
+// the suite's directory name, in one artifact per app: for `web`, whose second
+// suite fails, and for `site`, given one suite that fails. Needs Docker and the
+// network, as the newborns do.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { artifactMethods, type Caches, startCaches } from './caches.ts';
 import { born, close, freePort, git, open, put, relock, sh, tryRun } from './helpers.ts';
+
+/** The step of _e2e.yml's large job that keeps a failed suite's results: its artifact's name and its path, as written. */
+function uploadStep(): { name: string; path: string } {
+  const workflow = readFileSync(join(import.meta.dirname, '..', '.github', 'workflows', '_e2e.yml'), 'utf8');
+  const step = /^ {6}- name: .*\n(?: {8}.*\n)*? {8}uses: actions\/upload-artifact@.*\n((?: {8,}.*\n)*)/m.exec(
+    workflow,
+  )?.[1];
+  const value = (key: string) => new RegExp(`^ {10}${key}: (.*)$`, 'm').exec(step ?? '')?.[1] ?? '';
+  return { name: value('name'), path: value('path') };
+}
+
+/**
+ * The files the upload step's path finds in a job's checkout, as the artifact holds them: below the first wildcard,
+ * hidden files and the files in hidden directories left out, as the action leaves them out by default.
+ */
+function upload(job: string, path: string): string[] {
+  assert.match(path, /^[^*]+\/\*\/[^*]+$/, `the upload step's path, ${path}, is no directory per suite`);
+  const [base = '', below = ''] = path.split('/*/');
+  const found: string[] = [];
+  const walk = (dir: string, at: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith('.')) continue;
+      if (entry.isDirectory()) walk(join(dir, entry.name), `${at}${entry.name}/`);
+      else found.push(`${at}${entry.name}`);
+    }
+  };
+  for (const suite of readdirSync(join(job, base))) {
+    const results = join(job, base, suite, below);
+    if (existsSync(results)) walk(results, `${suite}/${below.replace(/\/?$/, '/')}`);
+  }
+  return found.sort();
+}
 
 const BROWSERS = join(import.meta.dirname, '..', 'node_modules', '.cache', 'ms-playwright');
 /** The app's server-actions key, as the vault would hand it to a build: made up. */
@@ -177,14 +215,17 @@ interface Run {
   plan: { legs: Leg[]; deploys: { app: string; host: string; image: string }[]; environment: string };
   /** The methods of the plan's requests to the trusted server's artifacts. */
   asked: string[];
-  /** The output of each large job, by app. */
-  large: Record<string, { build: string; e2e: string }>;
+  /** The output of each large job, by app; where its E2E step failed, the artifact its upload step would make. */
+  large: Record<string, { build: string; e2e: string; failed: boolean; artifact?: { name: string; files: string[] } }>;
   published: Record<string, { built: boolean; tags: string[]; digest?: string }>;
   deployed: { healthy: boolean; unchanged?: boolean; live?: string };
 }
 
-/** The pipeline of a push of `sha` to develop: the jobs of on_push, in their order. */
-async function pipeline(sha: string): Promise<Run> {
+/**
+ * The pipeline of a push of `sha` to develop: the jobs of on_push, in their order. With `failing`, a large job may
+ * fail, and the run ends after the large jobs, since publish needs them all; otherwise every job must pass.
+ */
+async function pipeline(sha: string, failing = false): Promise<Run> {
   const ci = { GITHUB_SHA: sha, GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'develop' };
   const testJob = await checkout(sha);
   const test = await step(testJob, ['mise', 'run', 'test'], shared);
@@ -212,9 +253,20 @@ async function pipeline(sha: string): Promise<Run> {
     });
     for (const suite of leg.suites)
       await step(join(job, suite), ['mise', 'exec', '--', 'pnpm', 'exec', 'playwright', 'install', 'chromium']);
-    const e2e = await step(job, ['mise', 'run', 'e2e', leg.app], trusted);
-    large[leg.app] = { build, e2e };
+    const ran = await tryRun('mise', ['run', 'e2e', leg.app], job, { ...env, ...trusted });
+    assert.ok(ran.ok || failing, `mise run e2e ${leg.app} failed in ${job}:\n${ran.output}`);
+    // The upload step, which on the forge runs after a failed E2E step alone; matrix.app is the leg's, the attempt the first.
+    const keep = uploadStep();
+    const artifact = ran.ok
+      ? undefined
+      : {
+          name: keep.name.replace('${{ matrix.app }}', leg.app).replace('${{ github.run_attempt }}', '1'),
+          files: upload(job, keep.path),
+        };
+    large[leg.app] = { build, e2e: ran.output, failed: !ran.ok, artifact };
   }
+  if (Object.values(large).some((job) => job.failed))
+    return { test, plan, asked, large, published: {}, deployed: { healthy: false } };
 
   const published: Run['published'] = {};
   for (const leg of plan.legs as Leg[]) {
@@ -263,10 +315,10 @@ const digestOf = async (ref: string) => (await sh('mise', ['exec', CRANE, '--', 
 const withJob = (run: Run) => run.plan.legs.filter((l) => l.large).map((l) => l.app);
 
 /** Commits `edit` to a clone of the origin and pushes it; the new commit. */
-async function push(name: string, edit: (dir: string) => void): Promise<string> {
+async function push(name: string, edit: (dir: string) => void | Promise<void>): Promise<string> {
   const clone = join(here, name);
   await gitOk(here, 'clone', '-q', origin, clone);
-  edit(clone);
+  await edit(clone);
   await gitOk(clone, 'add', '-A');
   await gitOk(clone, 'commit', '--no-verify', '--allow-empty', '-q', '-m', name);
   await gitOk(clone, 'push', '-q', 'origin', 'HEAD');
@@ -371,4 +423,35 @@ test('a change to a spec of web’s second suite alone gives web a large job, wh
   assert.equal([...(run.large.web?.e2e ?? '').matchAll(/\d+ passed \(/g)].length, 2, 'both suites ran');
   for (const app of ['web', 'site']) assert.equal(run.published[app]?.built, false, app);
   assert.equal(run.deployed.unchanged, true, JSON.stringify(run.deployed));
+});
+
+test('a failed suite fails its large job, which keeps the failed suites’ results, one artifact per app, and nothing is published', async () => {
+  /** A spec that fails, as its suite's own. */
+  const failing = (what: string) =>
+    `import { expect, test } from '@playwright/test';\n\ntest('${what}', async ({ page }) => {\n  await page.goto('/');\n  await expect(page.getByRole('heading', { level: 1 })).toHaveText('not the name of the app');\n});\n`;
+  const sha = await push('push-6', async (dir) => {
+    put(dir, { 'e2e/web2/specs/fails.spec.ts': failing('the second suite of web fails') });
+    // site's first suite, which fails.
+    await born(join(dir, 'e2e', 'site'), ['e2e-playwright'], { app: '@acme/site' });
+    put(dir, { 'e2e/site/specs/fails.spec.ts': failing('the suite of site fails') });
+    await relock(dir);
+  });
+  const run = await pipeline(sha, true);
+  assert.deepEqual(withJob(run), ['site', 'web']);
+  assert.deepEqual(run.published, {}, 'publish needs every large job');
+  const { name, path } = uploadStep();
+  assert.equal(path, 'e2e/*/test-results/');
+  for (const [app, suite] of [
+    ['web', 'web2'],
+    ['site', 'site'],
+  ] as const) {
+    const job = run.large[app];
+    assert.equal(job?.failed, true, `${app}: ${job?.e2e}`);
+    assert.match(job?.e2e ?? '', /\d+ failed/, app);
+    const artifact = job?.artifact;
+    assert.equal(artifact?.name, `e2e-${app}-attempt-1`, name);
+    // Only the failed suite's results, under its directory name; what the passed suite of web left is hidden.
+    assert.ok((artifact?.files.length ?? 0) > 0, `${app}: nothing to keep`);
+    for (const file of artifact?.files ?? []) assert.ok(file.startsWith(`${suite}/test-results/`), `${app}: ${file}`);
+  }
 });

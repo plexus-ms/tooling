@@ -2,12 +2,12 @@
 // The global setup: starts the app's build output, never building it, after a database, migrate and seed where it has them.
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 
 /** The app this suite tests, by its package name. */
@@ -40,8 +40,7 @@ export interface Needs {
 }
 
 export default async function setup(): Promise<() => Promise<void>> {
-  // Through the workspace dependency, never by a relative path.
-  const app = path.dirname(createRequire(import.meta.url).resolve(`${APP}/package.json`));
+  const app = appDirectory();
   const output = path.join(app, '.next', 'standalone');
   if (!existsSync(output))
     throw new Error(
@@ -140,8 +139,11 @@ export default async function setup(): Promise<() => Promise<void>> {
 
 /** What run.ts says the run needs, within a minute; nothing where the suite has no run.ts. */
 async function needed(given: Run): Promise<Needs> {
-  if (!existsSync(new URL('./run.ts', import.meta.url))) return {};
-  const { default: needs } = await import('./run.ts');
+  const file = new URL('./run.ts', import.meta.url);
+  if (!existsSync(file)) return {};
+  // By its URL, not a literal: the suite's check then reads run.ts on its own, against the Needs it declares, and a
+  // suite without one passes it.
+  const { default: needs } = await import(file.href);
   if (typeof needs !== 'function') throw new Error('run.ts exports no function by default, which setup.ts calls');
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<never>((_, reject) => {
@@ -154,7 +156,7 @@ async function needed(given: Run): Promise<Needs> {
   }
 }
 
-/** What run.ts returned, checked, since nothing type-checks it: the first thing wrong fails the run, named. */
+/** What run.ts returned, checked, since e2e runs without check: the first thing wrong fails the run, named. */
 function checked(needs: unknown): Needs {
   const isMap = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -195,6 +197,19 @@ function checked(needs: unknown): Needs {
     }
   }
   return needs as Needs;
+}
+
+/**
+ * The app's directory, through the workspace dependency and never by a relative path: found as Node finds a package,
+ * in node_modules from the suite up, and not through the app's exports, which need not export its package.json.
+ */
+function appDirectory(): string {
+  for (let dir = path.dirname(fileURLToPath(import.meta.url)); ; dir = path.dirname(dir)) {
+    const linked = path.join(dir, 'node_modules', APP);
+    if (existsSync(path.join(linked, 'package.json'))) return realpathSync(linked);
+    if (path.dirname(dir) === dir)
+      throw new Error(`${APP} is not installed beside its suite: run pnpm install at the repo's root`);
+  }
 }
 
 /**

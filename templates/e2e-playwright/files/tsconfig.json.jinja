@@ -1,0 +1,16 @@
+{
+  // The suite's check: its files and what they import of the app, on the app's own base, so the app's code is read as
+  // the app reads it; node's types, and the .ts name by which run.ts imports setup.ts, which Playwright resolves.
+  "extends": "@plexus-ms/config/tsconfig-next",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "types": ["node"],
+    // The app's own aliases, as app-nextjs gives them, into the app through the suite's workspace dependency on it,
+    // for the app's code a spec imports. An app with other paths gives them here too, each target as
+    // ./node_modules/{{ app }}/<its target>; plx update merges this file, so the repo's lines stay.
+    "paths": {
+      "@/*": ["./node_modules/{{ app }}/src/*"]
+    }
+  },
+  "include": ["**/*.ts"]
+}
