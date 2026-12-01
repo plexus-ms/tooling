@@ -8,15 +8,22 @@
 // for an app with a `migrate` or `seed` script and for no other, `migrate` runs
 // with NODE_ENV=production, then `seed`. An app that needs a database in a repo
 // without the answer `postgres` fails before anything starts, naming the answer.
+// The stateless suites keep their `run.ts` as generated, and a suite without it
+// runs as one with it. The stateful suite's `run.ts` says what its app needs: a
+// setting that names the server's own address, without which the server refuses
+// to start, a secret and a directory for files; a setting of the server alone; a
+// PostgreSQL setting; and a second process from the build output, a worker that
+// writes into the database. Its specs read the database through DATABASE_URL,
+// see the environment, and wait on the worker.
 // Without Chromium in Playwright's shared cache the run fails, naming the
 // command that installs it, and that command does. The suite's own `e2e` fails
 // without the build output and does not build it. Editing a spec moves the
 // hash of the suite's `e2e` and leaves the app's `build`; editing the app, or
 // giving it a `migrate` script, moves both. A run killed by SIGINT or SIGKILL
 // of `mise`, or by SIGKILL of the Playwright runner that started the app,
-// leaves no server and no PostgreSQL behind. The repo's own `check`, `plx
-// doctor` in it, passes, and says nothing of the suites' files. Created by `plx
-// new`; it needs the network.
+// leaves no server, no worker and no PostgreSQL behind. The repo's own `check`,
+// `plx doctor` in it, passes, and says nothing of the suites' files. Created by
+// `plx new`; it needs the network.
 //
 // Playwright's shared cache is, for these tests, `node_modules/.cache/ms-playwright`
 // of this workspace: kept from one run to the next and never the user's.
@@ -72,10 +79,12 @@ const EXTRAS: Record<string, (app: string, suite: string) => void> = {
     });
   },
   // The stateful app's migrate and seed as its author writes them, run with the database in DATABASE_URL, and a page
-  // that reads what they wrote; migrate says which NODE_ENV it ran with.
+  // that reads what they wrote; migrate says which NODE_ENV it ran with. Its server refuses to start unless ACME_URL
+  // names its own address; started with ACME_TASK=work it is the worker, which records in the database, a few seconds
+  // after it started, the ACME_POOL it was given. Its suite's run.ts says all of that, and its specs check it.
   stateful: (app, suite) => {
     scripts(app, {
-      migrate: `echo "migrate saw NODE_ENV=$NODE_ENV" && ${psql('create table greeting (text text not null)')}`,
+      migrate: `echo "migrate saw NODE_ENV=$NODE_ENV" && ${psql('create table greeting (text text not null); create table worked (pool text not null)')}`,
       seed: psql("insert into greeting values ('hello from the seed')"),
     });
     put(app, {
@@ -86,18 +95,87 @@ const EXTRAS: Record<string, (app: string, suite: string) => void> = {
         'export default async function Greeting() {',
         '  await connection();',
         "  const sql = ['-Atc', 'select text from greeting'];",
-        "  return <p>{execFileSync('psql', [process.env.DATABASE_URL ?? '', ...sql], { encoding: 'utf8' }).trim()}</p>;",
+        '  return (',
+        '    <>',
+        "      <p>{execFileSync('psql', [process.env.DATABASE_URL ?? '', ...sql], { encoding: 'utf8' }).trim()}</p>",
+        '      <p>pool {process.env.ACME_POOL}</p>',
+        '    </>',
+        '  );',
+        '}',
+        '',
+      ].join('\n'),
+      'src/instrumentation.ts': [
+        'export async function register() {',
+        "  if (process.env.NEXT_RUNTIME === 'nodejs') await import('./settings');",
+        '}',
+        '',
+      ].join('\n'),
+      'src/settings.ts': [
+        "import { execFileSync } from 'node:child_process';",
+        '',
+        'const { ACME_POOL, ACME_TASK, ACME_URL, DATABASE_URL, HOSTNAME, PORT } = process.env;',
+        "if (ACME_TASK === 'work') {",
+        "  console.log('the worker answers on port', PORT);",
+        '  setTimeout(() => {',
+        "    const pool = ACME_POOL ?? 'none';",
+        "    execFileSync('psql', [DATABASE_URL ?? '', '-c', \"insert into worked values ('\" + pool + \"')\"]);",
+        '  }, 3_000);',
+        "} else if (ACME_URL !== ['http://', HOSTNAME, ':', PORT].join('')) {",
+        "  console.error('the server refuses to start: ACME_URL is', ACME_URL ?? 'unset', 'and not its own address');",
+        '  process.exit(1);',
         '}',
         '',
       ].join('\n'),
     });
     put(suite, {
+      'run.ts': [
+        "import type { Needs, Run } from './setup.ts';",
+        '',
+        'export default async function needs(run: Run): Promise<Needs> {',
+        '  return {',
+        "    env: { ACME_URL: run.address, ACME_SECRET: 'a secret of the run', ACME_FILES: await run.directory() },",
+        "    server: { env: { ACME_POOL: '20' } },",
+        '    postgres: { max_connections: 200 },',
+        "    processes: [{ env: { ACME_TASK: 'work' } }],",
+        '  };',
+        '}',
+        '',
+      ].join('\n'),
       'specs/greeting.spec.ts': spec(
         "test('the page shows what the seed wrote into the migrated database', async ({ page }) => {",
         "  await page.goto('/greeting');",
         "  await expect(page.getByText('hello from the seed')).toBeVisible();",
         '});',
       ),
+      'specs/needs.spec.ts': [
+        "import { execFileSync } from 'node:child_process';",
+        "import { existsSync } from 'node:fs';",
+        "import { expect, test } from '@playwright/test';",
+        '',
+        'const sql = (query: string) =>',
+        "  execFileSync('psql', [process.env.DATABASE_URL ?? '', '-Atc', query], { encoding: 'utf8' }).trim();",
+        '',
+        "test('a spec reads the database of the run, which has the settings run.ts gave it', () => {",
+        "  expect(sql('select text from greeting')).toBe('hello from the seed');",
+        "  expect(sql('show max_connections')).toBe('200');",
+        '});',
+        '',
+        "test('a spec sees the environment run.ts gave everything', () => {",
+        '  expect(process.env.ACME_URL).toBe(process.env.PLX_E2E_BASE_URL);',
+        "  expect(process.env.ACME_SECRET).toBe('a secret of the run');",
+        "  expect(existsSync(process.env.ACME_FILES ?? '')).toBe(true);",
+        '});',
+        '',
+        "test('the server has the environment run.ts gave it alone', async ({ page }) => {",
+        "  await page.goto('/greeting');",
+        "  await expect(page.getByText('pool 20')).toBeVisible();",
+        '});',
+        '',
+        "test('a spec waits on the worker, a second process without the environment of the server alone', async () => {",
+        "  await expect.poll(() => sql('select pool from worked'), { timeout: 30_000 }).toBe('none');",
+        '});',
+        '',
+      ].join('\n'),
     });
   },
   // An app of the stateless profile with a seed script and no migrate.
@@ -198,6 +276,19 @@ describe('a repo with two stateless apps, one name the end of the other, and the
       assert.equal(existsSync(join(served, '.next', 'cache', 'images')), false, 'the output was served itself');
     });
 
+    test('a suite without run.ts runs as one with run.ts as generated', async () => {
+      const run = tmp('s4');
+      try {
+        rmSync(join(clone, 'e2e', 'less', 'run.ts'));
+        const ran = await tryRun('mise', ['run', 'e2e', 'less'], clone, { ...SHARED, TMPDIR: run });
+        assert.ok(ran.ok, ran.output);
+        assert.match(ran.output, /\s1 passed \(/);
+        assert.deepEqual(leftIn(run), []);
+      } finally {
+        await gitOk(clone, 'reset', '-q', '--hard');
+      }
+    });
+
     test('passes its own check, plx doctor in it, which says nothing of the suites', async () => {
       const ran = await tryRun('mise', ['run', 'check'], clone);
       assert.ok(ran.ok, ran.output);
@@ -276,12 +367,31 @@ describe('a repo with the answer postgres, a stateful app, an app with a seed al
     );
   });
 
-  test('passes mise e2e from a fresh clone: migrate in production, then seed, against the database the server gets', async () => {
-    const ran = await tryRun('mise', ['run', 'e2e', 'stateful'], clone, SHARED);
+  test('passes mise e2e from a fresh clone: migrate in production, then seed, against the database the server gets, with what run.ts says', async () => {
+    const run = tmp('s2');
+    const ran = await tryRun('mise', ['run', 'e2e', 'stateful'], clone, { ...SHARED, TMPDIR: run });
     assert.ok(ran.ok, ran.output);
     assert.match(ran.output, /migrate saw NODE_ENV=production\b/);
     assert.match(ran.output, /CREATE TABLE[\s\S]*INSERT 0 1/);
-    assert.match(ran.output, /\s2 passed \(/);
+    assert.match(ran.output, /the worker answers on port \d+/);
+    assert.match(ran.output, /\s6 passed \(/);
+    assert.deepEqual(leftIn(run), [], 'no copy and no directory of run.ts is left');
+  });
+
+  test('without the setting that names its address the server refuses to start, and the run fails leaving nothing', async () => {
+    const run = tmp('s3');
+    const file = join(clone, 'e2e', 'stateful', 'run.ts');
+    try {
+      put(clone, { 'e2e/stateful/run.ts': readFileSync(file, 'utf8').replace('ACME_URL: run.address, ', '') });
+      const ran = await tryRun('mise', ['run', 'e2e', 'stateful'], clone, { ...SHARED, TMPDIR: run });
+      assert.equal(ran.ok, false, ran.output);
+      assert.match(ran.output, /the server refuses to start: ACME_URL is unset/);
+      assert.match(ran.output, /the server exited with 1 before/);
+      assert.deepEqual(leftIn(run), []);
+      assert.deepEqual(await mentioning(run), [], 'no PostgreSQL is left');
+    } finally {
+      await gitOk(clone, 'reset', '-q', '--hard');
+    }
   });
 
   test('an app with a seed script and no migrate gets a database and its seed, and no migrate', async () => {
@@ -323,7 +433,7 @@ describe('a repo with the answer postgres, a stateful app, an app with a seed al
     ],
   ];
   for (const [at, [how, kill]] of kills.entries())
-    test(`a run killed by ${how} leaves no server and no PostgreSQL behind`, async () => {
+    test(`a run killed by ${how} leaves no server, no worker and no PostgreSQL behind`, async () => {
       // A spec that outlasts the kill; the run's temporary files, the database's cluster among them, are found by TMPDIR.
       const dir = tmp(`t${at}`);
       // A spec of its own in each run, so that a run that went on to its end leaves no cache hit for the next.
@@ -361,6 +471,15 @@ describe('a repo with the answer postgres, a stateful app, an app with a seed al
             () => false,
           );
         assert.ok(await answers(), 'the server answers before the kill');
+        // The worker is started once the server answers, and may say so after the specs began.
+        await until('the worker answers', () => /the worker answers on port \d+/.test(run.output()), 60_000);
+        const workerPort = /the worker answers on port (\d+)/.exec(run.output())?.[1];
+        const works = () =>
+          fetch(`http://127.0.0.1:${workerPort}/healthz`).then(
+            (r) => r.ok,
+            () => false,
+          );
+        assert.ok(await works(), 'the worker answers before the kill');
         assert.ok(
           (await mentioning(dir)).some((line) => /postgres/.test(line)),
           'and its database runs',
@@ -368,8 +487,8 @@ describe('a repo with the answer postgres, a stateful app, an app with a seed al
         await kill(run);
         await until(`the run ends after ${how}`, () => ended, 120_000);
         await until(
-          `after ${how}, the server and the database are gone`,
-          async () => !(await answers()) && (await mentioning(dir)).length === 0,
+          `after ${how}, the server, the worker and the database are gone`,
+          async () => !(await answers()) && !(await works()) && (await mentioning(dir)).length === 0,
           30_000,
         );
       } finally {
