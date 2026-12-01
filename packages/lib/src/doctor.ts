@@ -66,9 +66,8 @@
 //
 //   plx doctor          # this repo and its apps, from anywhere inside it
 //   plx doctor ~/dev    # every Plexus repo beneath, and its apps
-import { readdir, realpath } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { readTemplate } from './bundled.ts';
 import {
   APP_SERVICE,
   type Compose,
@@ -83,14 +82,13 @@ import {
 } from './compose.ts';
 import { filesWithConflictMarkers } from './conflicts.ts';
 import type { Context } from './context.ts';
-import { engine } from './engine.ts';
 import { ExecError } from './io.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
 import { type Declaration, MARKER_FILE, reasonGiven } from './marker.ts';
 import { crossedOver, type Directory, hasMarker, isOperations, type Kind } from './model.ts';
 import { appsOf, directoryAt, overview } from './overview.ts';
 import { findSites, type MarkerSite, siteAnswers } from './sites.ts';
-import { type Bundled, templateFindings } from './siteTemplates.ts';
+import { type Bundled, bundledAt, templateFindings } from './siteTemplates.ts';
 import { bundledIndex } from './standardIndex.ts';
 import { resolvedAnswers } from './sync.ts';
 import { templatesRoot } from './templatesRoot.ts';
@@ -729,14 +727,7 @@ let bundled: Promise<Bundled> | undefined;
 
 /** The templates this plx bundles, each read from `templatesRoot()`, once per run. */
 function bundledTemplates(): Promise<Bundled> {
-  bundled ??= (async () => {
-    const root = templatesRoot();
-    const names = (await readdir(root, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
-    const trees = await Promise.all(
-      names.sort().map(async (name) => [name, (await readTemplate(root, name)).tree] as const),
-    );
-    return { trees: new Map(trees), render: (await engine()).render };
-  })();
+  bundled ??= bundledAt(templatesRoot());
   return bundled;
 }
 

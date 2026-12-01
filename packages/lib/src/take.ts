@@ -2,8 +2,9 @@
 // branch the version lands on (consumers.ts): its sites brought to the
 // version by the caller's step, the lockfile refreshed where manifests moved,
 // the hand-owned workflows pinned to the version; then one commit, pushed as
-// `plexus/<version>`, whose message names each site's conflicted paths and
-// the edited files the version drops, and a pull request against the branch. A conflict is
+// `plexus/<version>`, whose message names each site's conflicted paths, the
+// edited files the version drops and the answers the step removed from the
+// markers, and a pull request against the branch. A conflict is
 // committed with its markers and reported, and the pull request is opened all
 // the same, as a draft where the forge offers one, whose body opens with what
 // needs a hand (pull.ts): that is where it gets resolved. Nothing here aborts
@@ -58,11 +59,22 @@ export interface SiteResult {
   kept?: string[];
 }
 
+/** The answers removed from the markers, by the directory of the marker (`.` for the root), each marker's in order. */
+export type Removed = Readonly<Record<string, readonly string[]>>;
+
+/** What the sites' step came to: every site, and the answers it removed from the markers, where it removed any. */
+export interface SitesTaken {
+  sites: SiteResult[];
+  removed?: Removed;
+}
+
 /** What one consumer's taking of the version came to, as data: the caller folds it into a summary. */
 export interface Taken {
   rel: string;
   /** Every site, in the order they were brought to the version. */
   sites: SiteResult[];
+  /** The answers the sites' step removed from the markers, where it removed any. */
+  removed?: Removed;
   /** The lockfile refresh, where manifests moved; undefined when nothing needed one. */
   lockfile?: 'refreshed' | 'failed';
   /** Tracked files of the scratch checkout that hold a conflict marker once the sites are updated. */
@@ -90,7 +102,7 @@ export const needsHand = (t: Taken): boolean =>
  * files and markers changed in place, and what became of each. A step that
  * throws stops the taking before anything is committed.
  */
-export type SitesStep = (ctx: Context, consumer: Consumer, dir: string) => Promise<SiteResult[]>;
+export type SitesStep = (ctx: Context, consumer: Consumer, dir: string) => Promise<SitesTaken>;
 
 /** How a consumer takes the version. */
 export interface Take {
@@ -112,10 +124,15 @@ export interface Take {
  */
 export async function takeVersion(ctx: Context, consumer: Consumer, dir: string, take: Take): Promise<Taken> {
   const base = (await ctx.read('git', ['rev-parse', 'HEAD'], { cwd: dir })).trim();
-  const sites = await take.sites(ctx, consumer, dir);
+  const { sites, removed } = await take.sites(ctx, consumer, dir);
   const lockfile = await refreshLockfile(ctx, consumer, dir, base);
   await bumpConsumerRefs(ctx, consumer, dir, take.version);
-  const taken: Taken = { rel: consumer.rel, sites, ...(lockfile ? { lockfile } : {}) };
+  const taken: Taken = {
+    rel: consumer.rel,
+    sites,
+    ...(removed && Object.keys(removed).length > 0 ? { removed } : {}),
+    ...(lockfile ? { lockfile } : {}),
+  };
   return { ...taken, ...(await openPull(ctx, consumer, dir, base, take, taken)) };
 }
 
@@ -206,7 +223,9 @@ async function openPull(
       run('git', ['add', '-A'], { cwd: dir }),
       // One commit on the branch, any scratch ones folded in: a later run tells it from a human's by the count.
       run('git', ['reset', '--quiet', '--soft', base], { cwd: dir }),
-      run('git', ['commit', '--quiet', '--no-verify', '-m', commitMessage(version, taken.sites)], { cwd: dir }),
+      run('git', ['commit', '--quiet', '--no-verify', '-m', commitMessage(version, taken.sites, taken.removed)], {
+        cwd: dir,
+      }),
       // An empty expected value: the branch must not exist on origin yet.
       run(
         'git',
@@ -241,6 +260,7 @@ async function openPull(
     ...gap,
     conflicts: Object.fromEntries(taken.sites.map((s) => [s.dir, s.conflicts ?? []])),
     kept: Object.fromEntries(taken.sites.map((s) => [s.dir, s.kept ?? []])),
+    ...(taken.removed ? { removed: taken.removed } : {}),
     note: `Opened by ${take.opener}${take.why ? `: ${take.why}` : ''}.`,
   };
   if (marked.length > 0) ctx.say(`  ${consumer.rel}: conflict markers in ${marked.join(', ')}`);

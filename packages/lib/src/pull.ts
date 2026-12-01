@@ -9,7 +9,10 @@
 // when the lockfile did not refresh, that `pnpm install` is to be run after
 // resolving. Where the forge refuses a draft, the same pull request is
 // opened as an ordinary one, and the run says so; it needs a hand all the
-// same. One that needs none is ready for review.
+// same. One that needs none is ready for review. Below what needs a hand, the
+// body names what needs none but a reviewer should know, since nothing on the
+// branch shows it: the edited files the version drops, kept, and the answers
+// `update` removed from the markers, a line per marker and key.
 //
 // The branch is never moved by any run, and plx never pushes to it again: it
 // is the human's from the moment it is on origin. A later run, scheduled or
@@ -366,16 +369,24 @@ const siteIn = (dir: string): string => (dir === '.' ? 'the root' : dir);
 
 const KEPT = (version: string) => `Kept although ${version} drops them, since they were edited here`;
 
+const REMOVED = (version: string) => `Removed from the markers, since no template asks or reads them at ${version}`;
+
+/** The marker of the site at `dir`, relative to the repo. */
+const markerAt = (dir: string): string => (dir === '.' ? MARKER_FILE : `${dir}/${MARKER_FILE}`);
+
 /**
  * The message of the commit by which a repo takes the version: its subject,
  * then for each site the paths left conflicted with their markers and the
  * files the version drops that were edited here, kept without markers, one
- * block each. A later run reads the second kind back (`keptIn`), since no
- * marker shows them; the first it finds by the detector.
+ * block each, and one block of the answers removed from the markers, a line
+ * per marker and key. A later run reads the second and the third kind back
+ * (`keptIn`, `removedIn`), since nothing on the branch shows them; the first
+ * it finds by the detector.
  */
 export function commitMessage(
   version: string,
   sites: readonly { dir: string; conflicts?: readonly string[]; kept?: readonly string[] }[],
+  removed: Readonly<Record<string, readonly string[]>> = {},
 ): string {
   const block = (head: string, paths: readonly string[] | undefined) =>
     paths && paths.length > 0 ? [`${head}:\n${paths.map((p) => `- ${p}`).join('\n')}`] : [];
@@ -385,7 +396,31 @@ export function commitMessage(
       ...block(`Conflicted, committed with their markers, at ${siteIn(s.dir)}`, s.conflicts),
       ...block(`${KEPT(version)}, at ${siteIn(s.dir)}`, s.kept),
     ]),
+    ...block(
+      REMOVED(version),
+      Object.entries(removed).flatMap(([dir, keys]) => keys.map((key) => `${markerAt(dir)}: ${key}`)),
+    ),
   ].join('\n\n');
+}
+
+/** The answers a commit message of `commitMessage` names removed, by the directory of the marker. */
+function removedIn(message: string): Record<string, string[]> {
+  const removed: Record<string, string[]> = {};
+  let open = false;
+  for (const line of message.split('\n')) {
+    if (/^Removed from the markers, since no template asks or reads them at \S+:$/.test(line)) open = true;
+    else if (!open) continue;
+    else {
+      const named = /^- (.+): (\S+)$/.exec(line);
+      if (!named?.[1] || !named[2]) {
+        open = false;
+        continue;
+      }
+      const dir = named[1] === MARKER_FILE ? '.' : named[1].slice(0, -`/${MARKER_FILE}`.length);
+      removed[dir] = [...(removed[dir] ?? []), named[2]];
+    }
+  }
+  return removed;
 }
 
 /** The kept files a commit message of `commitMessage` names, by site. */
@@ -420,6 +455,8 @@ export interface PullState {
   conflicts?: Readonly<Record<string, readonly string[]>>;
   /** By site, the edited files the version drops, kept without markers: no hand needed, but a reviewer is told. */
   kept?: Readonly<Record<string, readonly string[]>>;
+  /** By the directory of the marker, the answers removed from it: no hand needed, but a reviewer is told. */
+  removed?: Readonly<Record<string, readonly string[]>>;
   /** The root marker names the version, and the `plx` pin does not. */
   pin?: PinGap;
   /** The opening run: the lockfile refresh failed. A later run: run `pnpm install` and commit the lockfile. */
@@ -486,6 +523,9 @@ export function pullBody(p: PullState): string {
         ? `Ready for review: no tracked file holds a conflict marker, the root marker names ${p.version}, and the root \`${MISE_FILE}\` pins plx at it.${settled.length ? `\n\n${settled.join('\n')}` : ''}`
         : 'Nothing needs a hand: every site merged clean.';
   const kept = Object.entries(p.kept ?? {}).filter(([, paths]) => paths.length > 0);
+  const removed = Object.entries(p.removed ?? {}).flatMap(([dir, keys]) =>
+    keys.map((key) => `- ${code(key)} from ${code(markerAt(dir))}.`),
+  );
   return [
     head,
     ...(kept.length > 0
@@ -495,6 +535,7 @@ export function pullBody(p: PullState): string {
             .join('\n')}`,
         ]
       : []),
+    ...(removed.length > 0 ? [`${REMOVED(p.version)}:\n${removed.join('\n')}`] : []),
     `Plexus ${p.version} (§ 1.5 PLX): the templates at ${p.sites.map(site).join(', ')}, the version in the root marker, the lockfile where manifests moved, and the workflow refs.`,
     p.note,
   ].join('\n\n');
@@ -517,6 +558,8 @@ interface AtTip {
   pin?: PinGap;
   /** By site, the edited files the version drops, as plx's commit on the branch names them. */
   kept: Record<string, string[]>;
+  /** By the directory of the marker, the answers plx's commit removed that the tip's marker does not hold again. */
+  removed: Record<string, string[]>;
   /** No marker, the root marker names the version, and the pin does too. */
   ready: boolean;
   /** Whether the body asks for `pnpm install` and the lockfile. */
@@ -526,8 +569,9 @@ interface AtTip {
 /**
  * The version branch's tip, read by hash: the detector over its tracked
  * files, its sites, every marker it holds that lists at least one template,
- * whether its root marker names the version and its `plx` pin too, and the
- * kept files plx's commit names (`comparedAt`) that the tip still holds. The lockfile is asked for
+ * whether its root marker names the version and its `plx` pin too, the kept
+ * files plx's commit names (`comparedAt`) that the tip still holds, and the
+ * answers it names removed that the tip's markers do not hold again. The lockfile is asked for
  * where the tip holds one and the pull request is not ready, or holds commits
  * beyond the one plx made (somebody resolved by hand), as the forge counts
  * them.
@@ -559,7 +603,16 @@ async function readTip(ctx: Context, consumer: Consumer, version: string, tip: s
       .map(([dir, paths]) => [dir, paths.filter((p) => files.has(p))] as const)
       .filter(([, paths]) => paths.length > 0),
   );
-  return { tip, sites, marked, behind, ...(pin ? { pin } : {}), kept, ready, lockfile };
+  // An answer somebody has since put back on the branch is no longer removed.
+  const removed = Object.fromEntries(
+    Object.entries(removedIn(compared.message))
+      .map(([dir, keys]) => {
+        const answers = held.find((s) => s.dir === dir)?.config?.answers ?? {};
+        return [dir, keys.filter((key) => !Object.hasOwn(answers, key))] as const;
+      })
+      .filter(([, keys]) => keys.length > 0),
+  );
+  return { tip, sites, marked, behind, ...(pin ? { pin } : {}), kept, removed, ready, lockfile };
 }
 
 /** What a later run found at the tip, as the run names it. */
@@ -613,6 +666,7 @@ export async function revisit(
     behind,
     ...(pin ? { pin } : {}),
     kept: at.kept,
+    removed: at.removed,
     lockfile: at.lockfile,
     checked: true,
     note: REVISITED,
@@ -698,6 +752,7 @@ export async function openLate(
     behind,
     ...gap,
     kept: at.kept,
+    removed: at.removed,
     lockfile: at.lockfile,
     checked: true,
     note: OPENED_LATE,
