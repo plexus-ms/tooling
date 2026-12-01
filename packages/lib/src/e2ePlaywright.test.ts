@@ -60,7 +60,34 @@ test("tsconfig.json extends the app's base, so that what a spec imports of the a
   // The specs, setup.ts, run.ts and playwright.config.ts.
   assert.deepEqual(config.include, ['**/*.ts']);
   // The setup runs in node; run.ts imports setup.ts by its .ts name, which Playwright resolves.
-  assert.deepEqual(config.compilerOptions, { allowImportingTsExtensions: true, types: ['node'] });
+  const { paths, ...rest } = config.compilerOptions;
+  assert.deepEqual(rest, { allowImportingTsExtensions: true, types: ['node'] });
+});
+
+test("tsconfig.json maps the app's own aliases into the app, through the suite's workspace dependency on it", async () => {
+  const app = jsonc(textOf(await appRender(), 'tsconfig.json')).compilerOptions.paths;
+  const suite = jsonc(textOf(await render({ app: '@acme/shop' }), 'tsconfig.json')).compilerOptions.paths;
+  // Each of the app's targets, relative to the app, as the app's directory is linked into the suite's node_modules.
+  const mapped = Object.fromEntries(
+    Object.entries(app as Record<string, string[]>).map(([alias, targets]) => [
+      alias,
+      targets.map((target) => target.replace(/^\.\//, './node_modules/@acme/shop/')),
+    ]),
+  );
+  assert.deepEqual(suite, mapped);
+  assert.deepEqual(suite, { '@/*': ['./node_modules/@acme/shop/src/*'] });
+});
+
+test('tsconfig.json says where a repo puts the aliases of an app that has others, and that the file is merged on update', async () => {
+  const text = textOf(await render(), 'tsconfig.json');
+  assert.match(text, /paths/);
+  assert.match(text, /plx update merges/);
+});
+
+test("setup.ts finds the app as Node finds a package, through node_modules, and not through the app's exports", async () => {
+  const setup = textOf(await render(), 'setup.ts');
+  assert.doesNotMatch(setup, /resolve\(`\$\{APP\}\/package\.json`\)/);
+  assert.match(setup, /'node_modules', APP/);
 });
 
 test("the incremental check's record is ignored, so that it is no input of a task", async () => {
@@ -217,7 +244,7 @@ test("run.ts names the setup's names, which it may not set, and what Turbo lets 
 async function untyped(): Promise<{ tree: Tree; files: Awaited<ReturnType<typeof render>>['files'] }> {
   const template = new Map(await readTree(join(templatesRoot(), 'e2e-playwright')));
   const file = (text: string) => ({ bytes: new TextEncoder().encode(text), mode: 0o100644 });
-  template.delete('files/tsconfig.json');
+  template.delete('files/tsconfig.json.jinja');
   template.set('files/.gitignore.jinja', file('/test-results/\n/playwright-report/\n'));
   template.set(
     'files/package.json.jinja',

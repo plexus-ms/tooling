@@ -29,7 +29,8 @@
 // passes as generated, also where the app is an ES module, and type-checks each
 // suite after its app's check, without building the app; `plx doctor` in it
 // says nothing of the suites' files. It reads the app's code a spec imports
-// through the app's `exports`, as the app reads it. A type error in a spec,
+// through the app's `exports`, as the app reads it, its `@/` alias included;
+// a suite starts an app whose `exports` leave out `./package.json`. A type error in a spec,
 // also one a change of the app causes, or in what `run.ts` returns fails it,
 // naming the file; editing the app or a spec moves the hash of the
 // suite's check, and a spec neither the app's check nor its build. Created by
@@ -437,11 +438,13 @@ describe('a repo with two stateless apps, one name the end of the other, and the
       const app = join(clone, 'apps', 'stateless');
       const manifest = JSON.parse(readFileSync(join(app, 'package.json'), 'utf8'));
       try {
-        // A module of the app's, which imports another without an extension, as the app's own code may.
+        // A module of the app's, which imports another without an extension and a third by the app's alias @/, as the
+        // app's own code may.
         put(app, {
           'src/lib/greet.ts':
             "import { tail } from './tail';\n\nexport const greet = (name: string): string => `hello ${name}${tail}`;\n",
-          'src/lib/tail.ts': "export const tail: string = '!';\n",
+          'src/lib/tail.ts': "import { mark } from '@/lib/mark';\n\nexport const tail: string = mark;\n",
+          'src/lib/mark.ts': "export const mark = '!';\n",
         });
         put(clone, {
           'e2e/stateless/specs/greet.spec.ts': [
@@ -470,6 +473,38 @@ describe('a repo with two stateless apps, one name the end of the other, and the
         assert.match(broken.output, /(?:^|: )specs\/greet\.spec\.ts\(\d+,\d+\): error TS2345/m);
         assert.match(broken.output, /Failed:\s+@acme\/stateless-e2e#check/);
         assert.doesNotMatch(broken.output, /Failed:\s+@acme\/stateless#check/);
+      } finally {
+        await gitOk(clone, 'reset', '-q', '--hard');
+        await gitOk(clone, 'clean', '-fdq', '--', 'apps', 'e2e');
+      }
+    });
+
+    test("an app whose exports leave out ./package.json is started by its suite, whose spec runs the app's code it imports through them", async () => {
+      const app = join(clone, 'apps', 'stateless');
+      const manifest = JSON.parse(readFileSync(join(app, 'package.json'), 'utf8'));
+      const run = tmp('s7');
+      try {
+        put(app, {
+          'package.json': { ...manifest, exports: { './greet': './src/lib/greet.ts' } },
+          'src/lib/greet.ts':
+            "import { mark } from '@/lib/mark';\n\nexport const greet = (name: string): string => `hello ${name}${mark}`;\n",
+          'src/lib/mark.ts': "export const mark = '!';\n",
+        });
+        put(clone, {
+          'e2e/stateless/specs/greet.spec.ts': [
+            "import { greet } from '@acme/stateless/greet';",
+            "import { expect, test } from '@playwright/test';",
+            '',
+            "test('greets', () => {",
+            "  expect(greet('you')).toBe('hello you!');",
+            '});',
+            '',
+          ].join('\n'),
+        });
+        const ran = await tryRun('mise', ['run', 'e2e', 'stateless'], clone, { ...SHARED, TMPDIR: run });
+        assert.ok(ran.ok, ran.output);
+        assert.match(ran.output, /\s3 passed \(/);
+        assert.deepEqual(leftIn(run), []);
       } finally {
         await gitOk(clone, 'reset', '-q', '--hard');
         await gitOk(clone, 'clean', '-fdq', '--', 'apps', 'e2e');
