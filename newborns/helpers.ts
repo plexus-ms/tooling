@@ -46,7 +46,7 @@
 //
 // Time limit. A command that outlives LIMIT is killed with everything it
 // started, its whole process group.
-import { execFileSync, spawn } from 'node:child_process';
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   copyFileSync,
@@ -84,6 +84,13 @@ process.on('exit', () => {
       process.kill(-pid, 'SIGKILL');
     } catch {}
 });
+/** Counts a process group this file started otherwise than by `launch` (a server) among those an interrupted test file ends. */
+export function adopt(child: ChildProcess): void {
+  const pid = child.pid;
+  if (!pid) return;
+  running.set(pid, new Promise((resolve) => child.on('close', resolve)));
+  child.on('exit', () => running.delete(pid));
+}
 let interrupted = false;
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
   process.on(signal, async () => {

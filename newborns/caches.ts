@@ -9,7 +9,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { arch, platform } from 'node:os';
 import { join } from 'node:path';
-import { sh, tryRun } from './helpers.ts';
+import { adopt, sh, tryRun } from './helpers.ts';
 
 const WORKSPACE = join(import.meta.dirname, '..');
 const STEP = join(WORKSPACE, '.github', 'actions', 'turbo-cache');
@@ -137,6 +137,7 @@ export async function startCaches(dir: string, buckets: string[]): Promise<Cache
         child.stdout?.on('data', (chunk: Buffer) => log.push(...chunk.toString().split('\n').filter(Boolean)));
         child.stderr?.on('data', (chunk: Buffer) => log.push(...chunk.toString().split('\n').filter(Boolean)));
         servers.push(child);
+        adopt(child);
         await answers(`http://127.0.0.1:${port}/management/health`);
         return log;
       },
