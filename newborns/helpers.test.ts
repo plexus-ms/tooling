@@ -1,21 +1,25 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readlinkSync,
   rmSync,
+  statfsSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { builtVersion, close, open, tryRun } from './helpers.ts';
 import { startRegistry } from './registry.ts';
+import { storeDir } from './scratch.ts';
 
 const alive = (pid: number): boolean => {
   try {
@@ -161,6 +165,28 @@ test('a registry whose upstream does not answer says so, naming it, within its t
     silent.closeAllConnections();
     silent.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a newborn lies on disk, on the filesystem of the user’s pnpm store, and short enough for a database’s socket below it', async () => {
+  const dir = await open('place', { registry: false });
+  try {
+    assert.equal([0x01021994, 0x858458f6].includes(statfsSync(dir).type), false, `${dir} is in memory`);
+    const store = (path: string): number => (existsSync(path) ? statSync(path).dev : store(dirname(path)));
+    const possible = ['/tmp', '/var/tmp'].some((path) => statSync(path).dev === store(storeDir()));
+    if (possible)
+      assert.equal(statSync(dir).dev, store(storeDir()), `${dir} is not on the filesystem of ${storeDir()}`);
+    // The longest a test makes: the newborn of e2e-playwright, a run's TMPDIR in it, the database's directory and socket.
+    const socket = join(
+      dirname(dir),
+      'plx-newborn-e2e-playwright-XXXXXX',
+      's0',
+      'test-postgres-XXXXXX',
+      '.s.PGSQL.65535',
+    );
+    assert.ok(socket.length <= (process.platform === 'darwin' ? 103 : 107), `${socket} is ${socket.length} bytes`);
+  } finally {
+    await close();
   }
 });
 
