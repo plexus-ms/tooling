@@ -1,16 +1,18 @@
 {
-  // The suite's check: its files and what they import of the app, on the app's own base, so the app's code is read as
-  // the app reads it; node's types, and the .ts name by which run.ts imports setup.ts, which Playwright resolves.
-  "extends": "@plexus-ms/config/tsconfig-next",
+  // The suite's check reads the app's code as the app's own check does: it extends the app's own tsconfig.json, its
+  // aliases, target, lib and jsx included, through the suite's workspace link to the app, and sets only the suite's own.
+  "extends": "./node_modules/{{ app }}/tsconfig.json",
   "compilerOptions": {
+    "noEmit": true,
+    // No build info: tsc reused it across a change of the app's target alone, and the check is Turbo's to cache.
+    "incremental": false,
+    // The app's editor plugins are the app's.
+    "plugins": [],
+    // run.ts imports setup.ts by its .ts name, which Playwright resolves; the setup runs in node. plx update merges
+    // this file, so a line a repo adds stays.
     "allowImportingTsExtensions": true,
-    "types": ["node"],
-    // The app's own aliases, as app-nextjs gives them, into the app through the suite's workspace dependency on it,
-    // for the app's code a spec imports. An app with other paths gives them here too, each target as
-    // ./node_modules/{{ app }}/<its target>; plx update merges this file, so the repo's lines stay.
-    "paths": {
-      "@/*": ["./node_modules/{{ app }}/src/*"]
-    }
+    "types": ["node"]
   },
-  "include": ["**/*.ts"]
+  "include": ["**/*.ts"],
+  "exclude": ["node_modules"]
 }
