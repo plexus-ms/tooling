@@ -252,13 +252,14 @@ actions_runners_buildkit_cache_max: 10GB
 # The sum of the slots' limits and this one is the host's to afford.
 actions_runners_buildkit_memory: 4G
 # The subnet of the build steps' bridge buildkit0, BuildKit's bridgeSubnet (in its source, not its documentation).
-# BuildKit's own default, 10.10.0.0/16, is the network of many hosts, the infrastructure approach's guests on 10.10.0.0/24 among them.
+# BuildKit's own default, 10.10.0.0/16, holds 10.10.0.0/24, the network the infrastructure approach gives its guests.
 # No network is free on every host, and 10.119.0.0/24 is chosen to be unlikely on one.
 # It lies outside the low and round networks of 10.0.0.0/8 that hosts are commonly given.
 # It lies outside Docker's address pools in 172.16.0.0/12 and 192.168.0.0/16, and outside 100.64.0.0/10, where overlays put their peers.
 # A /24 holds 253 build steps at once, more than a runner host runs, and takes the least room.
-# buildkitd does not readdress a bridge that exists: a change takes
-# `systemctl stop ci-buildkit && ip link delete buildkit0` before the run,
-# or the daemon fails to start ("buildkit0" already has an IP address
-# different from …) and the run with it.
+# Before anything changes, the role fails when the subnet overlaps a network the host has an address in or a route to, or holds a gateway of the host's routes.
+# Such a bridge cuts the host off that network, and the enabled unit brings it back at every boot.
+# The role reads the host's addresses and routes from the kernel (files/ci-buildkit-subnet), buildkit0 left out, in a dry run too.
+# buildkitd does not readdress a bridge that exists, and fails to start on one of another subnet ("buildkit0" already has an IP address different from …).
+# When the subnet changes, the role therefore stops the service and deletes buildkit0 before it starts the service again.
 actions_runners_buildkit_subnet: 10.119.0.0/24
