@@ -22,6 +22,12 @@ import { dirname, join } from 'node:path';
 import { DIRECTORY, MODE_TYPE } from '../types.ts';
 import type { Listing } from './trees.ts';
 
+// The tests compare modes against what the engine's rules give under the usual
+// umask, 022, in this process and in the `plx-template` processes it starts; a
+// shell's umask never reaches them. umask.test.ts holds the engine to the
+// umask it is run under.
+process.umask(0o022);
+
 const BIN = join(import.meta.dirname, '..', 'bin.ts');
 
 export interface Run {
