@@ -1,0 +1,10 @@
+{
+  // The suite's check: its files and what they import of the app, on the app's own base, so the app's code is read as
+  // the app reads it; node's types, and the .ts name by which run.ts imports setup.ts, which Playwright resolves.
+  "extends": "@plexus-ms/config/tsconfig-next",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "types": ["node"]
+  },
+  "include": ["**/*.ts"]
+}

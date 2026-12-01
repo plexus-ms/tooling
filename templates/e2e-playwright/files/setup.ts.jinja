@@ -140,8 +140,11 @@ export default async function setup(): Promise<() => Promise<void>> {
 
 /** What run.ts says the run needs, within a minute; nothing where the suite has no run.ts. */
 async function needed(given: Run): Promise<Needs> {
-  if (!existsSync(new URL('./run.ts', import.meta.url))) return {};
-  const { default: needs } = await import('./run.ts');
+  const file = new URL('./run.ts', import.meta.url);
+  if (!existsSync(file)) return {};
+  // By its URL, not a literal: the suite's check then reads run.ts on its own, against the Needs it declares, and a
+  // suite without one passes it.
+  const { default: needs } = await import(file.href);
   if (typeof needs !== 'function') throw new Error('run.ts exports no function by default, which setup.ts calls');
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<never>((_, reject) => {
@@ -154,7 +157,7 @@ async function needed(given: Run): Promise<Needs> {
   }
 }
 
-/** What run.ts returned, checked, since nothing type-checks it: the first thing wrong fails the run, named. */
+/** What run.ts returned, checked, since e2e runs without check: the first thing wrong fails the run, named. */
 function checked(needs: unknown): Needs {
   const isMap = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);

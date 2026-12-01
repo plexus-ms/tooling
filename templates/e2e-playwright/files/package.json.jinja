@@ -3,11 +3,15 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "check": "tsc --noEmit",
     "e2e": "playwright test"
   },
   "devDependencies": {
     "{{ app }}": "workspace:*",
     "@playwright/test": "^1.65.1",
-    "@plexus-ms/test-postgres": "^0.1.0"
+    "@plexus-ms/config": "catalog:plexus",
+    "@plexus-ms/test-postgres": "^0.1.0",
+    "@types/node": "^24",
+    "typescript": "catalog:"
   }
 }
