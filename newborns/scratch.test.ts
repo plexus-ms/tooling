@@ -1,10 +1,20 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statfsSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { keep, pick, root, storeDir, sweep } from './scratch.ts';
+import { claim, keep, mark, ours, pick, root, storeDir, sweep } from './scratch.ts';
 
 const SCRATCH = join(import.meta.dirname, 'scratch.ts');
 
@@ -45,20 +55,26 @@ test('the pnpm store is where pnpm’s documentation says it is by default', () 
   assert.match(storeDir({}, 'linux'), /\/\.local\/share\/pnpm\/store$/);
 });
 
-test('what an earlier run left is removed when its owner is gone, nothing uses it and nobody kept it, and nothing else', async () => {
+test('what an earlier run of this pid namespace left is removed when its owner is gone or its pid is another process’s now, nothing uses it and nobody kept it, and nothing else', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'plx-sweep-'));
-  const make = (name: string) => {
+  /** A run's directory; with the mark of its owner, as claim writes it, unless `owner` is null, or with the parts given changed. */
+  const make = (name: string, owner: { ns?: string; start?: string } | null = {}) => {
     mkdirSync(join(dir, name, 'deep'), { recursive: true });
     writeFileSync(join(dir, name, 'deep', 'file'), '');
+    if (owner) mark(join(dir, name), Number(/^\d+/.exec(name)?.[0]), owner);
     return join(dir, name);
   };
-  const left = gone();
-  const [byCwd, byTmp, again, kept] = [gone(), gone(), gone(), gone()];
+  const [left, byCwd, byTmp, again, kept, foreign, unmarked] = [gone(), gone(), gone(), gone(), gone(), gone(), gone()];
   make(String(left));
   make(`${again}-2`);
   keep(make(String(kept)));
   make(String(process.pid));
-  make('not-a-run');
+  // An earlier owner of this process's pid, which started at another time.
+  make(`${process.pid}-2`, { start: 'earlier' });
+  // A run of another pid namespace sharing the directory, whose processes this one cannot see.
+  make(String(foreign), { ns: 'pid:[1]' });
+  make(String(unmarked), null);
+  make('not-a-run', null);
   // A process that outlives its run still works in the run's directory, or was started with it as TMPDIR.
   const inCwd = waiting('sh', ['-c', 'echo up; exec sleep 30'], { cwd: make(String(byCwd)) });
   const inTmp = waiting('sh', ['-c', 'echo up; exec sleep 30'], {
@@ -66,10 +82,18 @@ test('what an earlier run left is removed when its owner is gone, nothing uses i
   });
   try {
     await Promise.all([inCwd.line, inTmp.line]);
-    assert.deepEqual(sweep(dir).sort(), [String(left), `${again}-2`].sort());
+    assert.deepEqual(sweep(dir).sort(), [String(left), `${again}-2`, `${process.pid}-2`].sort());
     assert.deepEqual(
       readdirSync(dir).sort(),
-      [String(byCwd), String(byTmp), String(kept), 'not-a-run', String(process.pid)].sort(),
+      [
+        String(byCwd),
+        String(byTmp),
+        String(kept),
+        String(foreign),
+        String(unmarked),
+        'not-a-run',
+        String(process.pid),
+      ].sort(),
     );
   } finally {
     inCwd.group();
@@ -78,6 +102,40 @@ test('what an earlier run left is removed when its owner is gone, nothing uses i
   }
   assert.deepEqual(sweep(dir).sort(), [String(byCwd), String(byTmp)].sort(), 'once they are gone');
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('a run never takes a directory that is there, least of all one an earlier owner of its pid kept', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'plx-claim-'));
+  const earlier = join(dir, String(process.pid));
+  mkdirSync(earlier);
+  writeFileSync(join(earlier, 'file'), '');
+  mark(earlier, process.pid, { start: 'earlier' });
+  keep(earlier);
+  try {
+    assert.equal(claim(process.pid, dir), join(dir, `${process.pid}-2`));
+    assert.equal(existsSync(join(earlier, 'file')), true, 'what the user kept is there');
+    assert.equal(claim(process.pid, dir), join(dir, `${process.pid}-3`), 'and the next, past the one taken');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the user’s directory is the user’s alone: one that others may write in is made private again', () => {
+  chmodSync(root(), 0o777);
+  assert.equal(statSync(root()).mode & 0o777, 0o700);
+});
+
+test('a TMPDIR is a run’s only when it is a directory right below the user’s directory', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'plx-ours-'));
+  mkdirSync(join(dir, '123', 'sub'), { recursive: true });
+  try {
+    assert.equal(ours(join(dir, '123'), dir), true);
+    assert.equal(ours(join(dir, '123', 'sub'), dir), false, 'not one inside a run’s');
+    assert.equal(ours(join(dir, '456'), dir), false, 'not one of a run that is gone');
+    assert.equal(ours(undefined, dir), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a command run through scratch.ts gets a directory of its own on disk as TMPDIR, removed when it ends', () => {
@@ -112,26 +170,39 @@ test('an interrupted run removes its directory; one killed outright leaves it, a
   assert.equal(existsSync(second), false, 'the next run did');
 });
 
-test('a run whose command leaves a process behind keeps its directory until that process is gone', async () => {
-  const started = spawnSync(
+test('a second Ctrl-C ends a run at once, whatever its command does with the first', async () => {
+  const run = waiting(process.execPath, [
+    SCRATCH,
+    process.execPath,
+    '-e',
+    "process.on('SIGINT', () => {}); console.log(process.env.TMPDIR); setInterval(() => {}, 1000)",
+  ]);
+  const dir = await run.line;
+  const started = Date.now();
+  process.kill(-(run.child.pid as number), 'SIGINT');
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  process.kill(-(run.child.pid as number), 'SIGINT');
+  const late = setTimeout(() => run.group(), 10_000);
+  try {
+    assert.equal(await run.closed, 130);
+  } finally {
+    clearTimeout(late);
+  }
+  assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`);
+  assert.equal(existsSync(dir), false);
+});
+
+test('a run waits for a process its command left behind, when that ends soon, and then removes its directory', () => {
+  const ran = spawnSync(
     process.execPath,
     [
       SCRATCH,
       process.execPath,
       '-e',
-      "const c = require('node:child_process').spawn('sleep', ['30'], { detached: true, stdio: 'ignore' }); c.unref(); console.log([process.env.TMPDIR, c.pid].join(' '))",
+      "require('node:child_process').spawn('sleep', ['1'], { detached: true, stdio: 'ignore' }).unref(); console.log(process.env.TMPDIR)",
     ],
     { encoding: 'utf8' },
   );
-  const [dir = '', pid = ''] = started.stdout.trim().split(' ');
-  try {
-    assert.equal(existsSync(dir), true, 'the process behind it uses it still');
-    sweep(root());
-    assert.equal(existsSync(dir), true, 'and no other run removes it');
-  } finally {
-    process.kill(Number(pid), 'SIGKILL');
-  }
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  sweep(root());
-  assert.equal(existsSync(dir), false);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(existsSync(ran.stdout.trim()), false);
 });
