@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { merge, readTree, render as renderTrees, type Tree } from '@plexus-ms/cli-template';
+import { gitMergeFile, merge, readTree, render as renderTrees, type Tree } from '@plexus-ms/cli-template';
 import { templatesRoot } from './templatesRoot.ts';
 import { pathsOf, renderBundled, textOf } from './testing/bundled.ts';
 
@@ -18,6 +18,7 @@ test('a suite is rendered as a package of its own: its Playwright configuration,
     'run.ts',
     'setup.ts',
     'specs/home.spec.ts',
+    'tsconfig.json',
     'turbo.json',
   ]);
 });
@@ -28,15 +29,51 @@ test('the app is required, and the error carries its help', async () => {
   assert.match(result.errors[0]?.message ?? '', /package name/);
 });
 
-test('the package lists the app as a workspace dependency and has one script, e2e', async () => {
+test('the package lists the app as a workspace dependency and has two scripts, check and e2e', async () => {
   const manifest = JSON.parse(textOf(await render({ app: '@acme/shop' }), 'package.json'));
   assert.equal(manifest.name, '@acme/shop-e2e');
   assert.equal(manifest.private, true);
-  assert.deepEqual(Object.keys(manifest.scripts), ['e2e']);
+  assert.deepEqual(Object.keys(manifest.scripts), ['check', 'e2e']);
   const dependencies = { ...manifest.dependencies, ...manifest.devDependencies };
   assert.equal(dependencies['@acme/shop'], 'workspace:*');
   assert.ok(dependencies['@playwright/test'], 'Playwright');
   assert.ok(dependencies['@plexus-ms/test-postgres'], 'the throwaway PostgreSQL of a stateful app');
+});
+
+/** A JSON file of a template that may hold whole-line comments, as tsconfig.json and turbo.json do. */
+const jsonc = (text: string) => JSON.parse(text.replace(/^\s*\/\/.*$/gm, ''));
+
+/** The app as app-nextjs renders it. */
+const appRender = () => renderBundled(['app-nextjs'], { tenant: 'acme', name: '@acme/web' });
+
+test('check type-checks the suite, running no test, with the TypeScript, the node types and the shared config the app pins', async () => {
+  const manifest = JSON.parse(textOf(await render(), 'package.json'));
+  const app = JSON.parse(textOf(await appRender(), 'package.json'));
+  assert.equal(manifest.scripts.check, 'tsc --noEmit');
+  for (const name of ['typescript', '@types/node', '@plexus-ms/config'])
+    assert.equal(manifest.devDependencies[name], app.devDependencies[name], name);
+});
+
+test("tsconfig.json extends the app's base, so that what a spec imports of the app is read as the app reads it", async () => {
+  const config = jsonc(textOf(await render(), 'tsconfig.json'));
+  assert.equal(config.extends, jsonc(textOf(await appRender(), 'tsconfig.json')).extends);
+  // The specs, setup.ts, run.ts and playwright.config.ts.
+  assert.deepEqual(config.include, ['**/*.ts']);
+  // The setup runs in node; run.ts imports setup.ts by its .ts name, which Playwright resolves.
+  assert.deepEqual(config.compilerOptions, { allowImportingTsExtensions: true, types: ['node'] });
+});
+
+test("the incremental check's record is ignored, so that it is no input of a task", async () => {
+  assert.match(textOf(await render(), '.gitignore'), /^\*\.tsbuildinfo$/m);
+});
+
+test("the suite's check depends on the checks of its dependencies, the app's among them; its e2e keeps the root's, its test has none", async () => {
+  const config = jsonc(textOf(await render(), 'turbo.json'));
+  assert.deepEqual(config.extends, ['//']);
+  // What the suite's check reads of the app is the app's source, which only the hash of the app's check carries.
+  assert.deepEqual(config.tasks.check, { dependsOn: ['^check'] });
+  assert.deepEqual(config.tasks.test, { dependsOn: [] });
+  assert.equal(config.tasks.e2e, undefined);
 });
 
 test("the spec looks for the app's name, which its page shows", async () => {
@@ -174,4 +211,79 @@ test("run.ts names the setup's names, which it may not set, and what Turbo lets 
     assert.match(text, new RegExp(`\\b${name}\\b`), name);
   assert.match(text, /turbo\.json/);
   assert.match(text, /\$TURBO_EXTENDS\$/);
+});
+
+/** The template as it was before a suite was type-checked: no tsconfig.json, one script, no TypeScript of its own. */
+async function untyped(): Promise<{ tree: Tree; files: Awaited<ReturnType<typeof render>>['files'] }> {
+  const template = new Map(await readTree(join(templatesRoot(), 'e2e-playwright')));
+  const file = (text: string) => ({ bytes: new TextEncoder().encode(text), mode: 0o100644 });
+  template.delete('files/tsconfig.json');
+  template.set('files/.gitignore.jinja', file('/test-results/\n/playwright-report/\n'));
+  template.set(
+    'files/package.json.jinja',
+    file(
+      [
+        '{',
+        '  "name": "{{ app }}-e2e",',
+        '  "private": true,',
+        '  "type": "module",',
+        '  "scripts": {',
+        '    "e2e": "playwright test"',
+        '  },',
+        '  "devDependencies": {',
+        '    "{{ app }}": "workspace:*",',
+        '    "@playwright/test": "^1.65.1",',
+        '    "@plexus-ms/test-postgres": "^0.1.0"',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    ),
+  );
+  const result = await renderTrees([template], { app: '@acme/web' });
+  assert.deepEqual(result.errors, []);
+  return { tree: result.tree, files: result.files };
+}
+
+/** An update from the untyped suite to this version's, of `current`, with git's merge of a file both sides changed. */
+async function typed(edit: (tree: Tree) => void = () => {}) {
+  const [old, next] = [await untyped(), await suite()];
+  const current = new Map(old.tree);
+  edit(current);
+  const merged = await merge(
+    { old: old.tree, new: next.tree, current, files: { old: old.files, new: next.files } },
+    gitMergeFile,
+  );
+  const text = (path: string) => new TextDecoder().decode(merged.tree.get(path)?.bytes);
+  return { merged, next, text, outcome: (path: string) => merged.report.find((e) => e.path === path)?.outcome };
+}
+
+test('a suite born before the type check gets tsconfig.json and the check script from its next update, as this version renders them', async () => {
+  const { merged, next, text, outcome } = await typed();
+  assert.equal(outcome('tsconfig.json'), 'added');
+  for (const path of ['tsconfig.json', 'package.json', '.gitignore', 'turbo.json'])
+    assert.deepEqual(merged.tree.get(path)?.bytes, next.tree.get(path)?.bytes, path);
+  assert.equal(JSON.parse(text('package.json')).scripts.check, 'tsc --noEmit');
+});
+
+test('a suite whose package.json gained a dependency of its own gets the check script, and one conflict among the dependencies', async () => {
+  // As `pnpm add -D @types/pg` in the suite writes it: the new dependency last, in order.
+  const { text, outcome } = await typed((tree) => {
+    const entry = tree.get('package.json');
+    assert.ok(entry);
+    const edited = new TextDecoder()
+      .decode(entry.bytes)
+      .replace(
+        '"@plexus-ms/test-postgres": "^0.1.0"\n',
+        '"@plexus-ms/test-postgres": "^0.1.0",\n    "@types/pg": "^8"\n',
+      );
+    tree.set('package.json', { ...entry, bytes: new TextEncoder().encode(edited) });
+  });
+  assert.equal(outcome('package.json'), 'conflicted');
+  const merged = text('package.json');
+  // The scripts merge: check beside e2e, outside any conflict.
+  assert.match(merged, /"scripts": \{\n {4}"check": "tsc --noEmit",\n {4}"e2e": "playwright test"\n {2}\},/);
+  const hunks = [...merged.matchAll(/^<<<<<<< current\n([\s\S]*?)^>>>>>>> new render\n/gm)];
+  assert.equal(hunks.length, 1, merged);
+  assert.match(hunks[0]?.[1] ?? '', /"@types\/pg": "\^8"[\s\S]*"@types\/node": "\^24"/);
 });

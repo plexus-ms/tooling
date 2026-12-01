@@ -25,8 +25,14 @@
 // hash of the suite's `e2e` and leaves the app's `build`; editing the app, or
 // giving it a `migrate` script, moves both. A run killed by SIGINT or SIGKILL
 // of `mise`, or by SIGKILL of the Playwright runner that started the app,
-// leaves no server, no worker and no PostgreSQL behind. The repo's own `check`,
-// `plx doctor` in it, passes, and says nothing of the suites' files. Created by
+// leaves no server, no worker and no PostgreSQL behind. The repo's own `check`
+// passes as generated, also where the app is an ES module, and type-checks each
+// suite after its app's check, without building the app; `plx doctor` in it
+// says nothing of the suites' files. It reads the app's code a spec imports
+// through the app's `exports`, as the app reads it. A type error in a spec,
+// also one a change of the app causes, or in what `run.ts` returns fails it,
+// naming the file; editing the app or a spec moves the hash of the
+// suite's check, and a spec neither the app's check nor its build. Created by
 // `plx new`; it needs the network.
 //
 // Playwright's shared cache is, for these tests, `node_modules/.cache/ms-playwright`
@@ -211,6 +217,12 @@ async function newborn(
   return dir;
 }
 
+/**
+ * The suite of `app`'s check, as Turbo names the task in what it prints: a line's prefix on a terminal, the heading of
+ * its group under GitHub Actions.
+ */
+const checked = (app: string) => new RegExp(`@acme/${app}-e2e:check`);
+
 /** A new directory for a run's TMPDIR, short, as a database's socket lies in it and a socket's path holds about a hundred bytes. */
 function tmp(name: string): string {
   const dir = join(here, name);
@@ -283,7 +295,7 @@ describe('a repo with two stateless apps, one name the end of the other, and the
       assert.equal(existsSync(join(served, '.next', 'cache', 'images')), false, 'the output was served itself');
     });
 
-    test('a suite without run.ts runs as one with run.ts as generated', async () => {
+    test('a suite without run.ts runs as one with run.ts as generated, and passes its check', async () => {
       const run = tmp('s4');
       try {
         rmSync(join(clone, 'e2e', 'less', 'run.ts'));
@@ -291,6 +303,8 @@ describe('a repo with two stateless apps, one name the end of the other, and the
         assert.ok(ran.ok, ran.output);
         assert.match(ran.output, /\s1 passed \(/);
         assert.deepEqual(leftIn(run), []);
+        const checked = await tryRun('mise', ['run', 'check'], clone);
+        assert.ok(checked.ok, checked.output);
       } finally {
         await gitOk(clone, 'reset', '-q', '--hard');
       }
@@ -364,10 +378,135 @@ describe('a repo with two stateless apps, one name the end of the other, and the
       }
     });
 
-    test('passes its own check, plx doctor in it, which says nothing of the suites', async () => {
+    test('passes its own check as generated, which type-checks each suite, and plx doctor in it says nothing of the suites', async () => {
       const ran = await tryRun('mise', ['run', 'check'], clone);
       assert.ok(ran.ok, ran.output);
       assert.doesNotMatch(ran.output, /e2e\/\w+\/\S+:\d+:\d+|Suppression comment/);
+      for (const suite of ['stateless', 'less']) assert.match(ran.output, checked(suite), suite);
+    });
+
+    test('passes its own check as generated where the app is an ES module', async () => {
+      try {
+        const manifest = JSON.parse(readFileSync(join(clone, 'apps', 'stateless', 'package.json'), 'utf8'));
+        put(clone, { 'apps/stateless/package.json': { ...manifest, type: 'module' } });
+        const ran = await tryRun('mise', ['run', 'check'], clone);
+        assert.ok(ran.ok, ran.output);
+        assert.match(ran.output, checked('stateless'));
+      } finally {
+        await gitOk(clone, 'reset', '-q', '--hard');
+      }
+    });
+
+    test('a type error in a spec fails mise check, which names the file', async () => {
+      try {
+        const file = join(clone, 'e2e', 'stateless', 'specs', 'home.spec.ts');
+        put(clone, {
+          'e2e/stateless/specs/home.spec.ts': `${readFileSync(file, 'utf8')}export const n: number = 'one';\n`,
+        });
+        const ran = await tryRun('mise', ['run', 'check'], clone);
+        assert.equal(ran.ok, false, ran.output);
+        assert.match(ran.output, /(?:^|: )specs\/home\.spec\.ts\(\d+,\d+\): error TS2322/m);
+        assert.match(ran.output, /Failed:\s+@acme\/stateless-e2e#check/);
+      } finally {
+        await gitOk(clone, 'reset', '-q', '--hard');
+      }
+    });
+
+    // What run.ts returns, wrong in a way the run would refuse (as the refused runs above show), is found by check.
+    const mistyped: [string, string, RegExp][] = [
+      ['a misspelt field', 'return { evn: {} };', /(?:^|: )run\.ts\(\d+,\d+\): error TS2353: .*'evn'/m],
+      ['a value that is no string', 'return { env: { A: 1 } };', /(?:^|: )run\.ts\(\d+,\d+\): error TS2322/m],
+    ];
+    for (const [what, line, message] of mistyped)
+      test(`run.ts returning ${what} fails mise check, which names run.ts`, async () => {
+        try {
+          const file = join(clone, 'e2e', 'less', 'run.ts');
+          const generated = readFileSync(file, 'utf8');
+          assert.match(generated, /return \{\};/);
+          put(clone, { 'e2e/less/run.ts': generated.replace('return {};', line) });
+          const ran = await tryRun('mise', ['run', 'check'], clone);
+          assert.equal(ran.ok, false, ran.output);
+          assert.match(ran.output, message);
+          assert.match(ran.output, /Failed:\s+@acme\/less-e2e#check/);
+        } finally {
+          await gitOk(clone, 'reset', '-q', '--hard');
+        }
+      });
+
+    test("the check reads what a spec imports of the app through its exports as the app reads it, an ES module or not, and fails a spec the app's change no longer fits", async () => {
+      const app = join(clone, 'apps', 'stateless');
+      const manifest = JSON.parse(readFileSync(join(app, 'package.json'), 'utf8'));
+      try {
+        // A module of the app's, which imports another without an extension, as the app's own code may.
+        put(app, {
+          'src/lib/greet.ts':
+            "import { tail } from './tail';\n\nexport const greet = (name: string): string => `hello ${name}${tail}`;\n",
+          'src/lib/tail.ts': "export const tail: string = '!';\n",
+        });
+        put(clone, {
+          'e2e/stateless/specs/greet.spec.ts': [
+            "import { greet } from '@acme/stateless/greet';",
+            "import { expect, test } from '@playwright/test';",
+            '',
+            "test('greets', () => {",
+            "  expect(greet('you')).toBe('hello you!');",
+            '});',
+            '',
+          ].join('\n'),
+        });
+        for (const type of [undefined, 'module']) {
+          put(app, { 'package.json': { ...manifest, type, exports: { './greet': './src/lib/greet.ts' } } });
+          const ran = await tryRun('mise', ['run', 'check'], clone);
+          assert.ok(ran.ok, `${type ?? 'commonjs'}:\n${ran.output}`);
+        }
+        // A change of the app's that its own check passes and the spec no longer fits; an error in the app's own code
+        // fails the app's check first, which the suite's follows.
+        put(app, {
+          'src/lib/greet.ts':
+            "import { tail } from './tail';\n\nexport const greet = (times: number): string => `hello${tail.repeat(times)}`;\n",
+        });
+        const broken = await tryRun('mise', ['run', 'check'], clone);
+        assert.equal(broken.ok, false, broken.output);
+        assert.match(broken.output, /(?:^|: )specs\/greet\.spec\.ts\(\d+,\d+\): error TS2345/m);
+        assert.match(broken.output, /Failed:\s+@acme\/stateless-e2e#check/);
+        assert.doesNotMatch(broken.output, /Failed:\s+@acme\/stateless#check/);
+      } finally {
+        await gitOk(clone, 'reset', '-q', '--hard');
+        await gitOk(clone, 'clean', '-fdq', '--', 'apps', 'e2e');
+      }
+    });
+
+    test("the suite's check needs no build and follows the app's check; editing the app or a spec moves it, a spec neither the app's check nor its build", async () => {
+      const [suite, app] = ['@acme/stateless-e2e#check', '@acme/stateless#check'];
+      /** Turbo's hashes of the suite's check and what it depends on, with the app's build, by task id. */
+      const checks = async () => {
+        const ran = await tryRun(
+          'mise',
+          ['exec', '--', 'turbo', 'run', 'check', 'build', '--filter=@acme/stateless-e2e...', '--dry=json'],
+          clone,
+        );
+        assert.ok(ran.ok, ran.output);
+        const dry = JSON.parse(ran.output.slice(ran.output.indexOf('{')));
+        const tasks: { taskId: string; hash: string; dependencies: string[] }[] = dry.tasks;
+        return { tasks, hash: Object.fromEntries(tasks.map((t) => [t.taskId, t.hash])) };
+      };
+      try {
+        const first = await checks();
+        assert.deepEqual(first.tasks.find((t) => t.taskId === suite)?.dependencies, [app]);
+        assert.deepEqual(first.tasks.find((t) => t.taskId === app)?.dependencies, [], "the app's check builds nothing");
+        const specFile = join(clone, 'e2e', 'stateless', 'specs', 'home.spec.ts');
+        put(clone, { 'e2e/stateless/specs/home.spec.ts': `${readFileSync(specFile, 'utf8')}// edited\n` });
+        await gitOk(clone, 'add', '-A');
+        const specEdited = await checks();
+        assert.notEqual(specEdited.hash[suite], first.hash[suite]);
+        for (const id of [app, '@acme/stateless#build']) assert.equal(specEdited.hash[id], first.hash[id], id);
+        const page = join(clone, 'apps', 'stateless', 'src', 'app', 'page.tsx');
+        put(clone, { 'apps/stateless/src/app/page.tsx': `${readFileSync(page, 'utf8')}// edited\n` });
+        await gitOk(clone, 'add', '-A');
+        assert.notEqual((await checks()).hash[suite], specEdited.hash[suite], 'an edit of the app');
+      } finally {
+        await gitOk(clone, 'reset', '-q', '--hard');
+      }
     });
 
     test("the suite's own e2e fails without the build output, and does not build it", async () => {
@@ -440,6 +579,12 @@ describe('a repo with the answer postgres, a stateful app, an app with a seed al
       await newborn('stateful', { stateful: 'stateful', seeded: 'stateless' }, { postgres: '18.6' }),
       'stateful-clone',
     );
+  });
+
+  test("passes mise check from a fresh clone, each suite type-checked, the stateful suite's run.ts and specs included", async () => {
+    const ran = await tryRun('mise', ['run', 'check'], clone);
+    assert.ok(ran.ok, ran.output);
+    for (const suite of ['stateful', 'seeded']) assert.match(ran.output, checked(suite), suite);
   });
 
   test('passes mise e2e from a fresh clone: migrate in production, then seed, against the database the server gets, with what run.ts says', async () => {
