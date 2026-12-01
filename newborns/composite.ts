@@ -3,6 +3,7 @@
 // A `run:` step runs in the runner's shell for `shell: bash`, with GITHUB_OUTPUT and GITHUB_ENV as files of its own; a `uses:` step runs the stand-in the caller gives for that action.
 // What the job's later steps would get is what the steps wrote to GITHUB_ENV.
 // A step that fails without continue-on-error fails the run, and an expression or an action it does not know is refused, never guessed.
+// It runs no post step, so what an action does at the end of the job, as the server's action stopping its server, is not shown here.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';

@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createServer as createListener, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -91,7 +92,7 @@ const plan = (cache: string) =>
   phase('plan', { CACHE: cache, OWNER: 'acme', VAULT: 'acme-ci', SERVICE_ACCOUNT: 'true' });
 const check = (port: number, server: string) =>
   phase('check', { CACHE: 'trusted', PORT: String(port), TOKEN: 'job-token', SERVER: server });
-const announce = (cache: string, keys: string, port: number) =>
+const announce = (cache: string, keys: string, port: number | '') =>
   phase('announce', { CACHE: cache, KEYS: keys, VAULT: 'acme-ci', PORT: String(port), TOKEN: 'job-token' });
 
 /** Runs `body` with a stand-in holding `token`, or none, and closes it. */
@@ -101,6 +102,24 @@ async function withServer<T>(token: string | undefined, body: (port: number) => 
     return await body(server.port);
   } finally {
     await server.close();
+  }
+}
+
+/** Runs `body` while every port the step picks from listens; a port something else holds already stays as it is. */
+async function withRangeTaken<T>(body: () => Promise<T>): Promise<T> {
+  const listeners: Server[] = [];
+  for (let port = FIRST; port <= LAST; port++) {
+    const listener = createListener();
+    const listening = await new Promise<boolean>((resolve) => {
+      listener.once('error', () => resolve(false));
+      listener.listen(port, '127.0.0.1', () => resolve(true));
+    });
+    if (listening) listeners.push(listener);
+  }
+  try {
+    return await body();
+  } finally {
+    await Promise.all(listeners.map((listener) => new Promise((resolve) => listener.close(resolve))));
   }
 }
 
@@ -137,6 +156,18 @@ test('plan picks a port from 8585 to 8684 that nothing listens on, a different o
   assert.ok(ports.size > 1, `twelve plans, one port: ${[...ports]}`);
 });
 
+test('where every port of the range listens, plan names none, and announce says no port was free', async () => {
+  await withRangeTaken(async () => {
+    assert.equal((await plan('trusted')).outputs.port, '');
+    const told = await announce('trusted', 'success', '');
+    assert.deepEqual(told.env, { PLX_TURBO_TRUSTED: 'none' });
+    assert.match(
+      told.stdout,
+      /^::warning title=Turbo runs without the trusted remote cache::.*no free port in 8585–8684/m,
+    );
+  });
+});
+
 test('check keeps the port where the job’s own server answers', async () => {
   await withServer('job-token', async (port) => {
     const checked = await check(port, 'success');
@@ -153,6 +184,16 @@ test('check moves to another port where a server not of this job answers, with a
       assert.ok(next >= FIRST && next <= LAST && next !== port, String(next));
       assert.match(checked.stdout, new RegExp(`127\\.0\\.0\\.1:${port}.*127\\.0\\.0\\.1:${next}`));
     });
+});
+
+test('check keeps the port where another server answers and no port of the range is free, and says so', async () => {
+  await withServer('another-job-token', (port) =>
+    withRangeTaken(async () => {
+      const checked = await check(port, 'success');
+      assert.deepEqual(checked.outputs, { port: String(port) });
+      assert.match(checked.stdout, /no free port in 8585–8684/);
+    }),
+  );
 });
 
 test('check leaves a server that did not come up to announce', async () => {
@@ -232,7 +273,12 @@ test('every start of the server is the pinned action, bound to loopback whatever
 test('a server that does not come up fails no job, and a start after the first follows a check that moved the port', () => {
   const all = steps();
   const ids = all.map((step) => step.id);
-  assert.ok(starts().length >= 2, 'the step starts the server again where another job’s took its port');
+  assert.equal(starts().length, 3, 'three starts at most: the first, and two where another job’s server took the port');
+  assert.match(
+    starts()[0]?.if ?? '',
+    /&& steps\.plan\.outputs\.port != ''/,
+    'without a free port the step starts nothing',
+  );
   for (const [n, start] of starts().entries()) {
     assert.equal(start['continue-on-error'], true, start.id);
     const at = ids.indexOf(start.id);
