@@ -388,8 +388,8 @@ interface AppCheck {
 /** Every requirement doctor checks, by name: what the contract pages list, in their order. */
 export const CHECKS: Readonly<Record<string, RepoCheck | AppCheck | UnitCheck>> = {
   'PLX-Repo/Marker': { binds: 'repo', check: repoMarker },
-  'PLX-Repo/Verbs': { binds: 'repo', check: verbs },
   'PLX-Repo/Hooks': { binds: 'repo', check: hooks },
+  'PLX-Repo/Verbs': { binds: 'repo', check: verbs },
   'PLX-App/Marker': { binds: 'app', check: appMarker },
   'PLX-App/Compose': { binds: 'app', check: composeFile },
   'PLX-App/TenantLabel': { binds: 'app', check: onCompose(tenantLabel) },
