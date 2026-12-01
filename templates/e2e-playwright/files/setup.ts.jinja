@@ -16,6 +16,9 @@ const APP = '{{ app }}';
 /** Environment variables, by name. */
 type Env = Record<string, string>;
 
+/** The names the setup gives: the database, the server's port and host, the specs' address, migrate's NODE_ENV. */
+const RESERVED = ['DATABASE_URL', 'PORT', 'HOSTNAME', 'PLX_E2E_BASE_URL', 'NODE_ENV'];
+
 /** What run.ts is given: what is known only once the run has begun. */
 export interface Run {
   /** The server's address, as in http://127.0.0.1:41234: the specs' baseURL. */
@@ -26,7 +29,7 @@ export interface Run {
 
 /** What run.ts says the app's run needs beyond the database, migrate, seed and the server. */
 export interface Needs {
-  /** Environment for migrate, seed, the server, every further process and the specs. */
+  /** Environment for migrate, seed, the server, every further process and the specs; none of the names RESERVED. */
   env?: Env;
   /** Environment for the server alone, over `env`. */
   server?: { env?: Env };
@@ -62,8 +65,23 @@ export default async function setup(): Promise<() => Promise<void>> {
     },
   );
   const stops: (() => Promise<unknown>)[] = [];
-  const teardown = async () => {
+  const stopAll = async () => {
     for (const stop of stops.reverse()) await stop();
+  };
+  // The further processes, which must still run when the specs end.
+  const further: { index: number; names: string[]; child: ChildProcess }[] = [];
+  const teardown = async () => {
+    const exited = further.filter(({ child }) => child.exitCode !== null || child.signalCode !== null);
+    await stopAll();
+    if (exited.length > 0)
+      throw new Error(
+        exited
+          .map(
+            ({ index, names, child }) =>
+              `further process ${index} of run.ts, with ${names.join(' and ') || 'no env of its own'}, exited with ${child.exitCode ?? child.signalCode} before the specs ended`,
+          )
+          .join('\n'),
+      );
   };
   /** A new directory, removed at the end. */
   const temporary = async () => {
@@ -83,6 +101,8 @@ export default async function setup(): Promise<() => Promise<void>> {
     stops.push(() => end(child));
     return child;
   };
+  // Until the setup returns or throws, so that it cannot end unnoticed, and the runner with it, on a promise that never settles.
+  const alive = setInterval(() => {}, 60_000);
   try {
     // A copy, since a running server writes into its own directory.
     const copy = await temporary();
@@ -103,24 +123,78 @@ export default async function setup(): Promise<() => Promise<void>> {
     }
     const started = start(server, { ...env, ...needs.server?.env }, port);
     await ready(`${address}/healthz`, started);
-    for (const further of needs.processes ?? []) start(server, { ...env, ...further.env }, await freePort());
+    for (const [index, { env: own = {} }] of (needs.processes ?? []).entries())
+      further.push({ index, names: Object.keys(own), child: start(server, { ...env, ...own }, await freePort()) });
     // The specs run in workers that inherit this process's environment.
     Object.assign(process.env, needs.env);
     if (env.DATABASE_URL) process.env.DATABASE_URL = env.DATABASE_URL;
     process.env.PLX_E2E_BASE_URL = address;
   } catch (error) {
-    await teardown();
+    await stopAll();
     throw error;
+  } finally {
+    clearInterval(alive);
   }
   return teardown;
 }
 
-/** What run.ts says the run needs; nothing where the suite has no run.ts. */
+/** What run.ts says the run needs, within a minute; nothing where the suite has no run.ts. */
 async function needed(given: Run): Promise<Needs> {
   if (!existsSync(new URL('./run.ts', import.meta.url))) return {};
   const { default: needs } = await import('./run.ts');
   if (typeof needs !== 'function') throw new Error('run.ts exports no function by default, which setup.ts calls');
-  return await needs(given);
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('run.ts did not return within a minute')), 60_000);
+  });
+  try {
+    return checked(await Promise.race([needs(given), late]));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** What run.ts returned, checked, since nothing type-checks it: the first thing wrong fails the run, named. */
+function checked(needs: unknown): Needs {
+  const isMap = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+  const fail = (what: string): never => {
+    throw new Error(`${what}; Needs in setup.ts says what it takes`);
+  };
+  const only = (at: string, value: Record<string, unknown>, names: string[]) => {
+    for (const name of Object.keys(value))
+      if (!names.includes(name)) fail(`run.ts returned ${at}${name}, which setup.ts does not take`);
+  };
+  const env = (at: string, value: unknown) => {
+    if (value === undefined) return;
+    if (!isMap(value)) return fail(`${at} of run.ts is no object of names and strings`);
+    for (const [name, text] of Object.entries(value)) {
+      if (typeof text !== 'string') fail(`${at}.${name} of run.ts is no string`);
+      if (RESERVED.includes(name))
+        fail(`${at}.${name} of run.ts is the setup's to give, as are ${RESERVED.join(', ')}`);
+    }
+  };
+  if (!isMap(needs))
+    return fail(
+      `run.ts returned ${needs === null || needs === undefined ? needs : Array.isArray(needs) ? 'a list' : typeof needs}, where setup.ts takes an object`,
+    );
+  only('', needs, ['env', 'server', 'postgres', 'processes']);
+  env('env', needs.env);
+  if (needs.server !== undefined) {
+    if (!isMap(needs.server)) return fail('server of run.ts is no object');
+    only('server.', needs.server, ['env']);
+    env('server.env', needs.server.env);
+  }
+  if (needs.postgres !== undefined && !isMap(needs.postgres)) fail('postgres of run.ts is no object of settings');
+  if (needs.processes !== undefined) {
+    if (!Array.isArray(needs.processes)) return fail('processes of run.ts is no list');
+    for (const [index, further] of needs.processes.entries()) {
+      if (!isMap(further)) return fail(`processes[${index}] of run.ts is no object`);
+      only(`processes[${index}].`, further, ['env']);
+      env(`processes[${index}].env`, further.env);
+    }
+  }
+  return needs as Needs;
 }
 
 /**
