@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statfsSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { pick, root, storeDir, sweep } from './scratch.ts';
+import { keep, pick, root, storeDir, sweep } from './scratch.ts';
 
 const SCRATCH = join(import.meta.dirname, 'scratch.ts');
 
@@ -45,7 +45,7 @@ test('the pnpm store is where pnpm’s documentation says it is by default', () 
   assert.match(storeDir({}, 'linux'), /\/\.local\/share\/pnpm\/store$/);
 });
 
-test('what an earlier run left is removed when its owner is gone and nothing uses it, and nothing else', async () => {
+test('what an earlier run left is removed when its owner is gone, nothing uses it and nobody kept it, and nothing else', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'plx-sweep-'));
   const make = (name: string) => {
     mkdirSync(join(dir, name, 'deep'), { recursive: true });
@@ -53,9 +53,10 @@ test('what an earlier run left is removed when its owner is gone and nothing use
     return join(dir, name);
   };
   const left = gone();
-  const [byCwd, byTmp, again] = [gone(), gone(), gone()];
+  const [byCwd, byTmp, again, kept] = [gone(), gone(), gone(), gone()];
   make(String(left));
   make(`${again}-2`);
+  keep(make(String(kept)));
   make(String(process.pid));
   make('not-a-run');
   // A process that outlives its run still works in the run's directory, or was started with it as TMPDIR.
@@ -66,7 +67,10 @@ test('what an earlier run left is removed when its owner is gone and nothing use
   try {
     await Promise.all([inCwd.line, inTmp.line]);
     assert.deepEqual(sweep(dir).sort(), [String(left), `${again}-2`].sort());
-    assert.deepEqual(readdirSync(dir).sort(), [String(byCwd), String(byTmp), 'not-a-run', String(process.pid)].sort());
+    assert.deepEqual(
+      readdirSync(dir).sort(),
+      [String(byCwd), String(byTmp), String(kept), 'not-a-run', String(process.pid)].sort(),
+    );
   } finally {
     inCwd.group();
     inTmp.group();
@@ -115,7 +119,7 @@ test('a run whose command leaves a process behind keeps its directory until that
       SCRATCH,
       process.execPath,
       '-e',
-      "const c = require('node:child_process').spawn('sleep', ['30'], { detached: true, stdio: 'ignore' }); c.unref(); console.log(process.env.TMPDIR, c.pid)",
+      "const c = require('node:child_process').spawn('sleep', ['30'], { detached: true, stdio: 'ignore' }); c.unref(); console.log([process.env.TMPDIR, c.pid].join(' '))",
     ],
     { encoding: 'utf8' },
   );

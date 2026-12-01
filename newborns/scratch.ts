@@ -19,7 +19,8 @@
 // whose owner is gone and which no live process of the user's still uses (its
 // working directory, or the TMPDIR it was started with, lies inside), and
 // removes its own when it ends, interrupted or not, unless a process it started
-// outlives it, in which case the next run does.
+// outlives it, in which case the next run does. A directory a run kept for
+// inspection (KEEP=1, helpers.ts) is the user's to remove.
 //
 //   node newborns/scratch.ts <command> [args...]   runs the command with TMPDIR set to a run's own directory
 import { execFileSync, spawn } from 'node:child_process';
@@ -36,6 +37,7 @@ import {
   rmSync,
   statfsSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { homedir, constants as os, tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
@@ -150,7 +152,13 @@ export const ours = (path: string | undefined, dir: string): boolean => !!path &
 /** Whether a directory is still used by a process other than this one. */
 export const used = (dir: string, paths = inUse()): boolean => paths.some((path) => inside(path, dir));
 
-/** Removes the run directories in `dir` whose owner is gone and which nothing uses; returns their names. */
+/** The file that marks a run's directory as kept (`KEEP=1`), for the user to remove. */
+const KEPT = 'kept';
+
+/** Marks a run's directory as kept: no run removes it. */
+export const keep = (path: string): void => writeFileSync(join(path, KEPT), '');
+
+/** Removes the run directories in `dir` whose owner is gone, which nothing uses and nobody kept; returns their names. */
 export function sweep(dir: string): string[] {
   const paths = inUse();
   const removed: string[] = [];
@@ -158,7 +166,7 @@ export function sweep(dir: string): string[] {
     const owner = /^(\d+)(-\d+)?$/.exec(name)?.[1];
     if (!owner || alive(Number(owner))) continue;
     const path = join(dir, name);
-    if (used(path, paths)) continue;
+    if (existsSync(join(path, KEPT)) || used(path, paths)) continue;
     rmSync(path, { recursive: true, force: true });
     removed.push(name);
   }
@@ -178,9 +186,9 @@ export function claim(pid: number, dir = root()): string {
   }
 }
 
-/** Removes a run's directory unless a process other than this one still uses it. */
+/** Removes a run's directory unless it is kept or a process other than this one still uses it. */
 export function release(path: string): void {
-  if (!used(path)) rmSync(path, { recursive: true, force: true });
+  if (!existsSync(join(path, KEPT)) && !used(path)) rmSync(path, { recursive: true, force: true });
 }
 
 if (import.meta.main) {

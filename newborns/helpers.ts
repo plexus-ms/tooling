@@ -67,7 +67,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { PUBLISHED, pack } from './pack.ts';
 import { type Registry, startRegistry } from './registry.ts';
-import { claim, onStoreFilesystem, ours, release, root } from './scratch.ts';
+import { claim, keep, onStoreFilesystem, ours, release, root } from './scratch.ts';
 
 if (!ours(process.env.TMPDIR, root())) {
   const dir = claim(process.pid);
@@ -314,14 +314,20 @@ export async function open(name: string, options: { users?: string; registry?: b
   return dir;
 }
 
-/** Stops the registry and removes the scratch directory; `KEEP=1` leaves the directory and says where. */
+/**
+ * Stops the registry and removes the scratch directory; `KEEP=1` leaves the
+ * directory and says where, and marks the run's directory as kept, so that
+ * neither this run nor a later one removes it: that is the user's to do.
+ */
 export async function close(): Promise<void> {
   const open = world;
   world = undefined;
   if (!open) return;
   await open.registry?.stop();
-  if (process.env.KEEP) console.log(`kept: ${open.dir}`);
-  else rmSync(open.dir, { recursive: true, force: true });
+  if (process.env.KEEP) {
+    keep(dirname(open.dir));
+    console.log(`kept: ${open.dir}`);
+  } else rmSync(open.dir, { recursive: true, force: true });
 }
 
 /** The answers as `-a key=value` flags. */
