@@ -8,7 +8,8 @@ questions:
     help: "The app this suite tests, by its package name as its package.json gives it (as in @acme/shop): the suite lists it as a workspace dependency and starts its build output"
 
 policies:
-  # The marker and the spec are rendered at birth only: the spec is the author's from then on, and the
-  # marker's frontmatter is plx's.
+  # The marker, the spec and run.ts are rendered at birth only: the spec and run.ts, where the app says what
+  # its run needs, are the author's from then on, and the marker's frontmatter is plx's. setup.ts is merged.
   PLEXUS.md.jinja: born-once
+  run.ts: born-once
   specs/home.spec.ts.jinja: born-once

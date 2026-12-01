@@ -1,5 +1,5 @@
-// The suite's global setup: it starts the app's build output as its image runs it, after a database, migrate and seed
-// where the app has them, and hands the specs the address; it never builds: `mise e2e` builds the app before the suite.
+// Generated from plexus-ms/tooling, templates/e2e-playwright: edit the template, never this file; run.ts is the repo's.
+// The global setup: starts the app's build output, never building it, after a database, migrate and seed where it has them.
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -12,6 +12,29 @@ import { chromium } from '@playwright/test';
 
 /** The app this suite tests, by its package name. */
 const APP = '{{ app }}';
+
+/** Environment variables, by name. */
+type Env = Record<string, string>;
+
+/** What run.ts is given: what is known only once the run has begun. */
+export interface Run {
+  /** The server's address, as in http://127.0.0.1:41234: the specs' baseURL. */
+  readonly address: string;
+  /** A new empty directory, removed at the end of the run. */
+  directory(): Promise<string>;
+}
+
+/** What run.ts says the app's run needs beyond the database, migrate, seed and the server. */
+export interface Needs {
+  /** Environment for migrate, seed, the server, every further process and the specs. */
+  env?: Env;
+  /** Environment for the server alone, over `env`. */
+  server?: { env?: Env };
+  /** Settings of the PostgreSQL server, as in `{ max_connections: 200 }`, where the app has a database. */
+  postgres?: Record<string, string | number>;
+  /** Further processes, each the output's server.js beside the server on a port of its own, with `env` under its own. */
+  processes?: { env?: Env }[];
+}
 
 export default async function setup(): Promise<() => Promise<void>> {
   // Through the workspace dependency, never by a relative path.
@@ -42,39 +65,62 @@ export default async function setup(): Promise<() => Promise<void>> {
   const teardown = async () => {
     for (const stop of stops.reverse()) await stop();
   };
+  /** A new directory, removed at the end. */
+  const temporary = async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'plx-e2e-'));
+    stops.push(() => rm(dir, { recursive: true, force: true }));
+    return dir;
+  };
+  /** The output's server.js, started in `dir` on `port`, ended at the end and with this process. */
+  const start = (dir: string, env: NodeJS.ProcessEnv, port: number): ChildProcess => {
+    // It exits at the end of its stdin, which this process holds, so that it never outlives this process.
+    const guard = "process.stdin.on('end', () => process.exit()).resume(); require('./server.js');";
+    const child = spawn(process.execPath, ['-e', guard], {
+      cwd: dir,
+      env: { ...env, PORT: String(port), HOSTNAME: '127.0.0.1' },
+      stdio: ['pipe', 'inherit', 'inherit'],
+    });
+    stops.push(() => end(child));
+    return child;
+  };
   try {
     // A copy, since a running server writes into its own directory.
-    const copy = await mkdtemp(path.join(tmpdir(), 'plx-e2e-'));
-    stops.push(() => rm(copy, { recursive: true, force: true }));
+    const copy = await temporary();
     await cp(output, copy, { recursive: true, verbatimSymlinks: true });
     const server = within(copy);
-    const env: NodeJS.ProcessEnv = { ...process.env };
+    const port = await freePort();
+    const address = `http://127.0.0.1:${port}`;
+    const needs = await needed({ address, directory: temporary });
+    const env: NodeJS.ProcessEnv = { ...process.env, ...needs.env };
     if (entries.length > 0) {
       // From the binary the repo pins; migrate runs in the copy as the image runs it, seed in the app as developers do.
       const { createDatabase, startPostgres } = await import('@plexus-ms/test-postgres');
-      const postgres = await startPostgres({ major: Number(major) });
+      const postgres = await startPostgres({ major: Number(major), settings: needs.postgres });
       stops.push(postgres.stop);
       env.DATABASE_URL = await createDatabase(postgres.url);
       if (entries.includes('migrate')) await run(['npm', 'run', 'migrate'], server, { ...env, NODE_ENV: 'production' });
       if (entries.includes('seed')) await run(['npm', 'run', 'seed'], app, env);
     }
-    const port = await freePort();
-    // The server exits at the end of its stdin, which this process holds, so that it never outlives this process.
-    const guard = "process.stdin.on('end', () => process.exit()).resume(); require('./server.js');";
-    const started = spawn(process.execPath, ['-e', guard], {
-      cwd: server,
-      env: { ...env, PORT: String(port), HOSTNAME: '127.0.0.1' },
-      stdio: ['pipe', 'inherit', 'inherit'],
-    });
-    stops.push(() => end(started));
-    const address = `http://127.0.0.1:${port}`;
+    const started = start(server, { ...env, ...needs.server?.env }, port);
     await ready(`${address}/healthz`, started);
+    for (const further of needs.processes ?? []) start(server, { ...env, ...further.env }, await freePort());
+    // The specs run in workers that inherit this process's environment.
+    Object.assign(process.env, needs.env);
+    if (env.DATABASE_URL) process.env.DATABASE_URL = env.DATABASE_URL;
     process.env.PLX_E2E_BASE_URL = address;
   } catch (error) {
     await teardown();
     throw error;
   }
   return teardown;
+}
+
+/** What run.ts says the run needs; nothing where the suite has no run.ts. */
+async function needed(given: Run): Promise<Needs> {
+  if (!existsSync(new URL('./run.ts', import.meta.url))) return {};
+  const { default: needs } = await import('./run.ts');
+  if (typeof needs !== 'function') throw new Error('run.ts exports no function by default, which setup.ts calls');
+  return await needs(given);
 }
 
 /**
