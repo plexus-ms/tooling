@@ -24,6 +24,12 @@ description: >-
 # Where another job's server took the port, it starts the server again on another, up to three starts in all (turbo-cache.sh says why).
 # The keys go to the server alone and never to the job's environment; what the job's later steps get is the server's address and token, in the variables turbow reads.
 #
+# Each start is the pinned action, whose own post step, at the end of the job, stops the server whose pid that start saved.
+# A start that lost its port saved the pid of its own server, which had already exited: its post step finds no process with that pid, says so, and prints the server's log, which the server created before it tried the port.
+# Another process of the job could in principle hold that pid by then and get the post step's SIGTERM.
+# That is accepted: a slot is a pid namespace of its own, and Linux hands out pids in turn (kernel/pid.c), coming back to one only after every other up to pid_max, far more processes than a job starts.
+# A start that failed outright saved no pid, and its post step fails; since the start continues on error, the job's conclusion stays success, as seen on a runner host.
+#
 # A job without vault credentials, whose vault item could not be read, or without a server of its own after the starts, runs on without that remote cache.
 # It says why in one line of the log and in one warning on the run; a tenant without the bucket on purpose gets the same warning.
 # The step itself still fails the job where it cannot run at all, as without openssl, which the environment image carries.
