@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import {
   existsSync,
   lstatSync,
@@ -49,6 +49,29 @@ test('what a command that succeeded started is killed with it', async () => {
   const grandchild = Number(ran.output.trim());
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(alive(grandchild), false);
+});
+
+test('a test file interrupted as by Ctrl-C kills what its commands started, so that nothing holds on to the run’s directory', async () => {
+  // A test file of its own, whose command runs on in a process group of its own, as every command of a newborn test does.
+  const file = [
+    "import { launch } from './helpers.ts';",
+    "const run = launch('sh', ['-c', 'echo $$; exec sleep 30'], process.cwd(), {});",
+    'const wait = setInterval(() => { if (run.output()) { console.log(run.output().trim()); clearInterval(wait); } }, 20);',
+    'setTimeout(() => {}, 30_000);',
+  ].join('\n');
+  const child = spawn(process.execPath, ['--input-type=module', '-e', file], {
+    cwd: import.meta.dirname,
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const command = await new Promise<number>((resolve) =>
+    child.stdout.on('data', (chunk) => resolve(Number(String(chunk).trim()))),
+  );
+  assert.ok(alive(command));
+  const ended = new Promise((resolve) => child.on('exit', (code, signal) => resolve(code ?? signal)));
+  child.kill('SIGINT');
+  assert.equal(await ended, 130);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(alive(command), false, 'the command is killed with the file');
 });
 
 test('a command prints the same plain text whether or not the run has a terminal', async () => {
