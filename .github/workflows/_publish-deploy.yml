@@ -311,7 +311,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(inputs.deploys) }}
-    uses: plexus-ms/tooling/.github/workflows/_deploy.yml@0.133.0
+    uses: plexus-ms/tooling/.github/workflows/_deploy.yml@0.134.0
     with:
       strategy: ${{ inputs.strategy }}
       app: ${{ matrix.app }}

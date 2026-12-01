@@ -37,9 +37,9 @@ node = "24"
 hk = "latest"
 # The plx pins are written with each Plexus version, never by the update bot (§ 1 PLX-Updates);
 # allow_low_downloads only waives npm's young-package heuristics.
-"npm:@plexus-ms/cli" = { version = "0.133.0", allow_low_downloads = true }
+"npm:@plexus-ms/cli" = { version = "0.134.0", allow_low_downloads = true }
 {%- if not publishes_packages %}
-"npm:@plexus-ms/cli-ci" = { version = "0.133.0", allow_low_downloads = true }
+"npm:@plexus-ms/cli-ci" = { version = "0.134.0", allow_low_downloads = true }
 {%- endif %}
 {%- if postgres %}
 # The database of test and e2e: a real server from a binary, never a container or an emulation.

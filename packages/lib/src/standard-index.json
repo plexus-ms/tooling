@@ -1,5 +1,5 @@
 {
-  "version": "0.133.0",
+  "version": "0.134.0",
   "citable": [
     "§ 1 PLX",
     "§ 1.1 PLX",
@@ -142,7 +142,6 @@
     "PLX-Repo/HooksDelegate",
     "PLX-Repo/NoTaskGraph",
     "PLX-Repo/Verbs",
-    "PLX-Repo/SubVerbs",
     "PLX-Repo/VerbSemantics",
     "PLX-Repo/FreshCheckout",
     "PLX-Repo/OperatorBoundary",
@@ -192,6 +191,7 @@
     "PLX-Delivery/Recovery",
     "PLX-Delivery/PrivateRunners",
     "PLX-Delivery/CIVault",
+    "PLX-Delivery/TrustedCache",
     "§ 1 PLX-Infrastructure",
     "§ 2 PLX-Infrastructure",
     "§ 3 PLX-Infrastructure",
@@ -200,6 +200,9 @@
     "PLX-Ingress/PrefixInRecord",
     "PLX-Ingress/OneAppPerPrefix",
     "§ 1 PLX-JS",
+    "§ 2 PLX-JS",
+    "§ 3 PLX-JS",
+    "§ 4 PLX-JS",
     "PLX-JS/TaskGraph",
     "PLX-JS/NoLeafMise",
     "PLX-JS/DevTools",
