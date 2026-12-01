@@ -37,7 +37,9 @@
 // a newborn's packages from that store (none of them built here: the
 // registry passes those it does not hold to npm), and which everything the
 // run starts gets as TMPDIR. `mise run e2e` makes it; a test file run by hand
-// makes its own here, and removes it when it exits.
+// makes its own here, and removes it when it exits. Importing this file
+// therefore claims a run's directory unless TMPDIR is one, and installs
+// handlers for SIGINT, SIGTERM and SIGHUP (below, `running`).
 //
 // Remote cache. A newborn's verbs reach no Turbo remote cache unless its test
 // names the server (PLX_TURBO_SHARED, PLX_TURBO_TRUSTED, read by repo-turbo's
@@ -67,7 +69,7 @@ import { homedir, constants as osConstants, tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { PUBLISHED, pack } from './pack.ts';
 import { type Registry, startRegistry } from './registry.ts';
-import { claim, keep, onStoreFilesystem, ours, release, root } from './scratch.ts';
+import { claim, keep, onStoreFilesystem, ours, release, root, storeDir } from './scratch.ts';
 
 /**
  * The process groups of the commands still running, each with its end. A
@@ -91,11 +93,15 @@ export function adopt(child: ChildProcess): void {
   running.set(pid, new Promise((resolve) => child.on('close', resolve)));
   child.on('exit', () => running.delete(pid));
 }
-let interrupted = false;
+// The signals this file was sent: a second of the same kind (a second Ctrl-C) ends it at once, killing what is left. A
+// different one is not a second: node --test sends SIGTERM to a file it cancels, right after the Ctrl-C it got itself.
+const interrupted = new Set<NodeJS.Signals>();
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
   process.on(signal, async () => {
-    if (interrupted) return;
-    interrupted = true;
+    if (interrupted.has(signal)) process.exit(128 + osConstants.signals[signal]);
+    const first = interrupted.size === 0;
+    interrupted.add(signal);
+    if (!first) return;
     for (const pid of running.keys())
       try {
         process.kill(-pid, signal);
@@ -110,6 +116,8 @@ if (!ours(process.env.TMPDIR, root())) {
   process.env.TMPDIR = dir;
   process.on('exit', () => release(dir));
 }
+/** The run's directory: what scratch.ts gave this file as TMPDIR, or what it claimed above. */
+const RUN = process.env.TMPDIR as string;
 
 const WORKSPACE = join(import.meta.dirname, '..');
 
@@ -363,7 +371,7 @@ export async function close(): Promise<void> {
   if (!open) return;
   await open.registry?.stop();
   if (process.env.KEEP) {
-    keep(dirname(open.dir));
+    keep(RUN);
     console.log(`kept: ${open.dir}`);
   } else rmSync(open.dir, { recursive: true, force: true });
 }
@@ -380,6 +388,20 @@ export const plxNew = (
   env: NodeJS.ProcessEnv = {},
 ) => tryRun('node', [PLX, 'new', dir, ...templates, ...flags(answers)], tmpdir(), env);
 
+/**
+ * Whether pnpm warned that it could not hard-link from `store`, or a store
+ * below it, and copied into one of the filesystem's own. A store the user
+ * configured elsewhere (`store-dir`) is not this one, and its warning fails
+ * nothing.
+ */
+export function warnsOfStore(output: string, store: string): boolean {
+  for (const [, named = ''] of output.matchAll(
+    /The store at (\S+) is not used because packages cannot be hard linked/g,
+  ))
+    if (named === store || named.startsWith(`${store}${sep}`)) return true;
+  return false;
+}
+
 /** `plx new` that must succeed. */
 export async function born(
   dir: string,
@@ -389,8 +411,8 @@ export async function born(
 ): Promise<string> {
   const ran = await plxNew(dir, templates, answers, env);
   if (!ran.ok) throw new Error(`plx new ${templates.join(' ')} failed:\n${ran.output}`);
-  // pnpm's warning when it copies into a store of the filesystem's own: where the run is on the user's store's, never.
-  if (onStoreFilesystem(dir) && /cannot be hard linked from it/.test(ran.output))
+  // pnpm's warning when it copies into a store of the filesystem's own: never for the store the run was placed beside.
+  if (onStoreFilesystem(dir) && warnsOfStore(ran.output, storeDir()))
     throw new Error(`plx new ${templates.join(' ')}: pnpm does not hard-link from the user's store:\n${ran.output}`);
   return dir;
 }

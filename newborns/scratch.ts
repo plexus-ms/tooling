@@ -22,10 +22,23 @@
 // outlives it, in which case the next run does. A directory a run kept for
 // inspection (KEEP=1, helpers.ts) is the user's to remove.
 //
+// Owners. A run's directory carries its owner's pid, pid namespace and start
+// time (OWNER). Only a run of the same pid namespace judges it, as only there
+// do the pid and /proc mean the same process: one of another namespace sharing
+// the directory (a toolbox, a container with it mounted) is left alone, as is
+// one with no mark. Its owner is gone when no process has the pid, or the one
+// that has it started at another time. Without /proc (macOS) there is one
+// namespace and no start time: the owner is gone when no process has the pid.
+//
+// The command's TMPDIR is the run's directory, whatever the caller's was. A
+// first SIGINT, SIGTERM or SIGHUP is passed on to the command and waited out; a
+// second of the same kills the command and ends the run at once.
+//
 //   node newborns/scratch.ts <command> [args...]   runs the command with TMPDIR set to a run's own directory
 import { execFileSync, spawn } from 'node:child_process';
 import {
   accessSync,
+  chmodSync,
   constants,
   existsSync,
   lstatSync,
@@ -95,6 +108,7 @@ export function root(): string {
   const st = lstatSync(dir);
   if (!st.isDirectory() || st.uid !== uid)
     throw new Error(`${dir} is not a directory of this user's: the tests will not write in it, remove it`);
+  if (st.mode & 0o077) chmodSync(dir, 0o700);
   return dir;
 }
 
@@ -146,8 +160,9 @@ function inUse(): string[] {
   return paths;
 }
 
-/** Whether `path` is a run directory of `dir`, or lies in one. */
-export const ours = (path: string | undefined, dir: string): boolean => !!path && path.startsWith(`${dir}${sep}`);
+/** Whether `path` is a run directory of `dir`: one that is there, right below it. */
+export const ours = (path: string | undefined, dir: string): boolean =>
+  !!path && dirname(path) === dir && existsSync(path) && statSync(path).isDirectory();
 
 /** Whether a directory is still used by a process other than this one. */
 export const used = (dir: string, paths = inUse()): boolean => paths.some((path) => inside(path, dir));
@@ -158,30 +173,69 @@ const KEPT = 'kept';
 /** Marks a run's directory as kept: no run removes it. */
 export const keep = (path: string): void => writeFileSync(join(path, KEPT), '');
 
+/** The file in a run's directory that names its owner. */
+const OWNER = 'owner';
+
+/** This process's pid namespace, as /proc names it; empty without /proc. */
+const namespace = (): string => {
+  try {
+    return readlinkSync('/proc/self/ns/pid');
+  } catch {
+    return '';
+  }
+};
+
+/** When a process started, in clock ticks since boot (field 22 of /proc/<pid>/stat); empty without /proc or the process. */
+function startOf(pid: number): string {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** Marks a run's directory as owned by `pid`, of this pid namespace, started when it did; `as` changes a part (for tests). */
+export function mark(path: string, pid: number, as: { ns?: string; start?: string } = {}): void {
+  writeFileSync(
+    join(path, OWNER),
+    `${JSON.stringify({ pid, ns: as.ns ?? namespace(), start: as.start ?? startOf(pid) })}\n`,
+  );
+}
+
+/** Whether the owner a run's directory names is gone; false where it cannot be told (no mark, another namespace). */
+function ownerGone(path: string): boolean {
+  let owner: { pid?: unknown; ns?: unknown; start?: unknown };
+  try {
+    owner = JSON.parse(readFileSync(join(path, OWNER), 'utf8'));
+  } catch {
+    return false;
+  }
+  if (typeof owner.pid !== 'number' || owner.ns !== namespace()) return false;
+  return !alive(owner.pid) || startOf(owner.pid) !== owner.start;
+}
+
 /** Removes the run directories in `dir` whose owner is gone, which nothing uses and nobody kept; returns their names. */
 export function sweep(dir: string): string[] {
   const paths = inUse();
   const removed: string[] = [];
   for (const name of readdirSync(dir)) {
-    const owner = /^(\d+)(-\d+)?$/.exec(name)?.[1];
-    if (!owner || alive(Number(owner))) continue;
     const path = join(dir, name);
-    if (existsSync(join(path, KEPT)) || used(path, paths)) continue;
+    if (existsSync(join(path, KEPT)) || !ownerGone(path) || used(path, paths)) continue;
     rmSync(path, { recursive: true, force: true });
     removed.push(name);
   }
   return removed;
 }
 
-/** A new directory for the run `pid` owns, after removing what earlier runs left. */
+/** A new directory for the run `pid` owns, after removing what earlier runs left; never one that is there. */
 export function claim(pid: number, dir = root()): string {
   sweep(dir);
   for (let n = 1; ; n++) {
     const path = join(dir, n === 1 ? String(pid) : `${pid}-${n}`);
-    // Left by an earlier owner of the same pid, which is gone: removed unless it is used still.
-    if (existsSync(path) && used(path)) continue;
-    rmSync(path, { recursive: true, force: true });
+    if (existsSync(path)) continue;
     mkdirSync(path, { mode: 0o700 });
+    mark(path, pid);
     return path;
   }
 }
@@ -196,8 +250,18 @@ if (import.meta.main) {
   if (!command) throw new Error('usage: node newborns/scratch.ts <command> [args...]');
   const dir = claim(process.pid);
   const child = spawn(command, args, { stdio: 'inherit', env: { ...process.env, TMPDIR: dir } });
-  // A terminal's Ctrl-C and mise's own signal reach the whole group, the command too; one sent to this process alone is passed on.
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => child.kill(signal));
+  // A terminal's Ctrl-C reaches the command too; passing it on as well does no harm (node --test and Turbo end as gracefully
+  // after two), and one sent to this process alone reaches the command. A second of the same kind ends the run at once.
+  const seen = new Set<NodeJS.Signals>();
+  let hurry = false;
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
+    process.on(signal, () => {
+      if (seen.has(signal)) {
+        hurry = true;
+        child.kill('SIGKILL');
+      } else child.kill(signal);
+      seen.add(signal);
+    });
   child.on('error', (error) => {
     console.error(`${command}: ${error.message}`);
     release(dir);
@@ -205,9 +269,11 @@ if (import.meta.main) {
   });
   child.on('exit', async (code, signal) => {
     // An interrupted test file ends what it started within its grace (helpers.ts): it is given that, and a little more.
-    for (const end = Date.now() + 15_000; used(dir) && Date.now() < end; )
+    for (const end = Date.now() + 15_000; !hurry && used(dir) && Date.now() < end; )
       await new Promise((resolve) => setTimeout(resolve, 250));
     release(dir);
-    process.exitCode = code ?? 128 + (signal ? os.signals[signal] : 0);
+    // Ended by a signal: the first this run was sent, which a second only hurried.
+    const by = [...seen][0] ?? signal;
+    process.exitCode = code ?? 128 + (by ? os.signals[by] : 0);
   });
 }
