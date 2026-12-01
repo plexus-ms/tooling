@@ -17,6 +17,9 @@ name: _e2e
 #                     where it has one, `mise run e2e <app>`
 #   cleanup   small   hybrid only: delete what this run launched
 #
+# Uploaded: a failed suite's test-results/, what Playwright wrote of its failed
+# tests, as an artifact of the run for five days.
+#
 # An app gets an e2e job where it has work: the plan asks the trusted cache,
 # in its dry run, whether it holds the tasks the job would run, and gives the
 # job to an app with suites whose build or the e2e of any of whose suites is a
@@ -397,9 +400,25 @@ jobs:
           WITH_DEPS: ${{ runner.environment == 'github-hosted' && 'yes' || '' }}
         run: for suite in $SUITES; do (cd "$suite" && pnpm exec playwright install ${WITH_DEPS:+--with-deps} chromium); done
       - name: E2E
+        id: e2e
         env:
           APP: ${{ matrix.app }}
         run: mise run e2e "$APP"
+      # Only where the E2E step ran and failed: its conclusion is `skipped`
+      # where an earlier step failed and `success` on a green run, and
+      # failure() lifts the default success(); the job stays failed. One
+      # artifact per app and attempt, which holds each suite's results under
+      # the suite's directory name. Hidden files stay out, Playwright's
+      # .last-run.json among them, so a suite that wrote nothing else adds
+      # nothing, and a run with nothing to keep uploads nothing.
+      - name: Keep the failed suites' results
+        if: ${{ failure() && steps.e2e.conclusion == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-${{ matrix.app }}-attempt-${{ github.run_attempt }}
+          path: e2e/*/test-results/
+          if-no-files-found: ignore
+          retention-days: 5
 
   # Hybrid: delete what this run launched, whatever the jobs ended in: an
   # instance a failed job left, or a runner that never took one. Skipped
