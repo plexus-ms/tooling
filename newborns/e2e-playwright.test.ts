@@ -29,11 +29,14 @@
 // passes as generated, also where the app is an ES module, and type-checks each
 // suite after its app's check, without building the app; `plx doctor` in it
 // says nothing of the suites' files. It reads the app's code a spec imports
-// through the app's `exports`, as the app reads it, its `@/` alias included;
-// a suite starts an app whose `exports` leave out `./package.json`. A type error in a spec,
-// also one a change of the app causes, or in what `run.ts` returns fails it,
-// naming the file; editing the app or a spec moves the hash of the
-// suite's check, and a spec neither the app's check nor its build. Created by
+// through the app's `exports` as the app's own check reads it: the suite's
+// `tsconfig.json` extends the app's, so an alias of the app's own and a newer
+// target the app's workspace packages need pass with no edit of the suite; a
+// suite starts an app whose `exports` leave out `./package.json`. A type error
+// in a spec, also one a change of the app causes, or in what `run.ts` returns
+// fails it, naming the file; editing the app, its `tsconfig.json` or a spec
+// moves the hash of the suite's check, and a spec neither the app's check nor
+// its build. Created by
 // `plx new`; it needs the network.
 //
 // Playwright's shared cache is, for these tests, `node_modules/.cache/ms-playwright`
@@ -511,6 +514,77 @@ describe('a repo with two stateless apps, one name the end of the other, and the
       }
     });
 
+    /** Sets compiler options in the app `stateless`'s tsconfig.json, written as the repo's formatter writes it. */
+    async function compilerOptions(app: string, options: Record<string, unknown>): Promise<void> {
+      const config = JSON.parse(readFileSync(join(app, 'tsconfig.json'), 'utf8'));
+      put(app, { 'tsconfig.json': { ...config, compilerOptions: { ...config.compilerOptions, ...options } } });
+      await sh('mise', ['exec', '--', 'biome', 'format', '--write', join(app, 'tsconfig.json')], clone);
+    }
+
+    /** The app `stateless` exporting `./greet`, which imports `lib` beside it, and a spec of its suite that imports it. */
+    function greeting(app: string, manifest: Record<string, unknown>, lib: Record<string, string>): void {
+      put(app, { 'package.json': { ...manifest, exports: { './greet': './src/lib/greet.ts' } }, ...lib });
+      put(clone, {
+        'e2e/stateless/specs/greet.spec.ts': [
+          "import { greet } from '@acme/stateless/greet';",
+          "import { expect, test } from '@playwright/test';",
+          '',
+          "test('greets', () => {",
+          "  expect(greet('you')).toBe('hello you!');",
+          '});',
+          '',
+        ].join('\n'),
+      });
+    }
+
+    test("an app with an alias of its own, not the template's @/*, passes the suite's check with no edit of the suite", async () => {
+      const app = join(clone, 'apps', 'stateless');
+      const manifest = JSON.parse(readFileSync(join(app, 'package.json'), 'utf8'));
+      try {
+        await compilerOptions(app, { paths: { '~/*': ['./src/*'] } });
+        greeting(app, manifest, {
+          'src/lib/greet.ts':
+            "import { mark } from '~/lib/mark';\n\nexport const greet = (name: string): string => `hello ${name}${mark}`;\n",
+          'src/lib/mark.ts': "export const mark = '!';\n",
+        });
+        const ran = await tryRun('mise', ['run', 'check'], clone);
+        assert.ok(ran.ok, ran.output);
+        assert.match(ran.output, checked('stateless'));
+      } finally {
+        await gitOk(clone, 'reset', '-q', '--hard');
+        await gitOk(clone, 'clean', '-fdq', '--', 'apps', 'e2e');
+      }
+    });
+
+    test("an app with a newer target than the base, whose workspace package needs it, passes the suite's check, which reads the package as the app does", async () => {
+      const app = join(clone, 'apps', 'stateless');
+      const manifest = JSON.parse(readFileSync(join(app, 'package.json'), 'utf8'));
+      try {
+        // A package of the workspace whose source uses a flag of a regular expression that ES2018 brought.
+        put(clone, {
+          'packages/text/package.json': { name: '@acme/text', private: true, exports: { '.': './src/index.ts' } },
+          'packages/text/src/index.ts':
+            "export const firstLine = (text: string): string => /^(.*?)$/ms.exec(text)?.[1] ?? '';\n",
+        });
+        await compilerOptions(app, { target: 'ES2022' });
+        greeting(
+          app,
+          { ...manifest, dependencies: { ...(manifest.dependencies as object), '@acme/text': 'workspace:*' } },
+          {
+            'src/lib/greet.ts':
+              "import { firstLine } from '@acme/text';\n\nexport const greet = (name: string): string => firstLine(`hello ${name}!\\nmore`);\n",
+          },
+        );
+        await relock(clone);
+        const ran = await tryRun('mise', ['run', 'check'], clone);
+        assert.ok(ran.ok, ran.output);
+        assert.match(ran.output, checked('stateless'));
+      } finally {
+        await gitOk(clone, 'reset', '-q', '--hard');
+        await gitOk(clone, 'clean', '-fdq', '--', 'apps', 'e2e', 'packages');
+      }
+    });
+
     test("the suite's check needs no build and follows the app's check; editing the app or a spec moves it, a spec neither the app's check nor its build", async () => {
       const [suite, app] = ['@acme/stateless-e2e#check', '@acme/stateless#check'];
       /** Turbo's hashes of the suite's check and what it depends on, with the app's build, by task id. */
@@ -538,7 +612,18 @@ describe('a repo with two stateless apps, one name the end of the other, and the
         const page = join(clone, 'apps', 'stateless', 'src', 'app', 'page.tsx');
         put(clone, { 'apps/stateless/src/app/page.tsx': `${readFileSync(page, 'utf8')}// edited\n` });
         await gitOk(clone, 'add', '-A');
-        assert.notEqual((await checks()).hash[suite], specEdited.hash[suite], 'an edit of the app');
+        const appEdited = await checks();
+        assert.notEqual(appEdited.hash[suite], specEdited.hash[suite], 'an edit of the app');
+        // The app's tsconfig.json, which the suite's extends.
+        const config = JSON.parse(readFileSync(join(clone, 'apps', 'stateless', 'tsconfig.json'), 'utf8'));
+        put(clone, {
+          'apps/stateless/tsconfig.json': {
+            ...config,
+            compilerOptions: { ...config.compilerOptions, target: 'ES2022' },
+          },
+        });
+        await gitOk(clone, 'add', '-A');
+        assert.notEqual((await checks()).hash[suite], appEdited.hash[suite], "an edit of the app's tsconfig.json");
       } finally {
         await gitOk(clone, 'reset', '-q', '--hard');
       }
