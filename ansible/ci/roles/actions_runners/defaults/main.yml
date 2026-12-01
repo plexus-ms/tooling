@@ -251,11 +251,14 @@ actions_runners_buildkit_cache_max: 10GB
 # Dockerfile of its own builds inside it and needs what its build needs.
 # The sum of the slots' limits and this one is the host's to afford.
 actions_runners_buildkit_memory: 4G
-# The subnet of the build steps' bridge buildkit0, BuildKit's bridgeSubnet
-# (in its source, not its documentation); empty is BuildKit's default,
-# 10.10.0.0/16. A host that routes a network overlapping it sets another.
+# The subnet of the build steps' bridge buildkit0, BuildKit's bridgeSubnet (in its source, not its documentation).
+# BuildKit's own default, 10.10.0.0/16, is the network of many hosts, the infrastructure approach's guests on 10.10.0.0/24 among them.
+# No network is free on every host, and 10.119.0.0/24 is chosen to be unlikely on one.
+# It lies outside the low and round networks of 10.0.0.0/8 that hosts are commonly given.
+# It lies outside Docker's address pools in 172.16.0.0/12 and 192.168.0.0/16, and outside 100.64.0.0/10, where overlays put their peers.
+# A /24 holds 253 build steps at once, more than a runner host runs, and takes the least room.
 # buildkitd does not readdress a bridge that exists: a change takes
 # `systemctl stop ci-buildkit && ip link delete buildkit0` before the run,
 # or the daemon fails to start ("buildkit0" already has an IP address
 # different from …) and the run with it.
-actions_runners_buildkit_subnet: ""
+actions_runners_buildkit_subnet: 10.119.0.0/24
