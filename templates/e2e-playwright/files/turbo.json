@@ -1,0 +1,9 @@
+{
+  // check follows the checks of the suite's dependencies, whose hashes carry the app's source it reads, and builds no
+  // app; neither does test (the root's ^build would build it). e2e keeps the root's ^build.
+  "extends": ["//"],
+  "tasks": {
+    "check": { "dependsOn": ["^check"] },
+    "test": { "dependsOn": [] }
+  }
+}

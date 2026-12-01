@@ -1,6 +1,6 @@
 // Create the throwaway instances a run's large jobs need (§ 8 PLX-Delivery,
 // the hybrid strategy), one per leg of the plan, at once: the one machine an
-// app's build, its test or both run on.
+// app's e2e job, its build and its suites, runs on.
 // For each: a JIT config from GitHub, the raw create-instance call with the
 // labels the cleanup and the sweep read, user-data that arms the teardown
 // layers first, then a wait for the runner to show online, since a boot that
@@ -10,7 +10,7 @@
 // three minutes (waitOperation, exoscale.ts). A create still pending then
 // fails its launch, which removes its runner registration; once every launch
 // has settled the command fails, and with it the plan job, after which the
-// workflow's `cleanup` job (_verify.yml) deletes what the run launched, found
+// workflow's `cleanup` job (_e2e.yml) deletes what the run launched, found
 // by its labels. A created instance's runner then has `onlineSeconds` to
 // show online, 120 by default or ONLINE_SECONDS, looked at every five seconds.
 //
@@ -40,8 +40,7 @@ import { KEPT_LABEL, type RunIdentity, repoLabel } from './destroyInstances.ts';
 import { type CreateInstance, type Exo, sleep } from './exoscale.ts';
 import type { GitHubRunners } from './github.ts';
 import { type Smtp, sendMail } from './mail.ts';
-import type { ObjectStorage } from './registry.ts';
-import { deadline, iso, registryBuckets } from './time.ts';
+import { deadline, iso } from './time.ts';
 import { RUNNER_USER_DATA, render } from './userData.ts';
 
 /** What a runner's user-data is told. */
@@ -61,7 +60,6 @@ export interface LaunchOptions {
   selfLayers: 'on' | 'off';
   deadlines: Deadlines;
   smtp?: Smtp;
-  registry?: ObjectStorage;
   zone: string;
   instanceType: string;
   template: string;
@@ -72,6 +70,8 @@ export interface LaunchOptions {
   onlineSeconds: number;
   /** Instances tried before the launch gives up: the first and one replacement. */
   tries: number;
+  /** The environment image the runner runs in, as a slot's does: `<DEFAULTS.imageRepository>:<version>`. */
+  image: string;
   /** The wait between two looks at the runner; the tests pass none. */
   sleep?: (ms: number) => Promise<void>;
   now?: () => Date;
@@ -86,8 +86,8 @@ export const DEFAULTS = {
   sshKey: 'runners',
   onlineSeconds: 120,
   tries: 2,
-  runnerVersion: '2.338.2',
-  runnerSha256: 'baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40',
+  /** The environment image, built by runner-image.yml and tagged with the Plexus version. */
+  imageRepository: 'ghcr.io/plexus-ms/ci-runner',
   /** What the API accepts, base64 characters. */
   userDataLimit: 32768,
 } as const;
@@ -105,9 +105,7 @@ export interface Launch {
 }
 
 /** The runner's user-data for one launch, rendered: the values written as they are. */
-export function renderUserData(options: LaunchOptions, jitconfig: string, now: Date): string {
-  const owner = options.run.repo.split('/')[0] ?? options.run.repo;
-  const buckets = registryBuckets(owner, now);
+export function renderUserData(options: LaunchOptions, jitconfig: string): string {
   return render(RUNNER_USER_DATA, {
     POWEROFF_MINUTES: String(options.deadlines.poweroffMinutes),
     NO_JOB_MINUTES: String(options.deadlines.noJobMinutes),
@@ -117,8 +115,7 @@ export function renderUserData(options: LaunchOptions, jitconfig: string, now: D
     APP: options.app ?? '',
     REPO: options.run.repo,
     RUN: options.run.runId,
-    RUNNER_VERSION: DEFAULTS.runnerVersion,
-    RUNNER_SHA256: DEFAULTS.runnerSha256,
+    IMAGE: options.image,
     JITCONFIG: jitconfig,
     SELF_DELETE_KEY: options.selfDelete.key,
     SELF_DELETE_SECRET: options.selfDelete.secret,
@@ -129,12 +126,6 @@ export function renderUserData(options: LaunchOptions, jitconfig: string, now: D
     SMTP_PASSWORD: options.smtp?.password ?? '',
     MAIL_FROM: options.smtp?.from ?? '',
     MAIL_TO: options.smtp?.to ?? '',
-    REGISTRY_ENDPOINT: options.registry?.endpoint ?? '',
-    REGISTRY_REGION: options.registry?.region ?? '',
-    REGISTRY_BUCKET: buckets.current,
-    REGISTRY_PREVIOUS_BUCKET: buckets.previous,
-    REGISTRY_ACCESS_KEY: options.registry?.accessKey ?? '',
-    REGISTRY_SECRET_KEY: options.registry?.secretKey ?? '',
   });
 }
 
@@ -215,7 +206,7 @@ export async function launch(ctx: Context, exo: Exo, github: GitHubRunners, opti
         securityGroupId,
         sshKey: options.sshKey,
         diskSize: options.diskSize,
-        userDataBase64: encodeUserData(renderUserData(options, registration?.encodedJitConfig ?? '<jitconfig>', t0)),
+        userDataBase64: encodeUserData(renderUserData(options, registration?.encodedJitConfig ?? '<jitconfig>')),
         labels,
       };
       const operation = await exo.createInstance(request);

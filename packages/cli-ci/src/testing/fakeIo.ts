@@ -6,13 +6,15 @@ import { ExecError, type Io } from '@plexus-ms/lib';
 
 export type Tree = { [name: string]: string | Tree };
 
-export type FakeExec = (cwd: string, args: string[], input?: string) => string | undefined;
+export type FakeExec = (cwd: string, args: string[], input?: string, env?: NodeJS.ProcessEnv) => string | undefined;
 
-/** What a registry answers for a manifest it does not hold, as curl --fail and crane report it. */
-export function notThere(command: 'curl' | 'crane'): never {
-  throw command === 'curl'
-    ? new ExecError('curl', 22, 'curl: (22) The requested URL returned error: 404\n')
-    : new ExecError('crane', 1, 'Error: GET https://ghcr.io/v2/o/a/manifests/t: MANIFEST_UNKNOWN: manifest unknown\n');
+/** What the forge's registry answers for a manifest it does not hold, as crane reports it. */
+export function notThere(): never {
+  throw new ExecError(
+    'crane',
+    1,
+    'Error: GET https://ghcr.io/v2/o/a/manifests/t: MANIFEST_UNKNOWN: manifest unknown\n',
+  );
 }
 
 /** `git` answers git calls; `other` answers any other command, by name. */
@@ -28,7 +30,7 @@ export function fakeIo(tree: Tree, git: FakeExec = () => undefined, other: Recor
     exec: async (command, args, options) => {
       const handler = command === 'git' ? git : other[command];
       assert.ok(handler, `fake io: no handler for ${command}`);
-      const out = handler(options?.cwd ?? '', args, options?.input);
+      const out = handler(options?.cwd ?? '', args, options?.input, options?.env);
       if (out === undefined)
         throw new ExecError(`${command} ${args.join(' ')}`, 1, `fake ${command} fails in ${options?.cwd}`);
       return out;
@@ -38,7 +40,17 @@ export function fakeIo(tree: Tree, git: FakeExec = () => undefined, other: Recor
       if (typeof node !== 'string') throw new Error(`no file ${path}`);
       return node;
     },
-    writeFile: async () => {},
+    // A write lands in the tree, where a later read finds it.
+    writeFile: async (path, content) => {
+      const parts = path.split('/').filter(Boolean);
+      const name = parts.pop() ?? '';
+      let node = tree;
+      for (const part of parts) {
+        node[part] ??= {};
+        node = node[part] as Tree;
+      }
+      node[name] = content;
+    },
     readDir: async (path) => {
       const node = at(path);
       if (typeof node !== 'object') throw new Error(`no directory ${path}`);

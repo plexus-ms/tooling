@@ -12,7 +12,6 @@ test('an app is rendered with its docker files and its source', async () => {
     '.gitignore',
     'PLEXUS.md',
     'docker/Dockerfile',
-    'docker/compose.ci.yaml',
     'docker/compose.yaml',
     'next.config.ts',
     'package.json',
@@ -21,6 +20,7 @@ test('an app is rendered with its docker files and its source', async () => {
     'src/app/layout.tsx',
     'src/app/page.tsx',
     'tsconfig.json',
+    'turbo.json',
   ]);
 });
 
@@ -61,7 +61,13 @@ test('the profile is stateless unless the app says stateful', async () => {
   assert.ok('migrate' in scripts && 'seed' in scripts);
   assert.match(textOf(stateful, 'docker/compose.yaml'), /profiles: \["migrate"\]/);
   assert.match(textOf(stateful, 'PLEXUS.md'), /`migrate` and `seed`/);
-  assert.notEqual(textOf(stateful, 'docker/compose.ci.yaml'), textOf(stateless, 'docker/compose.ci.yaml'));
+});
+
+test('the Dockerfile has one stage on the Debian slim base, which builds and installs nothing', async () => {
+  const dockerfile = textOf(await render(), 'docker/Dockerfile');
+  assert.equal(dockerfile.match(/^FROM /gm)?.length, 1);
+  assert.match(dockerfile, /^FROM node:\d+-slim@sha256:[0-9a-f]{64}$/m);
+  assert.doesNotMatch(dockerfile, /^RUN /m);
 });
 
 test('a profile is one of the two the app contract names', async () => {
@@ -75,6 +81,14 @@ test('the source an author edits and the marker are written once, the rest is me
   const once = ['PLEXUS.md', 'src/app/healthz/route.ts', 'src/app/layout.tsx', 'src/app/page.tsx'];
   for (const [path, origin] of result.files)
     assert.equal(origin.policy, once.includes(path) ? 'born-once' : 'merge', path);
+});
+
+test('the marker names the verbs an app has, what its test script runs, and what its build leaves', async () => {
+  const marker = textOf(await render(), 'PLEXUS.md');
+  for (const verb of ['dev', 'build', 'check', 'test', 'e2e']) assert.match(marker, new RegExp(`mise :${verb} <app>`));
+  assert.doesNotMatch(marker, /verify/);
+  assert.match(marker, /`node --test`.*\*\*\/\*\.test\.\{cts,mts,ts\}/);
+  assert.match(marker, /static files and `public\/`/);
 });
 
 test('the marker has no frontmatter, which plx writes', async () => {

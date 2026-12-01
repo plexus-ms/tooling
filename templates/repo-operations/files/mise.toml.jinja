@@ -16,7 +16,7 @@ ansible = { version = "latest", uvx = true }
 # The plx pins are written with each Plexus version, never by the update bot (§ 1 PLX-Updates);
 # allow_low_downloads only waives npm's young-package heuristics.
 "npm:@plexus-ms/cli" = { version = "0.133.0", allow_low_downloads = true }
-{%- if ci_strategy == 'hybrid' or ci_registry == 'own' %}
+{%- if ci_strategy == 'hybrid' %}
 "npm:@plexus-ms/cli-ci" = { version = "0.133.0", allow_low_downloads = true }
 {%- endif %}
 
@@ -46,10 +46,12 @@ run = './ansible-playbookw ci.yml'
 {% endif -%}
 [tasks.dev]
 description = "No-op: an operations repo has no development environment to start"
+usage = 'arg "[name]" hide=#true'
 run = 'echo "dev: nothing to start in an operations repo"'
 
 [tasks.build]
 description = "No-op: an operations repo produces no artifact; third-party apps pin published images"
+usage = 'arg "[name]" hide=#true'
 run = 'echo "build: nothing to build in an operations repo"'
 
 [tasks.lint]
@@ -73,7 +75,8 @@ exit "$status"
 
 [tasks.check]
 depends = ["collections"]
-description = "Static checks: lint, the contracts' checks (plx doctor), then playbook syntax against the pinned collections"
+description = "Run every static check, executing no test: lint, the contracts' checks (plx doctor), then playbook syntax against the pinned collections"
+usage = 'arg "[name]" hide=#true'
 run = [
     'mise run lint',
     'plx doctor',
@@ -87,12 +90,17 @@ run = [
 ]
 
 [tasks.test]
-description = "No-op: an operations repo has no tests that gate a deploy"
-run = 'echo "test: nothing to test in an operations repo"'
+description = "Run check, then every test that lives beside the code: an operations repo has none that gate a deploy"
+usage = 'arg "[name]" hide=#true'
+run = [
+    'mise run check',
+    'echo "test: nothing to test in an operations repo"',
+]
 
-[tasks.verify]
-description = "Perform all steps that verify code quality"
-run = ['mise run check', 'mise run test']
+[tasks.e2e]
+description = "No-op: an operations repo has no end-to-end suites; it neither checks nor tests"
+usage = 'arg "[name]" hide=#true'
+run = 'echo "e2e: nothing to run in an operations repo"'
 
 [tasks.collections]
 description = "Install the pinned plexus.* collections"

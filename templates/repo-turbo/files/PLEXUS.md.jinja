@@ -3,7 +3,7 @@
 {% else -%}
 - An app repo of `{{ tenant }}`: its apps under `apps/`, each with a marker of its own, and the workspace packages they share under `packages/`.
 {% endif -%}
-- The verbs answer at the root, `mise :dev`, `mise :build` and `mise :verify`, and hand over to Turborepo, which runs each project's `package.json` scripts in the order of the workspace graph.
+- The verbs answer at the root, `mise :dev`, `mise :build`, `mise :check`, `mise :test` and `mise :e2e`, and hand over to Turborepo, which runs each project's `package.json` scripts in the order of the workspace graph.
 {% if not publishes_packages and display_versions -%}
 - Display versions (PLX-Releases): a production release that changes an app cuts the version tag `<major>.<minor>` with a GitHub Release, and the apps show their display version.
   `major` above is the major the next version takes; raise it in the pull request that warrants it, and the minor counts up by itself.

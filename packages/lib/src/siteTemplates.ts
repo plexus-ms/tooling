@@ -40,8 +40,17 @@
 //
 // Each site is rendered once for both, and the root a second time over the
 // union of templates only where that differs from its own.
+//
+// The keys of the first kind are also what `plx update` judges by (update.ts):
+// an answer that the templates of the version a repo is on own or read, and
+// those of the version it takes do not, is one this check would report once
+// the repo is on that version, and the update removes it (`strayKeys`), unless
+// a template of that version the markers do not list owns or reads it.
+import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { render, Tree } from '@plexus-ms/cli-template';
+import { readTemplate } from './bundled.ts';
+import { engine } from './engine.ts';
 import { MARKER_FILE } from './marker.ts';
 import { type MarkerSite, siteAnswers } from './sites.ts';
 
@@ -55,14 +64,50 @@ export interface Bundled {
   readonly render: typeof render;
 }
 
+/**
+ * The templates `names` below `root`, every one there by default, each read
+ * as `plx new` reads it (bundled.ts); rejects naming one it cannot read.
+ */
+export async function bundledAt(root: string, names?: readonly string[]): Promise<Bundled> {
+  const all = async () =>
+    (await readdir(root, { withFileTypes: true }))
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name)
+      .sort();
+  const trees = await Promise.all(
+    (names ?? (await all())).map(async (name) => [name, (await readTemplate(root, name)).tree] as const),
+  );
+  return { trees: new Map(trees), render: (await engine()).render };
+}
+
+/** A key of a marker that no template of the marker's scope owns or reads; `dir` is the marker's site. */
+export interface StrayKey {
+  dir: string;
+  key: string;
+}
+
 /** The findings of the markers among `sites` against `bundled`. */
 export function templateFindings(
   sites: readonly MarkerSite[],
   bundled: Bundled,
   rootAnswers?: Record<string, unknown>,
 ): string[] {
-  const { keys, answers } = judge(sites, bundled, rootAnswers);
+  const { stray, answers } = judge(sites, bundled, rootAnswers);
+  const where = (dir: string) => (dir === '.' ? 'a template that a marker of the repo lists' : 'a template it lists');
+  const keys = stray.map(
+    ({ dir, key }) =>
+      `${join(dir, MARKER_FILE)}: \`${key}\` is neither reserved nor a question or read of ${where(dir)}`,
+  );
   return [...unknownNames(sites, bundled), ...keys, ...answers];
+}
+
+/**
+ * The keys of the markers among `sites` that no template of their scope in
+ * `bundled` owns or reads, the sites in their order and each site's keys in
+ * the engine's: the findings of the first kind, as data.
+ */
+export function strayKeys(sites: readonly MarkerSite[], bundled: Bundled): StrayKey[] {
+  return judge(sites, bundled, undefined).stray;
 }
 
 function unknownNames(sites: readonly MarkerSite[], bundled: Bundled): string[] {
@@ -82,12 +127,12 @@ function judge(
   sites: readonly MarkerSite[],
   bundled: Bundled,
   rootAnswers: Record<string, unknown> | undefined,
-): { keys: string[]; answers: string[] } {
+): { stray: StrayKey[]; answers: string[] } {
   const listed = (site: MarkerSite) => site.config?.templates ?? [];
   const trees = (names: Iterable<string>) => [...names].flatMap((name) => bundled.trees.get(name) ?? []);
   const rootConfig = sites.find((s) => s.dir === '.')?.config;
   const everywhere = [...new Set(sites.flatMap(listed))];
-  const keys: string[] = [];
+  const stray: StrayKey[] = [];
   const answers = new Set<string>();
   for (const site of sites) {
     const { dir, config } = site;
@@ -106,12 +151,9 @@ function judge(
     }
     const scope = root ? everywhere : mine;
     const { unused } = own && scope.length === mine.length ? own : bundled.render(trees(scope), given);
-    const where = root ? 'a template that a marker of the repo lists' : 'a template it lists';
-    for (const key of unused)
-      if (Object.hasOwn(config.answers, key))
-        keys.push(`${join(dir, MARKER_FILE)}: \`${key}\` is neither reserved nor a question or read of ${where}`);
+    for (const key of unused) if (Object.hasOwn(config.answers, key)) stray.push({ dir, key });
   }
-  return { keys, answers: [...answers] };
+  return { stray, answers: [...answers] };
 }
 
 /**

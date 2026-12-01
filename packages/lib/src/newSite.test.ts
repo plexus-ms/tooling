@@ -323,7 +323,6 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
   assert.equal(repo.kind, 'repo');
   assert.deepEqual(repo.files, [
     '.dockerignore',
-    '.github/workflows/housekeeping.yml',
     '.github/workflows/on_commit.yml',
     '.github/workflows/on_pr.yml',
     '.github/workflows/on_push.yml',
@@ -339,6 +338,7 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
     'pnpm-workspace.yaml',
     'renovate.json',
     'turbo.json',
+    'turbow',
   ]);
   assert.deepEqual(
     ran.map((r) => [r.command, ...r.args].join(' ')),
@@ -375,7 +375,6 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
     '.gitignore',
     'PLEXUS.md',
     'docker/Dockerfile',
-    'docker/compose.ci.yaml',
     'docker/compose.yaml',
     'next.config.ts',
     'package.json',
@@ -384,6 +383,7 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
     'src/app/layout.tsx',
     'src/app/page.tsx',
     'tsconfig.json',
+    'turbo.json',
   ]);
 
   // The doctor reads what git tracks, and lists the tasks of a mise.toml that `mise trust` (faked above) would have trusted.
@@ -680,12 +680,12 @@ test('a repo made from app-nextjs alone, with the tenant it reads, raises no fin
   git(target, 'add', '-A');
   const { facts } = await examine(new Context({}, realIo()), target, bundled.version);
   const report = diagnose(facts);
-  // Such a repo has no mise.toml, so the repo contract's checks fail; what is pinned is that the marker's
-  // keys, the read `tenant` among them, raise no finding against the templates.
+  // Such a repo has no mise.toml and no hk.pkl, so the repo contract's checks fail; what is pinned is that the
+  // marker's keys, the read `tenant` among them, raise no finding against the templates.
   const problems = report.units.flatMap((u) => u.findings.map((f) => f.problem));
-  assert.ok(problems.length > 0, 'the repo contract finds the missing mise.toml');
+  assert.ok(problems.length > 0, 'the repo contract finds the missing mise.toml and hk.pkl');
   assert.deepEqual(
-    problems.filter((p) => !/mise|plx/.test(p)),
+    problems.filter((p) => !/mise|plx|hk\.pkl/.test(p)),
     [],
   );
   assert.equal(report.units.length, 1);

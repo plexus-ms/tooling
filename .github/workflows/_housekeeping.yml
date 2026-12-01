@@ -4,16 +4,12 @@ name: _housekeeping
 # schedule where the thing kept lives. Logic lives in plx-ci
 # (@plexus-ms/cli-ci, pinned in the caller's mise.toml), never here.
 #
-#   hybrid          the last layer under the instances: delete every one that is stopped or
-#                   past its death deadline and mail about it; one kept after a missed boot
-#                   is spared, mailed about again after seven days, deleted after fourteen
-#   registry own    the week's buckets: this week's exists, the one from two weeks ago goes
-#   registry ghcr   the candidates of this repo's apps older than thirty days go
+#   hybrid   the last layer under the instances: delete every one that is stopped or
+#            past its death deadline and mail about it; one kept after a missed boot
+#            is spared, mailed about again after seven days, deleted after fourteen
 #
-# The instances and the buckets are the tenant's, not one app repo's, so the
-# platform repo mounts the first two; the packages are the app repo's, and
-# only its own workflow token may delete their versions, so the app repo
-# mounts the third.
+# The instances are the tenant's, not one app repo's, so the operations repo
+# mounts it. Outside `hybrid` the workflow does nothing.
 
 on:
   workflow_call:
@@ -27,11 +23,6 @@ on:
         required: false
         type: string
         default: github
-      registry:
-        description: "Which retention to run: `own`, the registry buckets; `ghcr`, the candidates of the caller's apps in the forge's registry; `none`, neither."
-        required: false
-        type: string
-        default: none
       vault:
         description: The vault CI reads (§ 3 PLX-Secrets). Default <owner>-ci.
         required: false
@@ -57,12 +48,11 @@ on:
         default: ''
     secrets:
       op-service-account-token:
-        description: The vault's service account token; needed under hybrid and with a registry of the tenant's own.
+        description: The vault's service account token; needed under hybrid.
         required: false
 
 permissions:
   contents: read
-  packages: write
 
 env:
   EXO_VERSION: 1.103.2
@@ -89,10 +79,18 @@ jobs:
             echo "With the service account."
           fi
       - uses: actions/checkout@v7
+      # mise, the repo's pins and its [env] for the later steps: on the forge's
+      # runners from mise-action; in the environment image of a slot or an
+      # instance (actions_runners), which carries mise and the common tools,
+      # from its ci-mise-install.
       - uses: jdx/mise-action@v5
-        if: ${{ inputs.tooling-ref == '' }}
+        if: ${{ inputs.tooling-ref == '' && runner.environment == 'github-hosted' }}
         with:
           install_args: node npm:@plexus-ms/cli-ci
+      - if: ${{ inputs.tooling-ref == '' && runner.environment != 'github-hosted' }}
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: ci-mise-install node npm:@plexus-ms/cli-ci
       - uses: actions/checkout@v7
         if: ${{ inputs.tooling-ref != '' }}
         with:
@@ -122,29 +120,13 @@ jobs:
           SMTP_USER: op://${{ env.VAULT }}/smtp-relay/username
           SMTP_PASSWORD: op://${{ env.VAULT }}/smtp-relay/password
           MAIL_FROM: op://${{ env.VAULT }}/smtp-relay/from
-      - name: Load the registry's keys from the vault
-        if: ${{ inputs.registry == 'own' }}
-        uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5.0.1
-        with:
-          export-env: true
-        env:
-          REGISTRY_ENDPOINT: op://${{ env.VAULT }}/bucket-registry/endpoint
-          REGISTRY_REGION: op://${{ env.VAULT }}/bucket-registry/region
-          REGISTRY_ACCESS_KEY: op://${{ env.VAULT }}/bucket-registry/access-key-id
-          REGISTRY_SECRET_KEY: op://${{ env.VAULT }}/bucket-registry/secret-access-key
-      # Into the job's home, not /usr/local: a small or medium slot of a runner
-      # host (actions_runners) runs with no-new-privileges, so sudo is no option.
+      # On the forge's runners only: the environment image of a slot or an
+      # instance carries it (actions_runners).
       - name: Install exo
-        if: ${{ inputs.strategy == 'hybrid' }}
+        if: ${{ runner.environment == 'github-hosted' && inputs.strategy == 'hybrid' }}
         run: |
           mkdir -p "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           curl -fsSL "https://github.com/exoscale/cli/releases/download/v${EXO_VERSION}/exoscale-cli_${EXO_VERSION}_linux_amd64.tar.gz" | tar -xz -C "$HOME/.local/bin" exo
       - name: Sweep the instances
         if: ${{ inputs.strategy == 'hybrid' }}
         run: plx-ci ${{ inputs.dry-run && '-n' || '' }} hybrid sweep-instances
-      - name: Rotate the registry
-        if: ${{ inputs.registry == 'own' || inputs.registry == 'ghcr' }}
-        env:
-          CI_REGISTRY: ${{ inputs.registry }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: plx-ci ${{ inputs.dry-run && '-n' || '' }} registry rotate

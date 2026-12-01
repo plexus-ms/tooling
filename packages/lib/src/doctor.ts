@@ -10,9 +10,9 @@
 // checks …", § 1.3 PLX), and a test holds the two equal.
 //
 // The checks are static: they read the marker, `docker/compose.yaml`, the
-// task list as mise reports it, an app's `package.json`, and git's list of
-// tracked files. They never reach a host or a running app, and need no
-// compendium: the requirement names a deviation may list come from the index
+// task list as mise reports it, the hooks of `hk.pkl`, an app's `package.json`,
+// and git's list of tracked files. They never reach a host or a running app,
+// and need no compendium: the requirement names a deviation may list come from the index
 // this plx carries (standardIndex.ts). A deviation the marker lists silences
 // its check; a deviation without a reason in the marker's body, or naming no
 // requirement, is a finding of its own. Findings are reported, never fixed.
@@ -56,11 +56,18 @@
 // apply` renders; otherwise the three are skipped and a hint says why (the
 // version against the pin is reported beside, as before).
 //
+// The repo's verbs are the five of VERBS, root mise tasks: PLX-Repo/Verbs
+// reports each that is missing, and a task `verify`, which no repo has any
+// more, with the tasks that replace it. Only the names of the tasks are read,
+// never what a task runs: the order of the gates (`check`, `test`, `build`,
+// `e2e`) is kept by the tasks, and no check reads it. PLX-Repo/Hooks is
+// existence only in the same way: `hk.pkl` wires a pre-commit and a pre-push
+// hook (`hooksWired`), and what either runs is not read.
+//
 //   plx doctor          # this repo and its apps, from anywhere inside it
 //   plx doctor ~/dev    # every Plexus repo beneath, and its apps
-import { readdir, realpath } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { readTemplate } from './bundled.ts';
 import {
   APP_SERVICE,
   type Compose,
@@ -75,14 +82,13 @@ import {
 } from './compose.ts';
 import { filesWithConflictMarkers } from './conflicts.ts';
 import type { Context } from './context.ts';
-import { engine } from './engine.ts';
 import { ExecError } from './io.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
 import { type Declaration, MARKER_FILE, reasonGiven } from './marker.ts';
 import { crossedOver, type Directory, hasMarker, isOperations, type Kind } from './model.ts';
 import { appsOf, directoryAt, overview } from './overview.ts';
 import { findSites, type MarkerSite, siteAnswers } from './sites.ts';
-import { type Bundled, templateFindings } from './siteTemplates.ts';
+import { type Bundled, bundledAt, templateFindings } from './siteTemplates.ts';
 import { bundledIndex } from './standardIndex.ts';
 import { resolvedAnswers } from './sync.ts';
 import { templatesRoot } from './templatesRoot.ts';
@@ -104,6 +110,8 @@ export interface RepoFacts {
   marker?: MarkerRead;
   /** The root mise tasks, or why mise could not list them. */
   tasks: { names: string[] } | { problem: string };
+  /** The hooks `hk.pkl` wires, by name; undefined where there is no `hk.pkl`. */
+  hk?: string[];
   /** The files git tracks, relative to the repo; undefined outside a git checkout. */
   tracked?: string[];
   /** The tracked files that hold a conflict marker, relative to the repo. */
@@ -152,28 +160,40 @@ export type Facts = RepoFacts | AppFacts;
 //
 // Each returns what is wrong, one line per problem; an empty list passes.
 
-const ROOT_VERBS = ['dev', 'build', 'verify'];
-const SUB_VERBS = ['lint', 'check', 'test', 'verify'];
+/** The repo verbs, in the order of the gates, each with what a repo that lacks it is told to write. */
+const NO_USE = 'add one, a no-op that passes where the repo has no use for it';
+const VERBS: Readonly<Record<string, string>> = {
+  dev: NO_USE,
+  build: NO_USE,
+  check: "add one that runs the repo's static checks",
+  test: "add one that runs `check` and then the repo's tests",
+  e2e: NO_USE,
+};
 
 function repoMarker(repo: RepoFacts): string[] {
   if (!repo.marker) return [`no ${MARKER_FILE} at the repo's root`];
   return repo.marker.problem ? [repo.marker.problem] : [];
 }
 
-const missingTasks = (repo: RepoFacts, wanted: string[]): string[] =>
-  'names' in repo.tasks
-    ? wanted
-        .filter((t) => !(repo.tasks as { names: string[] }).names.includes(t))
-        .map((t) => `no root mise task \`${t}\``)
-    : [];
-
 function verbs(repo: RepoFacts): string[] {
   if ('problem' in repo.tasks) return [`mise could not list the tasks: ${repo.tasks.problem}`];
-  return missingTasks(repo, ROOT_VERBS);
+  const { names } = repo.tasks;
+  return [
+    ...Object.entries(VERBS)
+      .filter(([verb]) => !names.includes(verb))
+      .map(([verb, advice]) => `no root mise task \`${verb}\`: ${advice}`),
+    ...(names.includes('verify')
+      ? ['a root mise task `verify` is left over: `check` and `test` replace it, `mise test` running `check` first']
+      : []),
+  ];
 }
 
-/** Existence only: what `verify` runs, in which order, and what `check` includes is not read (see the report). */
-const subVerbs = (repo: RepoFacts): string[] => missingTasks(repo, SUB_VERBS);
+/** Existence only: what a hook runs is not read. */
+function hooks(repo: RepoFacts): string[] {
+  if (!repo.hk) return ['no hk.pkl, which wires the git hooks'];
+  const wired = repo.hk;
+  return ['pre-commit', 'pre-push'].filter((h) => !wired.includes(h)).map((h) => `hk.pkl wires no \`${h}\` hook`);
+}
 
 function appMarker(app: AppFacts): string[] {
   const { declaration, problem } = app.marker;
@@ -368,8 +388,8 @@ interface AppCheck {
 /** Every requirement doctor checks, by name: what the contract pages list, in their order. */
 export const CHECKS: Readonly<Record<string, RepoCheck | AppCheck | UnitCheck>> = {
   'PLX-Repo/Marker': { binds: 'repo', check: repoMarker },
+  'PLX-Repo/Hooks': { binds: 'repo', check: hooks },
   'PLX-Repo/Verbs': { binds: 'repo', check: verbs },
-  'PLX-Repo/SubVerbs': { binds: 'repo', check: subVerbs },
   'PLX-App/Marker': { binds: 'app', check: appMarker },
   'PLX-App/Compose': { binds: 'app', check: composeFile },
   'PLX-App/TenantLabel': { binds: 'app', check: onCompose(tenantLabel) },
@@ -648,6 +668,7 @@ async function readRepo(
   plxVersion?: string,
 ): Promise<RepoFacts> {
   const marker = markerOf(dir);
+  const hk = await ctx.readFile(join(dir.path, 'hk.pkl')).then(hooksWired, () => undefined);
   const tracked = await ctx
     .read('git', ['ls-files', '-z'], { cwd: dir.path })
     .then((out) => out.split('\0').filter(Boolean))
@@ -663,6 +684,7 @@ async function readRepo(
     path,
     ...(marker ? { marker } : {}),
     tasks: await rootTasks(ctx, dir.path),
+    ...(hk ? { hk } : {}),
     tracked,
     ...(conflicted?.length ? { conflicted } : {}),
     apps: [],
@@ -705,14 +727,7 @@ let bundled: Promise<Bundled> | undefined;
 
 /** The templates this plx bundles, each read from `templatesRoot()`, once per run. */
 function bundledTemplates(): Promise<Bundled> {
-  bundled ??= (async () => {
-    const root = templatesRoot();
-    const names = (await readdir(root, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
-    const trees = await Promise.all(
-      names.sort().map(async (name) => [name, (await readTemplate(root, name)).tree] as const),
-    );
-    return { trees: new Map(trees), render: (await engine()).render };
-  })();
+  bundled ??= bundledAt(templatesRoot());
   return bundled;
 }
 
@@ -723,6 +738,45 @@ async function readSites(ctx: Context, repo: string): Promise<Pick<RepoFacts, 's
   } catch (error) {
     return { sitesProblem: (error as Error).message };
   }
+}
+
+/**
+ * The names of the hooks an `hk.pkl` wires: the keys of its `hooks { … }` block
+ * (`["pre-push"] { … }`), read as tokens with comments dropped, so that a hook
+ * that is commented out, named in a string, or the name of a step inside
+ * another hook is not one. Strings are read as strings in all of Pkl's forms,
+ * which are `"…"`, the multi-line `"""…"""` and `#"…"#` with any number of
+ * `#` (the language reference allows n of them, for both), so that braces and
+ * keys inside a command are text. Only that file's own text is read, and
+ * these are not seen and reported as missing: a hook defined through `amends`,
+ * an imported module, a Pkl variable (`["pre-push"] = push`) or `hooks = new
+ * Mapping`, a key written as `[#"pre-push"#]` or with `"""`, and an `hk.pkl`
+ * at `.config/hk.pkl`. A repo that wires its hooks that way lists the
+ * requirement as a deviation.
+ */
+function hooksWired(pkl: string): string[] {
+  const tokens: { string: boolean; text: string }[] = [];
+  // In the order of the alternatives: comments, strings with `#`s and multi-line ones, plain strings, words, the rest.
+  const token = /\/\/.*|\/\*[\s\S]*?\*\/|(#*)"""[\s\S]*?"""\1|(#+)"[^\n]*?"\2|"(?:[^"\\\n]|\\.)*"|[\w-]+|[^\s\w]/g;
+  for (const [text] of pkl.matchAll(token))
+    if (!/^\/[/*]/.test(text)) {
+      const plain = text.startsWith('"') && !text.startsWith('"""');
+      tokens.push({ string: /^#*"/.test(text), text: plain ? text.slice(1, -1) : text });
+    }
+  const wired: string[] = [];
+  let depth = 0;
+  let inside = false;
+  tokens.forEach(({ string, text }, i) => {
+    if (string) return;
+    if (text === '{') depth++;
+    else if (text === '}') depth--;
+    if (depth === 0) inside = false;
+    const next = tokens.slice(i + 1, i + 4).map((t) => (t.string ? '"' : t.text));
+    if (depth === 0 && text === 'hooks' && next[0] === '{') inside = true;
+    const key = tokens[i + 1];
+    if (inside && depth === 1 && text === '[' && next.join('') === '"]{' && key) wired.push(key.text);
+  });
+  return wired;
 }
 
 /**

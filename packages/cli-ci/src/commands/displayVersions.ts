@@ -26,7 +26,7 @@ import { displayVersions, tagDisplayVersion } from '../core/displayVersions.ts';
 import { contextOf } from '../program.ts';
 import { imagePrefix, need } from './shared.ts';
 
-/** The app names of _verify.yml's output `deploys`. */
+/** The app names of _e2e.yml's output `deploys`. */
 export function appsOfDeploys(json: string): string[] {
   let data: unknown;
   try {
@@ -48,7 +48,7 @@ export function register(program: Command): void {
     .description('the string each deployed app shows as its version, and the version a production release cuts')
     .argument('<environment>', 'the environment released into')
     .argument('<sha>', 'the commit released')
-    .requiredOption('--deploys <json>', 'the deploys, _verify.yml’s output `deploys`')
+    .requiredOption('--deploys <json>', 'the deploys, _e2e.yml’s output `deploys`')
     .option('-C, --dir <dir>', 'the checkout to read, with its tags', '.')
     .action(async (environment: string, sha: string, opts: { deploys: string; dir: string }, command: Command) => {
       const ctx = contextOf(command);

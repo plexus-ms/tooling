@@ -19,10 +19,11 @@
 // sites.ts's to enforce. A marker without `templates` is valid and renders
 // nothing.
 //
-// The one writer of a marker's keys is `setMarkerKeys`. It never re-serialises
-// the frontmatter, which a human wrote: it splices the text of each key it
-// sets, so that comments, order, quoting and blank lines, and the body, stay
-// as they were.
+// The writers of a marker's keys are `setMarkerKeys`, and `removeMarkerKeys`
+// for the answers `plx update` takes out (update.ts). Neither re-serialises the
+// frontmatter, which a human wrote: each splices the text of each key it sets
+// or removes, so that comments, order, quoting and blank lines, and the body,
+// stay as they were.
 import { isDeepStrictEqual } from 'node:util';
 import {
   Document,
@@ -175,6 +176,49 @@ export function setMarkerKeys(text: string, keys: Record<string, unknown>): stri
   return text.slice(0, start) + written + text.slice(start + yaml.length);
 }
 
+/**
+ * The marker with the entry of each of the given frontmatter keys taken out,
+ * and every other byte as it was: the key's line, the comment on it, and the
+ * lines its value continues on, a block list or block scalar whole; the comment
+ * lines above the key, the blank lines around it and whatever follows its
+ * value stay. A key the frontmatter lacks leaves the text as it is. A reserved
+ * key is never removed: it is refused.
+ *
+ * Where a splice could change what it does not remove, it throws rather than
+ * guess, naming the key: what `setMarkerKeys` refuses of the frontmatter, an
+ * explicit key (`? a`), a key with an anchor or tag of its own, and a value
+ * carrying an anchor that an alias refers to.
+ */
+export function removeMarkerKeys(text: string, keys: readonly string[]): string {
+  const { yaml, start } = frontmatterOf(text);
+  let written = yaml;
+  for (const key of keys) {
+    if (isReserved(key)) throw new Error(`marker: \`${key}\` is reserved, and plx never removes it`);
+    written = removeKey(written, key);
+  }
+  return text.slice(0, start) + written + text.slice(start + yaml.length);
+}
+
+/**
+ * One key taken out of a frontmatter's YAML by splicing its text: from the
+ * start of its line to the end of its value's last line. A block value's
+ * range ends past its last line's line break already; any other value's line
+ * ends after it, with what comment it holds.
+ */
+function removeKey(yaml: string, key: string): string {
+  const { doc, pairs } = blockMapping(yaml);
+  const pair = pairs.find((p) => nameOf(p) === key);
+  if (!pair) return yaml;
+  const { key: keyNode, value } = pair;
+  const from = lineStart(yaml, keyNode.range[0]);
+  if (value === null || yaml.slice(from, keyNode.range[0]).trim() !== '')
+    throw new Error(`marker: \`${key}\` is not written as \`${key}: value\` on a line of its own; remove it by hand`);
+  refuseShared(doc, value, key, 'remove');
+  const end = value.range[1];
+  const to = yaml[end - 1] === '\n' && end > keyNode.range[1] ? end : yaml.indexOf('\n', end) + 1 || yaml.length;
+  return yaml.slice(0, from) + yaml.slice(to);
+}
+
 /** How a written value is serialised: on one line however long, flow lists without padding. */
 const STYLE = { lineWidth: 0, flowCollectionPadding: false } as const;
 
@@ -185,6 +229,15 @@ const STYLE = { lineWidth: 0, flowCollectionPadding: false } as const;
  * is always found by `indexOf('\n', …)`.
  */
 function setKey(yaml: string, key: string, value: unknown, eol: string): string {
+  const { doc, pairs } = blockMapping(yaml);
+  const pair = pairs.find((p) => nameOf(p) === key);
+  return pair
+    ? replaceValue(yaml, doc, pair, key, value, eol)
+    : insertKey(yaml, pairs, key, doc.createNode(value), eol);
+}
+
+/** A frontmatter's YAML parsed, and its pairs; throws where it is no block mapping a splice can work on. */
+function blockMapping(yaml: string): { doc: Document; pairs: readonly Pair[] } {
   const doc = parseDocument(yaml);
   if (doc.errors.length > 0) throw new Error(`frontmatter is not YAML: ${doc.errors[0]?.message}`);
   const map = doc.contents;
@@ -193,11 +246,7 @@ function setKey(yaml: string, key: string, value: unknown, eol: string): string 
   // `...` at a line's start, alone or before a blank, ends a YAML document: a line after it would start another.
   if (/^\.\.\.(?:[ \t]|\r?$)/m.test(yaml))
     throw new Error('frontmatter ends its YAML document early with `...`; remove that line');
-  const pairs = map?.items ?? [];
-  const pair = pairs.find((p) => nameOf(p) === key);
-  return pair
-    ? replaceValue(yaml, doc, pair, key, value, eol)
-    : insertKey(yaml, pairs, key, doc.createNode(value), eol);
+  return { doc, pairs: (map as YAMLMap.Parsed | null)?.items ?? [] };
 }
 
 /**
@@ -279,19 +328,21 @@ function replaceValue(yaml: string, doc: Document, pair: Pair, key: string, valu
 }
 
 /**
- * Throws when the value is an alias (`*x`), or carries an anchor (`&x`) an
- * alias elsewhere refers to: setting it would change another key, or a key
- * written as the same value as another.
+ * Throws when the value carries an anchor (`&x`) an alias elsewhere refers
+ * to, and, setting it, when it is an alias (`*x`): setting it would change
+ * another key, or a key written as the same value as another, and removing it
+ * would leave the alias without its anchor.
  */
-function refuseShared(doc: Document, value: Node, key: string): void {
-  if (isAlias(value)) throw new Error(`marker: \`${key}\` is an alias of another value; set it by hand`);
+function refuseShared(doc: Document, value: Node, key: string, act: 'set' | 'remove' = 'set'): void {
+  if (act === 'set' && isAlias(value))
+    throw new Error(`marker: \`${key}\` is an alias of another value; set it by hand`);
   const referred = new Set<string>();
   visit(doc, { Alias: (_, alias) => void referred.add(alias.source) });
   visit(value, {
     Node: (_, node) => {
       if (node.anchor && referred.has(node.anchor))
         throw new Error(
-          `marker: \`${key}\` carries the anchor \`${node.anchor}\`, which an alias refers to; set it by hand`,
+          `marker: \`${key}\` carries the anchor \`${node.anchor}\`, which an alias refers to; ${act} it by hand`,
         );
     },
   });

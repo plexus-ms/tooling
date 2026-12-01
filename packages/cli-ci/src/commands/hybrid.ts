@@ -2,13 +2,15 @@
 // throwaway instances its large jobs run on.
 //
 // create-instances <matrix-json>: one instance per leg of the plan, for the
-// app's build, its test or both, at once, each waited for until its runner is online;
+// app's e2e job, at once, each waited for until its runner is online;
 // one that misses is kept, stopped and mailed about, and replaced once. From
 // the environment: GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT;
 // RUNNER_TOKEN (Administration: write on the repo); EXOSCALE_API_KEY/_SECRET
-// (ci-launch); SELF_DELETE_KEY/_SECRET; SELF_LAYERS; SMTP_* and MAIL_*,
-// REGISTRY_* (optional); NO_JOB_MINUTES, DEATH_MINUTES, POWEROFF_MINUTES;
-// INSTANCE_TYPE, ZONE, ONLINE_SECONDS.
+// (ci-launch); SELF_DELETE_KEY/_SECRET; SELF_LAYERS; SMTP_* and MAIL_*
+// (optional); NO_JOB_MINUTES, DEATH_MINUTES, POWEROFF_MINUTES; INSTANCE_TYPE,
+// ZONE, ONLINE_SECONDS; RUNNER_IMAGE, the environment image the runner runs in,
+// by default the one of this plx-ci's version (a trial names an unreleased
+// `…:sha-<commit>` from runner-image.yml).
 //
 // destroy-instances: the run's cleanup, delete what this run and attempt
 // created and the registrations nothing used; kept instances are left alone.
@@ -28,9 +30,8 @@ import { createInstances, DEFAULTS, type InstanceLeg, type LaunchOptions } from 
 import { destroyInstances } from '../core/destroyInstances.ts';
 import { smtpFromEnv } from '../core/mail.ts';
 import type { Leg } from '../core/plan.ts';
-import { storageFromEnv } from '../core/registry.ts';
 import { sweepInstances } from '../core/sweepInstances.ts';
-import { contextOf } from '../program.ts';
+import { contextOf, version } from '../program.ts';
 import { exoOf, githubOf, need, runIdentity, zoneOf } from './shared.ts';
 
 /** The launch options the environment carries; label and app come from the plan's legs. */
@@ -47,7 +48,6 @@ export function launchOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): Omit
       poweroffMinutes: minutes('POWEROFF_MINUTES'),
     },
     smtp: smtpFromEnv(env),
-    registry: storageFromEnv(env),
     zone: zoneOf(env),
     instanceType: env.INSTANCE_TYPE || DEFAULTS.instanceType,
     template: env.TEMPLATE || DEFAULTS.template,
@@ -56,6 +56,7 @@ export function launchOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): Omit
     sshKey: DEFAULTS.sshKey,
     onlineSeconds: Number(env.ONLINE_SECONDS || DEFAULTS.onlineSeconds),
     tries: DEFAULTS.tries,
+    image: env.RUNNER_IMAGE || `${DEFAULTS.imageRepository}:${version}`,
   };
 }
 

@@ -33,17 +33,18 @@ const options: LaunchOptions = {
   sshKey: 'runners',
   onlineSeconds: 5,
   tries: 2,
+  image: 'ghcr.io/plexus-ms/ci-runner:sha-abc',
   now: () => now,
   sleep: async () => {},
 };
 
-test('the user-data is rendered with the run’s facts and the week’s buckets, and fits the API', () => {
-  const text = renderUserData(options, 'JIT', now);
+test('the user-data is rendered with the run’s facts, and fits the API', () => {
+  const text = renderUserData(options, 'JIT');
   assert.match(text, /^hostname: exo-large-41-website-1$/m);
-  assert.match(text, /REGISTRY_BUCKET=acme-ci-registry-2026-w45/);
-  assert.match(text, /REGISTRY_PREVIOUS_BUCKET=acme-ci-registry-2026-w44/);
+  assert.doesNotMatch(text, /REGISTRY/);
   assert.match(text, /SELF_LAYERS=off/);
-  assert.match(text, /content: "JIT"/);
+  assert.match(text, /ACTIONS_RUNNER_INPUT_JITCONFIG=JIT$/m);
+  assert.match(text, /docker pull -q ghcr\.io\/plexus-ms\/ci-runner:sha-abc$/m);
   assert.ok(encodeUserData(text).length < DEFAULTS.userDataLimit);
 });
 

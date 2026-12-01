@@ -8,8 +8,9 @@
 // where the root lists templates and is on another version than this plx or
 // names none; anywhere else it is a new repo. The templates are the ones this
 // plx bundles, named as the directories of `templates/` are (repo-turbo,
-// repo-operations, app-nextjs, updates). A repo is born from its repo
-// template with `updates` beside it, which a repo may also go without.
+// repo-operations, app-nextjs, e2e-playwright, updates). A repo is born from
+// its repo template with `updates` beside it, which a repo may also go
+// without.
 // Answers come as `-a key=value`, repeatable, and as a JSON object in a file
 // (`--answers`); a flag wins over the file, a value is cast to its question's
 // type. Nothing is ever asked: a missing answer fails the run, listing every
@@ -23,6 +24,7 @@
 //
 //   plx new ~/dev/acme/web repo-turbo updates -a tenant=acme
 //   plx new ~/dev/acme/web/apps/shop app-nextjs -a name=shop -a profile=stateful
+//   plx new ~/dev/acme/web/e2e/shop e2e-playwright -a app=shop
 //   plx new ./ops repo-operations updates --answers ops.json
 //   plx -n new ./web repo-turbo updates -a tenant=acme      # what it would write and run
 import { resolve } from 'node:path';

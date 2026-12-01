@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { generatedFrom, pathsOf, renderBundled, textOf } from './testing/bundled.ts';
+import { generatedFrom, pathsOf, renderBundled, runOf, taskOf, tasksOf, textOf } from './testing/bundled.ts';
 
 /** The tools a `mise.toml` pins, by key, in order. */
 const toolsOf = (mise: string): string[] =>
@@ -43,17 +43,28 @@ test('an infrastructure layer adds its playbook', async () => {
   assert.match(textOf(result, 'inventory/hosts.yml'), /^proxmox:$/m);
 });
 
-test('runners of the tenant’s own add the CI playbook and its housekeeping', async () => {
-  for (const ci_strategy of ['on-prem', 'hybrid']) {
-    const result = await render({ ci_strategy });
-    assert.deepEqual(result.errors, []);
-    assert.deepEqual(pathsOf(result), [...COMMON, '.github/workflows/housekeeping.yml', 'ci.yml'].sort(), ci_strategy);
-  }
+test('runners of the tenant’s own add the CI playbook, and a hybrid strategy its instance sweep', async () => {
+  const onPrem = await render({ ci_strategy: 'on-prem' });
+  assert.deepEqual(onPrem.errors, []);
+  assert.deepEqual(pathsOf(onPrem), [...COMMON, 'ci.yml'].sort());
+  const hybrid = await render({ ci_strategy: 'hybrid' });
+  assert.deepEqual(hybrid.errors, []);
+  assert.deepEqual(pathsOf(hybrid), [...COMMON, '.github/workflows/housekeeping.yml', 'ci.yml'].sort());
 });
 
-test('a registry of its own adds the housekeeping alone', async () => {
-  const result = await render({ ci_registry: 'own' });
-  assert.deepEqual(pathsOf(result), [...COMMON, '.github/workflows/housekeeping.yml'].sort());
+test('the housekeeping mount sweeps instances and holds nothing of the registry pair or its question', async () => {
+  for (const ci_strategy of ['github', 'on-prem', 'hybrid'] as const) {
+    const result = await render({ ci_strategy, alerts_email: 'ops@acme.example' });
+    for (const path of pathsOf(result))
+      assert.doesNotMatch(
+        textOf(result, path),
+        /ci_registry|CI_REGISTRY|plx-ci registry|registry rotate|bucket-registry|:500[01]\b|registry buckets/,
+        `${path} ${ci_strategy}`,
+      );
+  }
+  const text = textOf(await render({ ci_strategy: 'hybrid' }), '.github/workflows/housekeeping.yml');
+  assert.doesNotMatch(text, /registry:/);
+  assert.match(text, /alerts-email: /);
 });
 
 test('the answers are the questions’ defaults, and the org follows the tenant', async () => {
@@ -62,12 +73,10 @@ test('the answers are the questions’ defaults, and the org follows the tenant'
     github_org: 'acme',
     infrastructure: false,
     ci_strategy: 'github',
-    ci_registry: 'ghcr',
     ci_overlay: 'none',
   });
   const hybrid = await render({ ci_strategy: 'hybrid', github_org: 'acme-gh', alerts_email: 'ops@acme.example' });
   assert.equal(hybrid.answers.github_org, 'acme-gh');
-  assert.equal(hybrid.answers.ci_registry, 'own');
   assert.equal(hybrid.answers.alerts_email, 'ops@acme.example');
 });
 
@@ -82,7 +91,7 @@ test('the tenant is required, and the error carries its help', async () => {
 });
 
 test('only a choice of the question is an answer', async () => {
-  for (const answers of [{ ci_strategy: 'cloud' }, { ci_overlay: 'wireguard' }, { ci_registry: 'docker' }]) {
+  for (const answers of [{ ci_strategy: 'cloud' }, { ci_overlay: 'wireguard' }]) {
     assert.equal((await render(answers)).errors.length, 1);
   }
 });
@@ -137,4 +146,55 @@ test('a generated file says its template lives in tooling', async () => {
       /^# Generated from plexus-ms\/tooling, templates\/repo-operations(\.|: edit the template, never this file\.)$/,
       path,
     );
+});
+
+// --- the five verbs and the hooks (as repo-turbo has them) --------------------------------
+
+const SHAPES = [{}, { infrastructure: true, ci_strategy: 'hybrid' }, { ci_strategy: 'on-prem', ci_overlay: 'netbird' }];
+
+test('a repo has the five verbs as root tasks, each taking an optional name, and no verify', async () => {
+  for (const answers of SHAPES) {
+    const mise = textOf(await render(answers), 'mise.toml');
+    const tasks = tasksOf(mise);
+    for (const verb of ['dev', 'build', 'check', 'test', 'e2e']) {
+      assert.ok(tasks.includes(verb), `${verb} ${JSON.stringify(answers)}`);
+      assert.match(taskOf(mise, verb), /^usage = .*\[name\]/m, verb);
+    }
+    assert.ok(!tasks.includes('verify'), 'no verify task');
+  }
+});
+
+test('no rendered file mentions verify', async () => {
+  for (const answers of SHAPES) {
+    const result = await render(answers);
+    for (const path of pathsOf(result)) assert.doesNotMatch(textOf(result, path), /verify/i, path);
+  }
+});
+
+test('dev, build and e2e are no-ops that pass; test runs check first and then has nothing to run', async () => {
+  const mise = textOf(await render(), 'mise.toml');
+  for (const verb of ['dev', 'build', 'e2e']) assert.match(runOf(mise, verb), /^run = 'echo "\w+: nothing/, verb);
+  assert.match(runOf(mise, 'test'), /^run = \[\s*'mise run check',\s*'echo "test: nothing/);
+  assert.doesNotMatch(runOf(mise, 'e2e'), /mise run/, 'e2e runs alone');
+});
+
+test('pre-commit runs lint; pre-push runs test, which runs check first', async () => {
+  const hk = textOf(await render(), 'hk.pkl');
+  const hook = (name: string) => new RegExp(`\\["${name}"\\] \\{([\\s\\S]*?)\\n  \\}`).exec(hk)?.[1] ?? '';
+  assert.match(hook('pre-commit'), /fix = "mise :lint --write \{\{ files \}\}"/);
+  assert.doesNotMatch(hook('pre-commit'), /mise :(check|test)/);
+  assert.match(hook('pre-push'), /mise :test/);
+  assert.doesNotMatch(hook('pre-push'), /mise :check/);
+});
+
+test('the workflows call test, which runs check first, and only tasks the repo has', async () => {
+  for (const answers of SHAPES) {
+    const result = await render(answers);
+    const tasks = tasksOf(textOf(result, 'mise.toml'));
+    for (const path of ['.github/workflows/on_commit.yml', '.github/workflows/on_pr.yml']) {
+      const asked = [...textOf(result, path).matchAll(/^ +tasks: (.+)$/gm)].map((m) => m[1]);
+      assert.deepEqual(asked, ['test'], path);
+      assert.ok(tasks.includes('test'));
+    }
+  }
 });
