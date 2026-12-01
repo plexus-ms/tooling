@@ -18,6 +18,7 @@
 #             Only one server binds it, and the other job's start still reports success, as the action's own health check is answered by the server that did.
 #             The server is this job's when it takes the job's token (TOKEN) and refuses a token just minted, since only this job holds its token.
 #             Where a server not of this job answers, check picks another port, and the step starts the server again there; a start that failed is left to announce.
+#             Where no port is free, it keeps PORT and says so, and announce finds the server not this job's.
 #             Outputs: port, the port to use; retry, `true` when it is a new one.
 #   announce  Tells turbow (repo-turbo) where the server is, through the job's
 #             environment: PLX_TURBO_SHARED or PLX_TURBO_TRUSTED with the
@@ -27,11 +28,13 @@
 #             variable is `none`, and the step says why the job runs without
 #             that remote cache, in one line of the log and in one warning on
 #             the run: no vault to read (`skipped`), an item it could not read
-#             (`failure`, the step above says why), or no server of this job's
-#             on PORT. In these three the job runs on.
+#             (`failure`, the step above says why), no server of this job's
+#             on PORT, or no PORT, as no port was free.
+#             In these four the job runs on.
 #
 # The port is one nothing listens on, from 8585 to 8684, the search starting at a random one of them, so that jobs which plan at the same instant seldom pick the same port.
 # Where they do, check finds it.
+# Where all of them listen, plan's port is empty, the step starts no server, and announce says that no port was free.
 # The server cannot be asked for any free port instead (PORT=0): the action health-checks the port it was given.
 #
 # Run by hand, a phase needs only GITHUB_OUTPUT and GITHUB_ENV to name files.
@@ -98,6 +101,11 @@ case ${1:-} in
       exit 0
     fi
     next=$(pick)
+    if [ -z "$next" ]; then
+      echo "port=$PORT" >>"$GITHUB_OUTPUT"
+      echo "A server not of this job answers on 127.0.0.1:$PORT, and there is no free port in $FIRST–$((FIRST + PORTS - 1)) to start this job's server again."
+      exit 0
+    fi
     {
       echo "port=$next"
       echo "retry=true"
@@ -113,9 +121,10 @@ case ${1:-} in
       echo "The $CACHE remote cache: a server on 127.0.0.1:$PORT."
       exit 0
     fi
-    case ${KEYS:-} in
-      skipped) cause="This job has no vault to read the item $item from." ;;
-      success) cause="This job's cache server did not come up on 127.0.0.1:${PORT:-} (the steps above say why)." ;;
+    case ${KEYS:-}:${PORT:-} in
+      skipped:*) cause="This job has no vault to read the item $item from." ;;
+      success:) cause="There is no free port in $FIRST–$((FIRST + PORTS - 1)) for this job's cache server, so none was started." ;;
+      success:*) cause="This job's cache server did not come up on 127.0.0.1:${PORT:-} (the steps above say why)." ;;
       *) cause="The step could not read the item $item from the vault ${VAULT:-} (the step above says why)." ;;
     esac
     echo "$var=none" >>"$GITHUB_ENV"

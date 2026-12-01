@@ -70,9 +70,10 @@ runs:
         SECRET_KEY: op://${{ steps.plan.outputs.vault }}/${{ steps.plan.outputs.item }}/secret-access-key
     # A server that does not come up does not fail the job: announce says so.
     # One that lost its port to another job's server still reports success, since that server answers its health check: check tells the two apart.
+    # Without a free port it starts nothing: the action would fall back to a default port of its own.
     - name: Start the cache server
       id: server
-      if: ${{ steps.keys.outcome == 'success' }}
+      if: ${{ steps.keys.outcome == 'success' && steps.plan.outputs.port != '' }}
       continue-on-error: true
       uses: brunojppb/turbo-cache-server@7d5eed8f1768a2209c88b2af58da1827b47eedcc # 5.0.4
       env:
