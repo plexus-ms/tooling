@@ -157,3 +157,21 @@ test('a suite born before run.ts existed gets it as generated from its next upda
     [{ path: 'run.ts', outcome: 'added' }],
   );
 });
+
+test("the marker says run.ts is the suite's own, and names every place its env reaches", async () => {
+  const line = textOf(await render(), 'PLEXUS.md')
+    .split('\n')
+    .find((l) => l.includes('`run.ts`'));
+  assert.ok(line);
+  for (const place of ['migrate', 'seed', 'server', 'specs', 'further processes'])
+    assert.match(line, new RegExp(place), place);
+  assert.match(line, /suite's own/);
+});
+
+test("run.ts names the setup's names, which it may not set, and what Turbo lets it read", async () => {
+  const text = textOf(await render(), 'run.ts');
+  for (const name of ['DATABASE_URL', 'PORT', 'HOSTNAME', 'PLX_E2E_BASE_URL', 'NODE_ENV'])
+    assert.match(text, new RegExp(`\\b${name}\\b`), name);
+  assert.match(text, /turbo\.json/);
+  assert.match(text, /\$TURBO_EXTENDS\$/);
+});
