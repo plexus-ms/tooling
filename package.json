@@ -10,6 +10,7 @@
     "@plexus-ms/cli": "workspace:*",
     "@plexus-ms/config": "^0.120.0",
     "@plexus-ms/dev": "workspace:*",
-    "turbo": "^2.11.13"
+    "turbo": "^2.11.13",
+    "yaml": "^2.9.1"
   }
 }

@@ -19,7 +19,10 @@
 // checkout, a build after a test reads nothing of the local cache the test
 // filled. Where the tenant has no bucket the verbs run without a remote cache;
 // without the step `build` fails. Every case sets or unsets GITHUB_ACTIONS
-// itself. Needs Docker and the network, as the newborns do.
+// itself.
+// Jobs of one runner host share its loopback: eight that run the whole step from its action.yml at the same instant, the pinned action's own code starting each server, each get a server of their own.
+// It takes the job's token and refuses every other job's.
+// Needs Docker and the network, as the newborns do.
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -103,6 +106,38 @@ async function step(phase: string, env: Record<string, string>) {
   assert.ok(ran.ok, ran.output);
   return { said: ran.output, outputs: pairs(output), env: pairs(githubEnv) };
 }
+
+describe('jobs of one runner host that start the step at the same instant', () => {
+  /** The status the server at `url` answers a request of Turbo's with `token`. */
+  const status = async (url: string, token: string) =>
+    (await fetch(`${url}/v8/artifacts/status`, { headers: { Authorization: `Bearer ${token}` } })).status;
+
+  test('each of eight gets a server of its own, which takes its token and refuses every other job’s', async () => {
+    const all = caches as Caches;
+    for (let round = 1; round <= 3; round++) {
+      try {
+        const jobs = await Promise.all(
+          Array.from({ length: 8 }, (_, n) => all.step('trusted', join(here, 'same-instant', `${round}-${n}`))),
+        );
+        const servers = jobs.map(({ env }) => ({
+          url: env.PLX_TURBO_TRUSTED ?? '',
+          token: env.PLX_TURBO_TRUSTED_TOKEN ?? '',
+        }));
+        const urls = servers.map(({ url }) => url);
+        for (const url of urls) assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/, `round ${round}: ${urls}`);
+        assert.equal(new Set(urls).size, 8, `round ${round}: every job a port of its own: ${urls}`);
+        for (const [n, { url, token }] of servers.entries()) {
+          assert.equal(await status(url, token), 200, `round ${round}, job ${n}: its own token at ${url}`);
+          for (const [m, other] of servers.entries())
+            if (m !== n)
+              assert.equal(await status(url, other.token), 401, `round ${round}: job ${m}'s token at ${url}`);
+        }
+      } finally {
+        all.stopSteps();
+      }
+    }
+  });
+});
 
 describe('a newborn app repo with the two remote caches', () => {
   let origin = '';

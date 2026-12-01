@@ -19,18 +19,21 @@ description: >-
 #
 # The server is brunojppb/turbo-cache-server, bound to 127.0.0.1 whatever the
 # job's environment holds (its HOST), path-style against the bucket, with a
-# token minted for the job and on the first free port from 8585 up
-# (turbo-cache.sh says why). The keys go to the server alone and never to the
-# job's environment; what the job's later steps get is the server's address
-# and token, in the variables turbow reads.
+# token minted for the job, on a port nothing listens on from 8585 to 8684.
+# The slots of a runner host share its loopback, so after each start the step checks by its token that the server answering is this job's.
+# Where another job's server took the port, it starts the server again on another, up to three starts in all (turbo-cache.sh says why).
+# The keys go to the server alone and never to the job's environment; what the job's later steps get is the server's address and token, in the variables turbow reads.
 #
-# A job without vault credentials, whose vault item could not be read, or
-# whose server did not come up, runs on without that remote cache, and says
-# why in one line of the log and in one warning on the run; a tenant without
-# the bucket on purpose gets the same warning. The step itself still fails the
-# job where it cannot run at all, as without openssl, which the environment
-# image carries. A server that comes up and cannot use its bucket is not
-# probed: Turbo's own warning in the job's log says so.
+# Each start is the pinned action, whose own post step, at the end of the job, stops the server whose pid that start saved.
+# A start that lost its port saved the pid of its own server, which had already exited: its post step finds no process with that pid, says so, and prints the server's log, which the server created before it tried the port.
+# Another process of the job could in principle hold that pid by then and get the post step's SIGTERM.
+# That is accepted: a slot is a pid namespace of its own, and Linux hands out pids in turn (kernel/pid.c), coming back to one only after every other up to pid_max, far more processes than a job starts.
+# A start that failed outright saved no pid, and its post step fails; since the start continues on error, the job's conclusion stays success, as seen on a runner host.
+#
+# A job without vault credentials, whose vault item could not be read, or without a server of its own after the starts, runs on without that remote cache.
+# It says why in one line of the log and in one warning on the run; a tenant without the bucket on purpose gets the same warning.
+# The step itself still fails the job where it cannot run at all, as without openssl, which the environment image carries.
+# A server that comes up and cannot use its bucket is not probed: Turbo's own warning in the job's log says so.
 
 inputs:
   cache:
@@ -72,9 +75,11 @@ runs:
         ACCESS_KEY: op://${{ steps.plan.outputs.vault }}/${{ steps.plan.outputs.item }}/access-key-id
         SECRET_KEY: op://${{ steps.plan.outputs.vault }}/${{ steps.plan.outputs.item }}/secret-access-key
     # A server that does not come up does not fail the job: announce says so.
+    # One that lost its port to another job's server still reports success, since that server answers its health check: check tells the two apart.
+    # Without a free port it starts nothing: the action would fall back to a default port of its own.
     - name: Start the cache server
       id: server
-      if: ${{ steps.keys.outcome == 'success' }}
+      if: ${{ steps.keys.outcome == 'success' && steps.plan.outputs.port != '' }}
       continue-on-error: true
       uses: brunojppb/turbo-cache-server@7d5eed8f1768a2209c88b2af58da1827b47eedcc # 5.0.4
       env:
@@ -87,14 +92,65 @@ runs:
         S3_ACCESS_KEY: ${{ steps.keys.outputs.ACCESS_KEY }}
         S3_SECRET_KEY: ${{ steps.keys.outputs.SECRET_KEY }}
         S3_USE_PATH_STYLE: 'true'
+    - name: Check that the server is this job's
+      id: check
+      if: ${{ steps.keys.outcome == 'success' }}
+      shell: bash
+      env:
+        CACHE: ${{ inputs.cache }}
+        SERVER: ${{ steps.server.outcome }}
+        PORT: ${{ steps.plan.outputs.port }}
+        TOKEN: ${{ steps.plan.outputs.token }}
+      run: '"$GITHUB_ACTION_PATH/turbo-cache.sh" check'
+    # Composite steps cannot loop: the second and the third start are steps of their own.
+    - name: Start the cache server on another port
+      id: server2
+      if: ${{ steps.check.outputs.retry == 'true' }}
+      continue-on-error: true
+      uses: brunojppb/turbo-cache-server@7d5eed8f1768a2209c88b2af58da1827b47eedcc # 5.0.4
+      env:
+        HOST: 127.0.0.1
+        PORT: ${{ steps.check.outputs.port }}
+        TURBO_TOKEN: ${{ steps.plan.outputs.token }}
+        S3_ENDPOINT: ${{ steps.keys.outputs.ENDPOINT }}
+        S3_REGION: ${{ steps.keys.outputs.REGION }}
+        S3_BUCKET_NAME: ${{ steps.plan.outputs.bucket }}
+        S3_ACCESS_KEY: ${{ steps.keys.outputs.ACCESS_KEY }}
+        S3_SECRET_KEY: ${{ steps.keys.outputs.SECRET_KEY }}
+        S3_USE_PATH_STYLE: 'true'
+    - name: Check that the server is this job's
+      id: check2
+      if: ${{ steps.check.outputs.retry == 'true' }}
+      shell: bash
+      env:
+        CACHE: ${{ inputs.cache }}
+        SERVER: ${{ steps.server2.outcome }}
+        PORT: ${{ steps.check.outputs.port }}
+        TOKEN: ${{ steps.plan.outputs.token }}
+      run: '"$GITHUB_ACTION_PATH/turbo-cache.sh" check'
+    - name: Start the cache server on another port
+      id: server3
+      if: ${{ steps.check2.outputs.retry == 'true' }}
+      continue-on-error: true
+      uses: brunojppb/turbo-cache-server@7d5eed8f1768a2209c88b2af58da1827b47eedcc # 5.0.4
+      env:
+        HOST: 127.0.0.1
+        PORT: ${{ steps.check2.outputs.port }}
+        TURBO_TOKEN: ${{ steps.plan.outputs.token }}
+        S3_ENDPOINT: ${{ steps.keys.outputs.ENDPOINT }}
+        S3_REGION: ${{ steps.keys.outputs.REGION }}
+        S3_BUCKET_NAME: ${{ steps.plan.outputs.bucket }}
+        S3_ACCESS_KEY: ${{ steps.keys.outputs.ACCESS_KEY }}
+        S3_SECRET_KEY: ${{ steps.keys.outputs.SECRET_KEY }}
+        S3_USE_PATH_STYLE: 'true'
+    # Announce checks the last start itself.
     - name: Tell turbow where the server is
       id: announce
       shell: bash
       env:
         CACHE: ${{ inputs.cache }}
         KEYS: ${{ steps.keys.outcome || 'skipped' }}
-        SERVER: ${{ steps.server.outcome }}
         VAULT: ${{ steps.plan.outputs.vault }}
-        PORT: ${{ steps.plan.outputs.port }}
+        PORT: ${{ steps.check2.outputs.port || steps.check.outputs.port || steps.plan.outputs.port }}
         TOKEN: ${{ steps.plan.outputs.token }}
       run: '"$GITHUB_ACTION_PATH/turbo-cache.sh" announce'
