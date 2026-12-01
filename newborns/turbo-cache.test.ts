@@ -19,11 +19,10 @@
 // checkout, a build after a test reads nothing of the local cache the test
 // filled. Where the tenant has no bucket the verbs run without a remote cache;
 // without the step `build` fails. Every case sets or unsets GITHUB_ACTIONS
-// itself. Jobs of one runner host share its loopback: eight that run the whole
-// step from its action.yml at the same instant, the pinned action's own code
-// starting each server, each get a server of their own, which takes the job's
-// token and refuses every other job's. Needs Docker and the network, as the
-// newborns do.
+// itself.
+// Jobs of one runner host share its loopback: eight that run the whole step from its action.yml at the same instant, the pinned action's own code starting each server, each get a server of their own.
+// It takes the job's token and refuses every other job's.
+// Needs Docker and the network, as the newborns do.
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';

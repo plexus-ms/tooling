@@ -4,9 +4,8 @@
 // server the step's action starts, its binary fetched at the commit the step
 // pins, each from an empty environment and an empty directory so that no
 // TURBO_TOKEN reaches it but the one given. Every server's log is kept: what a
-// test reads to count the requests a job made. Or the whole step, run from its
-// action.yml (composite.ts), with the pinned action's own code starting the
-// server as the runner runs it.
+// test reads to count the requests a job made.
+// Or the whole step, run from its action.yml (composite.ts), with the pinned action's own code starting the server as the runner runs it.
 import { type ChildProcess, spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { arch, platform } from 'node:os';

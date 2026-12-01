@@ -1,14 +1,8 @@
-// A composite action of this repo run as a runner of the forge runs one, for
-// the newborn tests: its steps in order, each `if:` and each value of `env:`
-// evaluated in the forge's expression language as far as this repo's actions
-// use it (string literals, ==, !=, &&, ||, parentheses, format, and the
-// contexts inputs, github and steps), a `run:` step in bash with GITHUB_OUTPUT
-// and GITHUB_ENV as files of its own, and a `uses:` step by the stand-in the
-// caller gives for that action. What the job's later steps would get is what
-// the steps wrote to GITHUB_ENV; a run step's shell is the runner's for
-// `shell: bash`. A step that fails without continue-on-error
-// fails the run, and an expression or an action it does not know is refused,
-// never guessed.
+// A composite action of this repo, run as a runner of the forge runs one, for the newborn tests.
+// Its steps run in order, each `if:` and each value of `env:` evaluated in the forge's expression language as far as this repo's actions use it: string literals, ==, !=, &&, ||, parentheses, format, and the contexts inputs, github and steps.
+// A `run:` step runs in the runner's shell for `shell: bash`, with GITHUB_OUTPUT and GITHUB_ENV as files of its own; a `uses:` step runs the stand-in the caller gives for that action.
+// What the job's later steps would get is what the steps wrote to GITHUB_ENV.
+// A step that fails without continue-on-error fails the run, and an expression or an action it does not know is refused, never guessed.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
