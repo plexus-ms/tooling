@@ -63,11 +63,28 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, constants as osConstants, tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { PUBLISHED, pack } from './pack.ts';
 import { type Registry, startRegistry } from './registry.ts';
 import { claim, keep, onStoreFilesystem, ours, release, root } from './scratch.ts';
+
+/**
+ * The process groups of the commands still running. A test file that is
+ * interrupted (Ctrl-C reaches it, not them, as each leads a group of its own)
+ * kills them as it exits, so that none runs on in the run's directory and
+ * keeps it from being removed.
+ */
+const running = new Set<number>();
+const killRunning = () => {
+  for (const pid of running)
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {}
+};
+process.on('exit', killRunning);
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
+  process.on(signal, () => process.exit(128 + osConstants.signals[signal]));
 
 if (!ours(process.env.TMPDIR, root())) {
   const dir = claim(process.pid);
@@ -131,6 +148,7 @@ export interface Launched {
  */
 export function launch(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Launched {
   const child = spawn(command, args, { cwd, env: cleanEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  if (child.pid) running.add(child.pid);
   let output = '';
   const collect = (chunk: Buffer) => {
     output += chunk;
@@ -141,6 +159,7 @@ export function launch(command: string, args: string[], cwd: string, env: NodeJS
     try {
       if (child.pid) process.kill(-child.pid, 'SIGKILL');
     } catch {}
+    if (child.pid) running.delete(child.pid);
   };
   child.on('exit', kill);
   const closed = new Promise<number | null>((resolve) => {
