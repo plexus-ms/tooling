@@ -17,8 +17,11 @@ name: _e2e
 #                     where it has one, `mise run e2e <app>`
 #   cleanup   small   hybrid only: delete what this run launched
 #
-# Uploaded: a failed suite's test-results/, what Playwright wrote of its failed
-# tests, as an artifact of the run for five days.
+# Uploaded where a suite fails, as an artifact of the run for five days and
+# readable by whoever can read the repository: the suite's test-results/, as
+# generated each failed test's error, its spec's source and a snapshot of the
+# page's text, and with the repo's own Playwright settings also traces,
+# screenshots and videos.
 #
 # An app gets an e2e job where it has work: the plan asks the trusted cache,
 # in its dry run, whether it holds the tasks the job would run, and gives the

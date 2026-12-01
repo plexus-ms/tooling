@@ -176,7 +176,8 @@ test('_e2e.yml keeps the results of a failed suite: one upload per app and attem
   const [upload] = uploads;
   // The last step, after the suites; pinned by its major, as the job's other actions of GitHub's own are.
   assert.ok(suiteAt >= 0 && steps.at(-1) === upload, 'the upload follows the E2E step and ends the job');
-  assert.match(upload?.uses ?? '', /^actions\/upload-artifact@v\d+$/);
+  // v6 and later run on Node 24 and need Actions Runner 2.327.1, which the environment image passes; the major chosen.
+  assert.equal(upload?.uses, 'actions/upload-artifact@v7');
   // Only where the E2E step ran and failed: failure() lifts the default success(), and the step's conclusion is
   // `failure` only where it failed, `skipped` where an earlier step failed, `success` on a green run.
   const suite = steps[suiteAt];
@@ -206,6 +207,10 @@ test("_e2e.yml's header says in one line what a failed suite uploads", () => {
   const header = readFileSync(join(WORKFLOWS, '_e2e.yml'), 'utf8').split('\non:')[0] ?? '';
   const lines = header.split('\n').filter((line) => /test-results/.test(line));
   assert.equal(lines.length, 1, header);
+  // One sentence: as generated, the error, the spec's source and the page's text; with the repo's own settings, more.
+  const sentence = /^# Uploaded[^.]*\.(?:\n|$)/m.exec(header.replace(/\n# (?=[^\n])/g, ' '))?.[0] ?? '';
+  for (const what of ['test-results/', 'page', 'traces', 'screenshots', 'videos', 'read the repository'])
+    assert.ok(sentence.includes(what), `${what}: ${sentence}`);
 });
 
 test('_publish-deploy.yml publishes on a small runner with the trusted cache, deploys after it, and reads no candidate registry', () => {
