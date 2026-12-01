@@ -255,7 +255,7 @@ actions_runners_buildkit_memory: 4G
 # BuildKit's own default, 10.10.0.0/16, holds 10.10.0.0/24, the network the infrastructure approach gives its guests.
 # No network is free on every host, and 10.119.0.0/24 is chosen to be unlikely on one.
 # It lies outside the low and round networks of 10.0.0.0/8 that hosts are commonly given.
-# It lies outside Docker's address pools in 172.16.0.0/12 and 192.168.0.0/16, and outside 100.64.0.0/10, where overlays put their peers.
+# It lies outside Docker's address pools in 172.16.0.0/12 and 192.168.0.0/16, and outside 100.64.0.0/10, where overlays typically put their peers.
 # A /24 holds 253 build steps at once, more than a runner host runs, and takes the least room.
 # Before anything changes, the role fails when the subnet overlaps a network the host has an address in or a route to, or holds a gateway of the host's routes.
 # Such a bridge cuts the host off that network, and the enabled unit brings it back at every boot.

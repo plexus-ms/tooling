@@ -7,7 +7,7 @@
 #             buildkit0 itself is left out, and so are the default route's network and the table local, which repeats the addresses.
 #   stale     whether buildkit0 holds an IPv4 address of another network than the subnet.
 #             buildkitd does not readdress a bridge that exists, and fails to start on it.
-# It exits 2 when the subnet is not an IPv4 network.
+# It exits 2, the reason on stderr, when the subnet is empty, not an IPv4 network, or longer than /30, which leaves the bridge no address for a build step.
 import ipaddress
 import json
 import subprocess
@@ -18,15 +18,23 @@ BRIDGE = "buildkit0"
 
 def ip(*args):
     out = subprocess.run(["ip", "-j", "-4", *args], check=True, capture_output=True, text=True).stdout
-    return json.loads(out or "[]")
+    return json.loads(out.strip() or "[]")
+
+
+def refuse(reason):
+    print(f"actions_runners_buildkit_subnet {reason}.", file=sys.stderr)
+    return 2
 
 
 def main(arg):
+    if not arg:
+        return refuse("is empty; it must name the IPv4 network of the bridge buildkit0, as the role's default does")
     try:
         subnet = ipaddress.IPv4Network(arg)
     except ValueError as e:
-        print(f"actions_runners_buildkit_subnet: {arg!r} is not an IPv4 network ({e})", file=sys.stderr)
-        return 2
+        return refuse(f"is {arg!r}, which is not an IPv4 network ({e})")
+    if subnet.prefixlen > 30:
+        return refuse(f"is {arg}, too small for the bridge buildkit0, which needs a network of /30 or larger")
     networks = {}
     gateways = {}
     stale = False
@@ -40,14 +48,15 @@ def main(arg):
     for r in ip("route", "show", "table", "all"):
         if r.get("table") == "local":
             continue
-        hops = r.get("nexthops") or [r]
-        if r.get("dev") == BRIDGE or any(h.get("dev") == BRIDGE for h in hops):
+        # The hops on buildkit0 are left out, and a route with no other hop.
+        hops = [h for h in r.get("nexthops") or [r] if h.get("dev") != BRIDGE]
+        if not hops:
             continue
         table = f" in table {r['table']}" if r.get("table") else ""
         if r["dst"] != "default":
             net = ipaddress.IPv4Network(r["dst"], strict=False)
             if net.overlaps(subnet):
-                where = f" on {r['dev']}" if r.get("dev") else ""
+                where = f" on {hops[0]['dev']}" if hops[0].get("dev") else ""
                 networks.setdefault(str(net), f"route{where}{table}")
         for h in hops:
             gw = h.get("gateway")

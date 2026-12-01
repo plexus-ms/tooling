@@ -14,7 +14,14 @@
     cmd: ci-buildkit-subnet {{ actions_runners_buildkit_subnet | quote }}
   register: actions_runners_buildkit_subnet_check
   changed_when: false
+  failed_when: actions_runners_buildkit_subnet_check.rc not in [0, 2]
   check_mode: false
+
+# Status 2 is a value the script refuses, its reason on stderr.
+- name: Refuse a value that names no subnet for the bridge
+  when: actions_runners_buildkit_subnet_check.rc == 2
+  ansible.builtin.fail:
+    msg: "{{ actions_runners_buildkit_subnet_check.stderr | trim }}"
 
 - name: Refuse a subnet that would take a network or gateway of the host
   vars:
@@ -175,15 +182,22 @@
 - name: Delete a bridge of another subnet
   when: (actions_runners_buildkit_subnet_check.stdout | from_json).stale
   block:
+    # The unit is missing only in a dry run on a host that has none yet, as for the start below.
     - name: Stop the BuildKit service on a bridge of another subnet
+      when: not (ansible_check_mode and actions_runners_buildkit_unit is changed)
       ansible.builtin.systemd_service:
         name: ci-buildkit.service
         state: stopped
 
+    # A bridge gone since the guard read it is what this task is for.
     - name: Delete the bridge of another subnet
       ansible.builtin.command:
         cmd: ip link delete buildkit0
-      changed_when: true
+      register: actions_runners_buildkit_bridge_deleted
+      changed_when: actions_runners_buildkit_bridge_deleted.rc == 0
+      failed_when: >-
+        actions_runners_buildkit_bridge_deleted.rc != 0
+        and 'Cannot find device' not in actions_runners_buildkit_bridge_deleted.stderr
 
 # A dry run writes nothing, so there what this run would change stands in
 # for the files; and it has no unit to look up while the unit is new.
