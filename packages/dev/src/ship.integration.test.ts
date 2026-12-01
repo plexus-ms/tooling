@@ -1953,6 +1953,22 @@ test('update: an answer to a question the version no longer asks or reads leaves
   assert.ok(has(ops.out, 'removed from PLEXUS.md, since no template asks or reads it at 0.2.0: registry'), ops.out);
 });
 
+test('update: the dry run says which answers would be removed, and removes none', async () => {
+  const { web } = askedLess('update-asked-less-dry');
+  const { error, out } = await runUpdate({ dryRun: true, yes: true }, { repo: web });
+  assert.equal(error, undefined, out);
+  for (const [marker, key] of [
+    ['PLEXUS.md', 'registry'],
+    ['apps/site/PLEXUS.md', 'app_only'],
+  ] as const)
+    assert.ok(has(out, `to be removed from ${marker}, since no template asks or reads it at 0.2.0: ${key}`), out);
+  assert.doesNotMatch(out, /^ *removed from /m, 'never that it was');
+  assert.throws(() => onVersion('acme-web', '0.2.0', 'PLEXUS.md'), 'nothing pushed');
+  assert.ok(!fakeLog().some((l) => has(l, 'pr create')), 'no pull request');
+  assert.equal(read(join(web, 'PLEXUS.md')), ROOT_ASKED_LESS, 'the checkout keeps every key');
+  assert.equal(git(web, 'status', '--porcelain'), '', 'checkout clean');
+});
+
 test('update: a later run still names the answers removed, read from the commit, but no longer one the branch holds again', async () => {
   const { web } = askedLess('update-asked-less-later');
   const first = await runUpdate({ yes: true }, { repo: web });
