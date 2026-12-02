@@ -20,7 +20,7 @@ jobs:
   housekeeping:
     uses: plexus-ms/tooling/.github/workflows/_housekeeping.yml@0.134.1
     with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ 'byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy }}{% raw %}' }}
+      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}' }}
       dry-run: ${{ inputs.dry_run || false }}
       alerts-email: '{% endraw %}{{ alerts_email }}{% raw %}'
     secrets:

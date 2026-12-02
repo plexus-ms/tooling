@@ -29,7 +29,7 @@ jobs:
   test:
     uses: plexus-ms/tooling/.github/workflows/_check.yml@0.134.1
     with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ 'byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy }}{% raw %}' }}
+      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}' }}
       tasks: test{% endraw %}{% if private_packages_scope %}
       private-packages: true{% endif %}{% raw %}
 
@@ -37,7 +37,7 @@ jobs:
     needs: test
     uses: plexus-ms/tooling/.github/workflows/_publish-package.yml@0.134.1
     with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ 'byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy }}{% raw %}' }}
+      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}' }}
       registry: {% endraw %}{{ package_registry }}{% raw %}
       snapshot: ${{ inputs.snapshot }}
 {% endraw %}{% else %}{% raw %}name: on_push
@@ -56,7 +56,7 @@ permissions:
 
 jobs:
   repo:
-    runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ 'byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-repo' }}
+    runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-repo' }}
     concurrency:
       group: on_push-repo-${{ github.ref }}
       cancel-in-progress: true
@@ -98,7 +98,7 @@ jobs:
 
   deploy:
     needs: repo
-    runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ 'byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-delivery' }}
+    runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-delivery' }}
     concurrency:
       group: on_push-deploy-${{ github.ref }}
       cancel-in-progress: false

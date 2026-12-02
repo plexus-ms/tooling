@@ -96,3 +96,16 @@ test('an operations repo pins plx-ci where it mounts the sweep, and nowhere else
       assert.equal(mise.includes('"npm:@plexus-ms/cli-ci"'), housekeeping, `${ci_strategy} ${housekeeping}`);
     }
 });
+
+test('the strategy the jobs run under is read by the files and the update workflow, and is in no answers', async () => {
+  for (const names of [
+    ['repo-turbo', 'updates'],
+    ['repo-operations', 'updates'],
+  ])
+    for (const ci_strategy of ['github', 'byom', 'on-prem', 'hybrid']) {
+      const result = await renderBundled(names, { tenant: 'acme', ci_strategy });
+      assert.deepEqual(result.errors, [], `${names} ${ci_strategy}`);
+      assert.ok(!('ci_jobs_strategy' in result.answers), `${names} ${ci_strategy}`);
+      assert.ok(!result.unused.includes('ci_jobs_strategy'));
+    }
+});

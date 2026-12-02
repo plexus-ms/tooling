@@ -29,6 +29,14 @@ questions:
       - on-prem
       - hybrid
 
+  # What the jobs run under, a strategy of the two that exist: never asked, so in no marker and no answers. The
+  # old names of byom are mapped here and nowhere else. It stays for one version; the issues labelled Contraction
+  # track its removal.
+  ci_jobs_strategy:
+    type: str
+    when: false
+    default: "{{ 'byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy }}"
+
   ci_overlay:
     type: str
     help: "How a deploy of a third-party app reaches its host (§ 8 PLX-Delivery): none, as the inventory names it; netbird, over the tenant's overlay, which a job on the forge's runners joins for its length"
@@ -37,6 +45,8 @@ questions:
       - netbird
     default: none
 
+  # Stays for the transition of the consumers that have not migrated; the issues labelled Contraction track its
+  # removal.
   housekeeping:
     type: bool
     help: "Does the operations repo mount the daily sweep of the throwaway instances that the pipelines of an earlier version launched (§ 8 PLX-Delivery)? For a tenant in transition, off by default; a repo that answered hybrid is taken to have it on"

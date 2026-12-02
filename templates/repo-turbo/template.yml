@@ -42,6 +42,14 @@ questions:
       - on-prem
       - hybrid
 
+  # What the jobs run under, a strategy of the two that exist: never asked, so in no marker and no answers. The
+  # old names of byom are mapped here and nowhere else. It stays for one version; the issues labelled Contraction
+  # track its removal.
+  ci_jobs_strategy:
+    type: str
+    when: false
+    default: "{{ 'byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy }}"
+
   ci_overlay:
     type: str
     help: "How a deploy reaches the app hosts (§ 8 PLX-Delivery): none, as the inventory names them; netbird, over the tenant's overlay, which a job on the forge's runners joins for its length"

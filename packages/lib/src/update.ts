@@ -51,7 +51,9 @@
 //      the old render holds stays as the user left it. The defaults of
 //      questions that became applicable and the new `version` are spliced
 //      into the markers, and the answers no template asks any more taken out
-//      of them, in one write each. Birth commands are never run, and neither
+//      of them, in one write each; the commit names each default it set, a
+//      line per marker, key and value, beside the answers it removed. Birth
+//      commands are never run, and neither
 //      is `mise install`: tools serve a developer's checkout, not a pull
 //      request.
 //
