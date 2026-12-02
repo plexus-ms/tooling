@@ -8,13 +8,10 @@ name: _check
 # every commit and every pull request; a repo with other verbs to run in the
 # same job names them in `tasks`.
 #
-# Turbo's shared remote cache (§ 8 PLX-Delivery), for every repo: a cache
-# server for the length of the job, on loopback, backed by the bucket
-# <owner>-ci-turbo, started by the step turbo-cache of this repo at the
-# commit of this workflow; a task whose inputs did not change is replayed from
-# any earlier job or machine that wrote the bucket. A tenant without the
-# bucket runs without it. This job never starts the trusted cache: what the
-# shared bucket supplied stays out of every build that ships (_e2e.yml).
+# Turbo's shared remote cache (§ 8 PLX-Delivery): the repo's turbow reaches
+# the shared server that the runner's slot or the repo's cache host names; a
+# task whose inputs did not change is replayed from any earlier job or machine
+# that wrote the bucket. This job starts no cache server.
 
 on:
   workflow_call:
@@ -65,12 +62,6 @@ jobs:
     runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || format('ci-{0}', inputs.size) }}
     steps:
       - uses: actions/checkout@v7
-      - name: Start the shared cache server
-        uses: $/.github/actions/turbo-cache
-        with:
-          cache: shared
-          vault: ${{ inputs.vault }}
-          op-service-account-token: ${{ secrets.op-service-account-token }}
       # The tenant's private packages (§ 5 PLX-Delivery): the job's own token
       # in a user-level npmrc of the job's own, which pnpm and npm read beside
       # the scope's registry in pnpm-workspace.yaml. The repo holds no token,
