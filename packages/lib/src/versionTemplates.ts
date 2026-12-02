@@ -20,6 +20,11 @@
 // plx's engine), and its resolved answers from what it prints. npm runs in the
 // scratch directory, so the repo's own npm settings do not apply and the
 // user's and the machine's do (a mirror, a proxy); install scripts are not run.
+// The Plexus version the templates pin travels with them: each template
+// directory of a built package holds it in its `variables.json`, which the
+// engine reads (templateVersion.ts), so a plx-template is handed the answers
+// and nothing else, and a plx of any version takes any version's templates.
+// A version from before that file holds its pins as literal text.
 // A version is fetched once per run of a repo and rendered once per site and
 // side. A failed install is reported with npm's error lines, which name the
 // cause (a version the registry lacks, no network), not with its last line,

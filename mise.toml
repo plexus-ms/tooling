@@ -13,6 +13,7 @@ monorepo_root = true
 config_roots = ["packages/*"]
 
 [tools]
+terraform = "1.17.2" # the Terraform modules: format check, validation, tests
 node = "24" # the runtime; actions/setup-node reads it from here too
 hk = "latest" # Git hooks
 # mise's Python keeps the uv tools' environments inside the cached data directory; it must satisfy
@@ -66,15 +67,15 @@ turbo run build ${dir:+--filter="{./$dir}"}
 '''
 
 [tasks.check]
-depends = ["lint", "check-ops", "check-requirements", "check-doctor"]
-description = "Run every static check, none of them a test of the code under test (check-ops runs a script against a stub): lint, the packages' types, the workflows, the collection, the citations, the repo contract"
+depends = ["lint", "check-ops", "check-terraform", "check-requirements", "check-doctor"]
+description = "Run every static check, none of them a test of the code under test (check-ops runs a script against a stub): lint, terraform fmt and validate of the modules, the packages' types, the workflows, the collection, the citations, the repo contract"
 usage = 'arg "[name]" help="Package to check, by its directory name under packages/ (e.g. lib, defaults to all)"'
 # The repo-wide checks cannot be scoped; the name scopes the types of the packages.
 run = 'mise run check-js ${usage_name:+"$usage_name"}'
 
 [tasks.test]
 depends = ["install"]
-description = "Run check, then the unit tests of the packages (the roles are exercised by the dogfood tenant's playbook runs, the mounts by its pipelines)"
+description = "Run check, then the tests of the Terraform modules (against a mocked provider, and offline), the order of the tasks of plexus.ci.playbook and the unit tests of the packages (the roles are exercised by the dogfood tenant's playbook runs, the mounts by its pipelines)"
 usage = 'arg "[name]" help="Package to test, by its directory name under packages/ (e.g. lib, defaults to all)"'
 run = '''
 dir=
@@ -86,6 +87,8 @@ if [ -n "${usage_name:-}" ]; then
   [ -n "$dir" ] || { echo "test: no package $usage_name under packages/" >&2; exit 1; }
 fi
 mise run check ${usage_name:+"$usage_name"}
+mise run test-terraform
+mise run test-ansible
 # Below a directory of the run's own on disk, which it removes (newborns/scratch.ts).
 node newborns/scratch.ts turbo run test ${dir:+--filter="{./$dir}"}
 '''
@@ -102,6 +105,11 @@ env = { NEWBORN_TARBALLS = "{{config_root}}/node_modules/.cache/newborn-tarballs
 # Every file of a run, and all they start, write below one directory of the
 # run's own on disk, which it removes (newborns/scratch.ts).
 run = ["node newborns/pack.ts", "node newborns/scratch.ts node --test newborns/*.test.ts"]
+
+[tasks.publish]
+description = "No-op: the packages are published by the release of a version, which `mise ship` cuts; a name is accepted and ignored"
+usage = 'arg "[name]" hide=#true'
+run = 'echo "publish: nothing to publish from a checkout of tooling"'
 
 # The upstream's verb (§ 1.5 PLX)
 
@@ -150,6 +158,26 @@ fi
 turbo run check ${dir:+--filter="{./$dir}"}
 '''
 
+[tasks.check-terraform]
+description = "terraform fmt -check and validate over every module under terraform/ that has tests (tests/*.tftest.hcl), its providers fetched on first use"
+hide = true
+# A module without tests is not held to this: the two older ones are not
+# reworked here, and validating them would need their providers' schemas.
+run = 'tests/terraform-modules.sh check'
+
+[tasks.test-ansible]
+description = "What the playbooks must do that their syntax check does not hold: the order of the tasks of plexus.ci.playbook (the vault's CLI after the jobs' user, before the first vault read)"
+hide = true
+run = ['./tests/link-collections.sh', './tests/runner-host-vault-cli.sh']
+# The collections path check-ops fills and reads; link-collections fills it here too, so that the task works alone in a fresh checkout.
+env = { ANSIBLE_HOME = "{{config_root}}/.ansible", ANSIBLE_COLLECTIONS_PATH = "{{config_root}}/.ansible/collections" }
+
+[tasks.test-terraform]
+depends = ["check-terraform"]
+description = "terraform test over every module under terraform/ that has tests, against a mocked provider: no machine, no token"
+hide = true
+run = ['tests/terraform-modules.sh test', 'tests/terraform-modules.sh offline']
+
 [tasks.check-requirements]
 depends = ["build"]
 description = "plx requirements over this repo, with the workspace's own build: every cited section and requirement name exists, no issue identifier; citations resolve against the sibling compendium checkout when there is one, else against the index of the last version (which lags the compendium's main)"
@@ -174,7 +202,7 @@ hide = true
 run = "pnpm plx doctor"
 
 [tasks.check-ops]
-description = "actionlint over the workflows; ansible-lint over the collections (their Galaxy dependencies installed on first use), a syntax check of their playbooks and of a playbook that lists every role; the runner image on the apps' runtime base and with every command a job's step runs; what each size of slot mounts, that every slot is told where the BuildKit service listens, and what the guard of its bridge finds on a host"
+description = "actionlint over the workflows; ansible-lint over the collections (their Galaxy dependencies installed on first use), a syntax check of their playbooks and of a playbook that lists every role; the runner image on the apps' runtime base and with every command a job's step runs; what each kind of slot mounts and holds and how it registers, that every slot is told where the BuildKit service listens, and what the guard of its bridge finds on a host"
 hide = true
 run = [
     'actionlint',
@@ -187,6 +215,7 @@ run = [
     './tests/runner-image-commands.sh',
     './tests/runner-slot-mounts.sh',
     './tests/runner-slot-buildkit.sh',
+    './tests/runner-slot-labels.sh',
     './tests/buildkit-subnet.sh',
 ]
 # ANSIBLE_HOME keeps ansible-lint's cache and every collections path inside the

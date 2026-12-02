@@ -1,60 +1,144 @@
-// A newborn app repo through its pipeline: the commands the jobs of its
-// workflows call (_check.yml, _e2e.yml, _publish-deploy.yml and _deploy.yml),
-// in the order the jobs run and each job from a fresh clone of the repo's
-// origin, with its tools installed as a job installs them, and each as a job
-// of the forge (GITHUB_ACTIONS=true) with the one cache server its job starts.
-// The workflows themselves run only on the forge; what of them this file
+// A newborn app repo through the job repo of its on_push.yml: the steps as the
+// rendered workflow lists them, read out of the job's own checkout, each run
+// here in its order, as a job of the forge (GITHUB_ACTIONS=true) on a push to
+// develop. The workflow itself runs only on the forge; what of a step this file
 // stands in for:
 //
-//   test      mise run test, with the shared cache
-//   plan      plx-ci plan --deploy, in the repo's mise environment, with crane,
-//             asking the trusted cache which large jobs have work
-//   e2e       per app the plan gives a large job: mise run build <app>, the
-//             suite's Chromium, mise run e2e <app>, with the trusted cache
-//   publish   per app: plx-ci publish <app> <hash> <sha> --context <context>,
-//             with the trusted cache, without BUILDKIT_HOST, so through this
-//             machine's Docker, into a registry on loopback
-//   deploy    per deploy: plx deploy, over an ssh that runs each line here with
-//             bash, into a directory standing in for the host's /opt/stacks, with
-//             this machine's Docker
+//   actions/checkout         a fresh clone of the repo's origin at the pushed commit
+//   jdx/mise-action          mise install, and every later command through mise's environment
+//   run                      the command, split on its spaces: plx-ci setup itself, with an `op`
+//                            that reads the vault's items from this file, and the verbs
+//   actions/upload-artifact  the files its path finds in the checkout, as the artifact holds them
 //
-// The caches are the cache servers the step turbo-cache starts, against an S3
-// stand-in with the two buckets (caches.ts). The repo has two apps from
-// app-nextjs: `web`, with two E2E suites, and `site`, without one. The first
-// run gives both a large job, publishes each image from a restore of the
-// output its large job built, and deploys `web` healthy. A second run on the
-// same content gives no app a large job, builds no image, and leaves `web`
-// running; the plan's requests to the trusted server are HEAD requests only.
-// A change to a spec alone gives exactly `web` a large job, which runs its
-// suites and no build, and publish builds no image; so does a change to a spec
-// of its second suite alone. A change to `site` alone
-// gives exactly `site` a large job, and publish builds its image. Where a suite
-// fails, its large job fails and the run publishes nothing; the step that keeps
-// the results, which runs on the forge only after the E2E step failed (its
-// shape is packages/lib/src/pipeline.test.ts's), finds in that job's checkout,
-// at the path it names, the results of the failed suites and no other, under
-// the suite's directory name, in one artifact per app: for `web`, whose second
-// suite fails, and for `site`, given one suite that fails. Needs Docker and the
-// network, as the newborns do.
+// A step's `if` and the expressions of its environment are the few the
+// workflow may hold (packages/lib/src/pipeline.test.ts); any other fails here.
+// What setup hands on, its outputs and the environment of the job, the later
+// steps get as the forge gives them. The machine is a repo slot of a runner
+// host: it names its host's two cache servers and carries their tokens, as the
+// slot does, and builds through this machine's Docker, without a BuildKit
+// service. The servers are the binaries the role installs, against an S3
+// stand-in with the two buckets (caches.ts); the forge's registry is a registry
+// on loopback. No step of the rendered job installs Playwright's Chromium: the
+// suite's own `e2e` does, into the workspace's shared cache, which stands for
+// the cache a repo slot mounts from its host.
+//
+// The repo has two apps from app-nextjs: `web`, with two E2E suites, and `site`,
+// without one. The first run passes every step and pushes each app's image
+// under build-<hash> and the commit. A second run on the same content replays
+// check, test, build and e2e from the caches and only tags each image with the
+// new commit. Where a suite fails, the step after e2e finds in the checkout, at
+// the path it names, the failed suite's results under the suite's directory
+// name and nothing of the suite that passed, and publish does not run. Needs
+// Docker and the network, as the newborns do.
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { artifactMethods, type Caches, startCaches } from './caches.ts';
+import { parse } from 'yaml';
+import { type Caches, startCaches } from './caches.ts';
 import { born, close, freePort, git, open, put, relock, sh, tryRun } from './helpers.ts';
 
-/** The step of _e2e.yml's large job that keeps a failed suite's results: its artifact's name and its path, as written. */
-function uploadStep(): { name: string; path: string } {
-  const workflow = readFileSync(join(import.meta.dirname, '..', '.github', 'workflows', '_e2e.yml'), 'utf8');
-  const step = /^ {6}- name: .*\n(?: {8}.*\n)*? {8}uses: actions\/upload-artifact@.*\n((?: {8,}.*\n)*)/m.exec(
-    workflow,
-  )?.[1];
-  const value = (key: string) => new RegExp(`^ {10}${key}: (.*)$`, 'm').exec(step ?? '')?.[1] ?? '';
-  return { name: value('name'), path: value('path') };
+const BROWSERS = join(import.meta.dirname, '..', 'node_modules', '.cache', 'ms-playwright');
+/** The app's server-actions key, as the vault holds it: made up. */
+const KEY = 'bmV3Ym9ybi1zZXJ2ZXItYWN0aW9ucy1rZXktMzJieXQ=';
+
+let here = '';
+let origin = '';
+let registry = '';
+let container = '';
+let caches: Caches | undefined;
+/** What every step of a job gets beyond the world's: the forge's variables, the slot's, and where the images go. */
+let env: Record<string, string> = {};
+
+/** `git` that must succeed. */
+async function gitOk(dir: string, ...args: string[]): Promise<string> {
+  const ran = await git(dir, ...args);
+  assert.ok(ran.ok, ran.output);
+  return ran.output.trim();
+}
+
+before(async () => {
+  here = await open('pipeline');
+  // The forge's registry: one on loopback.
+  const limits = ['--cpus', '4', '--memory', '8g', '--pids-limit', '2000'];
+  const started = await sh('docker', ['run', '-d', '--rm', ...limits, '-p', '127.0.0.1::5000', 'registry:2'], here);
+  container = /^[0-9a-f]{64}$/m.exec(started)?.[0] ?? '';
+  if (!container) throw new Error(`docker run printed no container id:\n${started}`);
+  registry = (await sh('docker', ['port', container, '5000/tcp'], here)).trim().split('\n')[0] ?? '';
+  // The runner host's two caches, each a server with a token of its own.
+  caches = await startCaches(here, ['acme-ci-turbo', 'acme-ci-turbo-trusted']);
+  const [sharedPort, trustedPort] = [await freePort(), await freePort()];
+  await caches.serve('acme-ci-turbo', sharedPort, 'a-shared-token');
+  await caches.serve('acme-ci-turbo-trusted', trustedPort, 'a-trusted-token');
+  // The vault, as `op read` answers a job: the one item the job repo reads.
+  const bin = join(here, 'bin');
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, 'op'),
+    `#!/bin/sh\n[ "$1 $2" = "read op://acme-ci/repo_web/server-actions-key" ] && echo '${KEY}' && exit 0\necho "op: no item $2" >&2\nexit 1\n`,
+  );
+  chmodSync(join(bin, 'op'), 0o755);
+  env = {
+    GITHUB_ACTIONS: 'true',
+    CI: 'true',
+    GITHUB_REPOSITORY: 'acme/web',
+    GITHUB_ACTOR: 'a-maintainer',
+    GITHUB_EVENT_NAME: 'push',
+    GITHUB_REF_NAME: 'develop',
+    // A slot of the runner host names its host's servers and carries their tokens.
+    PLX_TURBO_SHARED: `http://127.0.0.1:${sharedPort}`,
+    PLX_TURBO_SHARED_TOKEN: 'a-shared-token',
+    PLX_TURBO_TRUSTED: `http://127.0.0.1:${trustedPort}`,
+    PLX_TURBO_TRUSTED_TOKEN: 'a-trusted-token',
+    BUILDKIT_HOST: '',
+    IMAGE_PREFIX: `${registry}/acme`,
+    PLAYWRIGHT_BROWSERS_PATH: BROWSERS,
+    PATH: `${bin}:${process.env.PATH}`,
+  };
+
+  const repo = await born(join(here, 'web'), ['repo-turbo'], { tenant: 'acme', ci_strategy: 'byom' });
+  await born(join(repo, 'apps', 'web'), ['app-nextjs'], { name: '@acme/web', profile: 'stateless' });
+  await born(join(repo, 'e2e', 'web'), ['e2e-playwright'], { app: '@acme/web' });
+  // A second suite of web: the template names a suite's package after its app, so this one is renamed.
+  await born(join(repo, 'e2e', 'web2'), ['e2e-playwright'], { app: '@acme/web' });
+  const second = join(repo, 'e2e', 'web2', 'package.json');
+  writeFileSync(second, readFileSync(second, 'utf8').replace('"@acme/web-e2e"', '"@acme/web-e2e2"'));
+  await born(join(repo, 'apps', 'site'), ['app-nextjs'], { name: '@acme/site', profile: 'stateless' });
+  await relock(repo);
+  await sh('mise', ['exec', '--', 'pnpm', 'install', '--frozen-lockfile'], repo);
+  await gitOk(repo, 'add', '-A');
+  await gitOk(repo, 'commit', '--no-verify', '-q', '-m', 'born');
+  origin = join(here, 'origin.git');
+  await gitOk(here, 'clone', '-q', '--bare', repo, origin);
+});
+
+after(async () => {
+  if (container) await tryRun('docker', ['rm', '-f', container], here);
+  for (const tag of ['web', 'site'])
+    await tryRun('sh', ['-c', `docker image ls -q '${registry}/acme/${tag}' | xargs -r docker image rm -f`], here);
+  await caches?.stop();
+  await close();
+});
+
+interface Step {
+  id?: string;
+  uses?: string;
+  if?: string;
+  run?: string;
+  with?: Record<string, string | number>;
+  env?: Record<string, string>;
+}
+
+/** What one step did: its conclusion, what it printed, and for an upload the artifact it would make. */
+interface Done {
+  step: string;
+  conclusion: 'success' | 'failure' | 'skipped';
+  output: string;
+  artifact?: { name: string; files: string[] };
 }
 
 /**
- * The files the upload step's path finds in a job's checkout, as the artifact holds them: below the first wildcard,
+ * The files an upload step's path finds in a job's checkout, as the artifact holds them: below the first wildcard,
  * hidden files and the files in hidden directories left out, as the action leaves them out by default.
  */
 function upload(job: string, path: string): string[] {
@@ -75,244 +159,123 @@ function upload(job: string, path: string): string[] {
   return found.sort();
 }
 
-const BROWSERS = join(import.meta.dirname, '..', 'node_modules', '.cache', 'ms-playwright');
-/** The app's server-actions key, as the vault would hand it to a build: made up. */
-const KEY = 'bmV3Ym9ybi1zZXJ2ZXItYWN0aW9ucy1rZXktMzJieXQ=';
-const CRANE = 'crane@0.22.1';
-
-let here = '';
-let origin = '';
-let registry = '';
-let container = '';
-let port = 0;
-let caches: Caches | undefined;
-/** Every job's environment beyond the world's: a job of the forge, and where the images go. */
-let env: Record<string, string> = {};
-/** What the step announces in a job that starts the shared cache, and in one that starts the trusted cache. */
-let shared: Record<string, string> = {};
-let trusted: Record<string, string> = {};
-/** The trusted server's log. */
-let trustedLog: string[] = [];
-const deployments: string[] = [];
-
-/** `git` that must succeed. */
-async function gitOk(dir: string, ...args: string[]): Promise<string> {
-  const ran = await git(dir, ...args);
-  assert.ok(ran.ok, ran.output);
-  return ran.output.trim();
-}
-
-before(async () => {
-  here = await open('pipeline');
-  // The forge's registry: a registry on loopback.
-  const started = (await sh('docker', ['run', '-d', '--rm', '-p', '127.0.0.1::5000', 'registry:2'], here)).match(
-    /^[0-9a-f]{64}$/m,
+/** The lines `name=value` a step appended to a file of the forge's, as a map. */
+const handed = (file: string): Record<string, string> =>
+  Object.fromEntries(
+    (existsSync(file) ? readFileSync(file, 'utf8') : '')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
   );
-  container = started?.[0] ?? '';
-  if (!container) throw new Error('docker run printed no container id');
-  registry = (await sh('docker', ['port', container, '5000/tcp'], here)).trim().split('\n')[0] ?? '';
-  // The two caches, each a server with a token of its own, as the step starts them in a job.
-  caches = await startCaches(here, ['acme-ci-turbo', 'acme-ci-turbo-trusted']);
-  const [sharedPort, trustedPort] = [await freePort(), await freePort()];
-  await caches.serve('acme-ci-turbo', sharedPort, 'a-shared-token');
-  trustedLog = await caches.serve('acme-ci-turbo-trusted', trustedPort, 'a-trusted-token');
-  shared = { PLX_TURBO_SHARED: `http://127.0.0.1:${sharedPort}`, PLX_TURBO_SHARED_TOKEN: 'a-shared-token' };
-  trusted = { PLX_TURBO_TRUSTED: `http://127.0.0.1:${trustedPort}`, PLX_TURBO_TRUSTED_TOKEN: 'a-trusted-token' };
-  // The ssh of a deploy: every line it is given runs here, with bash.
-  const bin = join(here, 'bin');
-  mkdirSync(bin);
-  writeFileSync(
-    join(bin, 'ssh'),
-    '#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = -O ] && exit 0; done\nwhile [ "$1" != -- ]; do shift; done; shift\nexec bash -c "$1"\n',
-  );
-  chmodSync(join(bin, 'ssh'), 0o755);
-  env = {
-    GITHUB_ACTIONS: 'true',
-    // A job announces only the cache it starts.
-    PLX_TURBO_SHARED: '',
-    PLX_TURBO_TRUSTED: '',
-    PLAYWRIGHT_BROWSERS_PATH: BROWSERS,
-    IMAGE_PREFIX: `${registry}/acme`,
-    BUILDKIT_HOST: '',
-    PATH: `${bin}:${process.env.PATH}`,
-  };
-  port = await freePort();
-
-  const repo = await born(join(here, 'web'), ['repo-turbo'], { tenant: 'acme' });
-  await born(join(repo, 'apps', 'web'), ['app-nextjs'], { name: '@acme/web', profile: 'stateless' });
-  await born(join(repo, 'e2e', 'web'), ['e2e-playwright'], { app: '@acme/web' });
-  // A second suite of web: the template names a suite's package after its app, so this one is renamed.
-  await born(join(repo, 'e2e', 'web2'), ['e2e-playwright'], { app: '@acme/web' });
-  const second = join(repo, 'e2e', 'web2', 'package.json');
-  writeFileSync(second, readFileSync(second, 'utf8').replace('"@acme/web-e2e"', '"@acme/web-e2e2"'));
-  await born(join(repo, 'apps', 'site'), ['app-nextjs'], { name: '@acme/site', profile: 'stateless' });
-  // Where the app deploys in staging: the operations repo's inventory, as the plan reads it.
-  put(here, {
-    'operations/inventory/host_vars/app-host.yml':
-      'plexus_deploy_target: ssh://deploy@app-host\nplexus_apps:\n  - name: web\n    environment: staging\n',
-  });
-  await relock(repo);
-  await gitOk(repo, 'add', '-A');
-  await gitOk(repo, 'commit', '--no-verify', '-q', '-m', 'born');
-  origin = join(here, 'origin.git');
-  await gitOk(here, 'clone', '-q', '--bare', repo, origin);
-});
-
-after(async () => {
-  for (const dir of deployments) await tryRun('docker', ['compose', 'down', '--volumes'], dir);
-  if (container) await tryRun('docker', ['rm', '-f', container], here);
-  for (const tag of ['web', 'site'])
-    await tryRun('sh', ['-c', `docker image ls -q '${registry}/acme/${tag}' | xargs -r docker image rm -f`], here);
-  await caches?.stop();
-  await close();
-});
 
 let jobs = 0;
-/** A fresh clone of the origin at `sha`, named as the forge's repo, its tools installed: the checkout of one job. */
-async function checkout(sha: string): Promise<string> {
-  const dir = join(here, 'jobs', String(jobs++));
-  await gitOk(here, 'clone', '-q', origin, dir);
-  await gitOk(dir, 'checkout', '-q', sha);
+
+/**
+ * The job repo of on_push.yml on a push of `sha`: its steps as the job's checkout lists them, in their order, each
+ * as the forge would run it. A failed step skips the steps after it, except those whose condition holds.
+ */
+async function repoJob(sha: string): Promise<{ job: string; done: Done[]; ok: boolean }> {
+  const job = join(here, 'jobs', String(jobs));
+  // The runner's own directory, outside the checkout, as the forge's is.
+  const temp = join(here, 'runner', String(jobs++));
+  const files = { GITHUB_OUTPUT: join(temp, 'output'), GITHUB_ENV: join(temp, 'env') };
+  /** The job's environment: the world's, the forge's, and what setup handed on. */
+  let jobEnv: Record<string, string> = { ...env, GITHUB_SHA: sha, RUNNER_TEMP: temp };
+  let outputs: Record<string, string> = {};
+  let failed = false;
+  let withMise = false;
+  const done: Done[] = [];
+  const conclusion = (id: string) => done.find((d) => d.step === id)?.conclusion;
+
+  /** The value of one of the expressions a step's environment may hold. */
+  const value = (text: string): string => {
+    const known: Record<string, string | undefined> = {
+      '${{ github.token }}': 'a-job-token',
+      '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}': 'a-service-account-token',
+    };
+    const output = /^\$\{\{ steps\.setup\.outputs\.([\w-]+) \}\}$/.exec(text)?.[1];
+    if (output) return outputs[output] ?? '';
+    const resolved = known[text];
+    if (resolved === undefined) throw new Error(`an expression this file does not stand in for: ${text}`);
+    return resolved;
+  };
+  /** Whether a step runs: by its condition, of the few a workflow may hold, else only where nothing failed. */
+  const runs = (step: Step): boolean => {
+    if (step.if === undefined) return !failed;
+    if (step.if === "${{ failure() && steps.e2e.conclusion == 'failure' }}")
+      return failed && conclusion('e2e') === 'failure';
+    if (step.if === "${{ always() && steps.setup.outputs.joined == 'true' }}") return outputs.joined === 'true';
+    throw new Error(`a condition this file does not stand in for: ${step.if}`);
+  };
+
+  // The first step checks the repo out; the steps are read from that checkout, as the forge reads the workflow.
+  await gitOk(here, 'clone', '-q', origin, job);
+  await gitOk(job, 'checkout', '-q', sha);
   // The team of the caches is owner-repo, from origin's URL (turbow).
-  await gitOk(dir, 'remote', 'set-url', 'origin', 'https://github.com/acme/web.git');
-  await sh('sh', ['-c', 'mise trust -q && mise install -q'], dir);
-  return dir;
+  await gitOk(job, 'remote', 'set-url', 'origin', 'https://github.com/acme/web.git');
+  mkdirSync(temp, { recursive: true });
+  const workflow = parse(readFileSync(join(job, '.github', 'workflows', 'on_push.yml'), 'utf8'));
+  const steps: Step[] = workflow.jobs.repo.steps;
+  assert.match(steps[0]?.uses ?? '', /^actions\/checkout@/);
+  done.push({ step: 'checkout', conclusion: 'success', output: '' });
+
+  for (const step of steps.slice(1)) {
+    const name = step.id ?? step.run ?? step.uses ?? '';
+    if (!runs(step)) {
+      done.push({ step: name, conclusion: 'skipped', output: '' });
+      continue;
+    }
+    let ok = true;
+    let output = '';
+    let artifact: Done['artifact'];
+    if (step.uses?.startsWith('jdx/mise-action@')) {
+      const ran = await tryRun('sh', ['-c', 'mise trust -q && mise install -q'], job, jobEnv);
+      ({ ok, output } = ran);
+      withMise = true;
+    } else if (step.uses?.startsWith('actions/upload-artifact@')) {
+      const { name: artifactName = '', path = '' } = step.with ?? {};
+      artifact = {
+        name: String(artifactName).replace('${{ github.run_attempt }}', '1'),
+        files: upload(job, String(path)),
+      };
+    } else if (step.run) {
+      assert.ok(withMise, `${step.run} runs before mise`);
+      const stepEnv = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, value(v)]));
+      const ran = await tryRun('mise', ['exec', '--', ...step.run.split(' ')], job, {
+        ...jobEnv,
+        ...files,
+        ...stepEnv,
+      });
+      ({ ok, output } = ran);
+      if (step.id === 'setup') {
+        outputs = handed(files.GITHUB_OUTPUT);
+        jobEnv = { ...jobEnv, ...handed(files.GITHUB_ENV) };
+      }
+    } else throw new Error(`a step this file does not stand in for: ${JSON.stringify(step)}`);
+    done.push({ step: name, conclusion: ok ? 'success' : 'failure', output, ...(artifact && { artifact }) });
+    if (!ok) failed = true;
+  }
+  return { job, done, ok: !failed };
 }
 
-/** A command of a job, which must pass; its output. */
-async function step(dir: string, command: string[], extra: Record<string, string> = {}): Promise<string> {
-  const [name = '', ...args] = command;
-  const ran = await tryRun(name, args, dir, { ...env, ...extra });
-  assert.ok(ran.ok, `${command.join(' ')} failed in ${dir}:\n${ran.output}`);
-  return ran.output;
-}
+/** What the step `name` of a job did. */
+const of = (run: { done: Done[] }, name: string): Done => {
+  const found = run.done.find((d) => d.step === name);
+  assert.ok(found, `no step ${name}: ${run.done.map((d) => d.step).join(', ')}`);
+  return found;
+};
 
 /** Turbo's summary of a run, `<cached> of <total>`, one per turbo run in the output. */
 const summaries = (output: string): [number, number][] =>
   [...output.matchAll(/Cached:\s+(\d+) cached, (\d+) total/g)].map((m) => [Number(m[1]), Number(m[2])]);
 
-/** The tasks a Turbo dry run of `task` would run, by id: those whose package has the script. */
-async function planned(dir: string, task: string): Promise<string[]> {
-  const out = await step(dir, ['mise', 'exec', '--', 'turbo', 'run', task, '--dry=json'], shared);
-  const dry = JSON.parse(out.slice(out.indexOf('{')));
-  return dry.tasks
-    .filter((t: { command: string }) => t.command !== '<NONEXISTENT>')
-    .map((t: { taskId: string }) => t.taskId)
-    .sort();
-}
-
-interface Leg {
-  app: string;
-  hash: string;
-  suites: string[];
-  context: string;
-  build: boolean;
-  large: boolean;
-}
-
-interface Run {
-  test: string;
-  plan: { legs: Leg[]; deploys: { app: string; host: string; image: string }[]; environment: string };
-  /** The methods of the plan's requests to the trusted server's artifacts. */
-  asked: string[];
-  /** The output of each large job, by app; where its E2E step failed, the artifact its upload step would make. */
-  large: Record<string, { build: string; e2e: string; failed: boolean; artifact?: { name: string; files: string[] } }>;
-  published: Record<string, { built: boolean; tags: string[]; digest?: string }>;
-  deployed: { healthy: boolean; unchanged?: boolean; live?: string };
-}
-
-/**
- * The pipeline of a push of `sha` to develop: the jobs of on_push, in their order. With `failing`, a large job may
- * fail, and the run ends after the large jobs, since publish needs them all; otherwise every job must pass.
- */
-async function pipeline(sha: string, failing = false): Promise<Run> {
-  const ci = { GITHUB_SHA: sha, GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'develop' };
-  const testJob = await checkout(sha);
-  const test = await step(testJob, ['mise', 'run', 'test'], shared);
-  // The test job needs no built app (§ 1.5 of the verbs), a suite's app included.
-  assert.equal(existsSync(join(testJob, 'apps', 'web', '.next', 'standalone')), false, 'the test job built the app');
-
-  const planned = await checkout(sha);
-  const inventory = join(here, 'operations', 'inventory');
-  const before = trustedLog.length;
-  const planOut = await step(
-    planned,
-    ['mise', 'exec', CRANE, '--', 'plx-ci', '--json', 'plan', '--deploy', '--inventory', inventory],
-    { ...ci, ...trusted },
-  );
-  const asked = artifactMethods(trustedLog.slice(before));
-  const plan = JSON.parse(planOut.slice(planOut.indexOf('{\n')));
-  assert.equal(plan.environment, 'staging');
-
-  const large: Run['large'] = {};
-  for (const leg of (plan.legs as Leg[]).filter((l) => l.large)) {
-    const job = await checkout(sha);
-    const build = await step(job, ['mise', 'run', 'build', leg.app], {
-      ...trusted,
-      NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: KEY,
-    });
-    for (const suite of leg.suites)
-      await step(join(job, suite), ['mise', 'exec', '--', 'pnpm', 'exec', 'playwright', 'install', 'chromium']);
-    const ran = await tryRun('mise', ['run', 'e2e', leg.app], job, { ...env, ...trusted });
-    assert.ok(ran.ok || failing, `mise run e2e ${leg.app} failed in ${job}:\n${ran.output}`);
-    // The upload step, which on the forge runs after a failed E2E step alone; matrix.app is the leg's, the attempt the first.
-    const keep = uploadStep();
-    const artifact = ran.ok
-      ? undefined
-      : {
-          name: keep.name.replace('${{ matrix.app }}', leg.app).replace('${{ github.run_attempt }}', '1'),
-          files: upload(job, keep.path),
-        };
-    large[leg.app] = { build, e2e: ran.output, failed: !ran.ok, artifact };
-  }
-  if (Object.values(large).some((job) => job.failed))
-    return { test, plan, asked, large, published: {}, deployed: { healthy: false } };
-
-  const published: Run['published'] = {};
-  for (const leg of plan.legs as Leg[]) {
-    const job = await checkout(sha);
-    const out = await step(
-      job,
-      ['mise', 'exec', CRANE, '--', 'plx-ci', '--json', 'publish', leg.app, leg.hash, sha, '--context', leg.context],
-      { ...ci, ...(leg.build && leg.context === 'output' ? trusted : {}), NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: KEY },
-    );
-    published[leg.app] = JSON.parse(out.slice(out.indexOf('{\n')));
-  }
-
-  const [target] = plan.deploys;
-  assert.ok(target, planOut);
-  const deployJob = await checkout(sha);
-  // Its name is the compose project's, unique to this run.
-  const appDir = join(here, 'stacks', `${basename(here).toLowerCase()}-web`);
-  mkdirSync(appDir, { recursive: true });
-  if (!deployments.includes(appDir)) deployments.push(appDir);
-  // What the platform playbook writes beside the compose file.
-  writeFileSync(join(appDir, '.env'), `PLEXUS_LOOPBACK_PORT=${port}\n`);
-  const deployOut = await step(deployJob, [
-    'mise',
-    'exec',
-    '--',
-    'plx',
-    '--json',
-    'deploy',
-    target.host,
-    target.app,
-    '--environment',
-    'staging',
-    '--image',
-    target.image,
-    '--app-dir',
-    appDir,
-  ]);
-  const deployed = JSON.parse(deployOut.slice(deployOut.indexOf('{\n')));
-  return { test, plan, asked, large, published, deployed };
-}
-
 /** The digest the registry holds under `ref`. */
-const digestOf = async (ref: string) => (await sh('mise', ['exec', CRANE, '--', 'crane', 'digest', ref], here)).trim();
-
-/** The apps the plan gave a large job. */
-const withJob = (run: Run) => run.plan.legs.filter((l) => l.large).map((l) => l.app);
+const digestOf = async (ref: string) =>
+  JSON.parse(
+    await sh('docker', ['buildx', 'imagetools', 'inspect', '--format', '{{json .Manifest}}', ref], here, {
+      DOCKER_CONFIG: join(here, 'docker-config'),
+    }),
+  ).digest as string;
 
 /** Commits `edit` to a clone of the origin and pushes it; the new commit. */
 async function push(name: string, edit: (dir: string) => void | Promise<void>): Promise<string> {
@@ -325,133 +288,80 @@ async function push(name: string, edit: (dir: string) => void | Promise<void>): 
   return gitOk(clone, 'rev-parse', 'HEAD');
 }
 
-test('check and test build no app, a suite’s app included, and e2e builds the app before its suite', async () => {
-  const dir = await checkout(await gitOk(origin, 'rev-parse', 'HEAD'));
-  await step(dir, ['mise', 'run', 'install']);
-  for (const task of ['check', 'test']) assert.ok(!(await planned(dir, task)).includes('@acme/web#build'), task);
-  assert.deepEqual(await planned(dir, 'e2e'), ['@acme/web#build', '@acme/web-e2e#e2e', '@acme/web-e2e2#e2e']);
-});
-
-let first: Run;
+const VERBS = ['mise run test', 'mise run build', 'mise run e2e'];
 let firstSha = '';
+const hashes: Record<string, string> = {};
 
-test('the first run gives both apps a large job, publishes each image from the output it built, and deploys web healthy', async () => {
+test('the first run passes every step of the job repo, setup handing the key on, and pushes each app’s image under build-<hash> and the commit', async () => {
+  put(here, { 'docker-config/config.json': {} });
   firstSha = await gitOk(origin, 'rev-parse', 'HEAD');
-  first = await pipeline(firstSha);
-  assert.deepEqual(withJob(first), ['site', 'web']);
-  const web = first.plan.legs.find((l) => l.app === 'web');
-  assert.deepEqual(web && { ...web, hash: '' }, {
-    app: 'web',
-    hash: '',
-    runner: 'ubuntu-latest',
-    suites: ['e2e/web', 'e2e/web2'],
-    context: 'output',
-    build: true,
-    large: true,
-  });
-  assert.match(first.large.web?.e2e ?? '', /\d+ passed \(/, 'the suite ran');
-  for (const app of ['web', 'site']) {
-    assert.equal(first.published[app]?.built, true, app);
-    const image = `${registry}/acme/${app}`;
-    const hash = first.plan.legs.find((l) => l.app === app)?.hash;
-    const digest = await digestOf(`${image}:build-${hash}`);
-    assert.equal(await digestOf(`${image}:${firstSha}`), digest, `${app}: build-<hash> and the commit are one image`);
-    assert.equal(first.published[app]?.digest, digest);
-  }
-  assert.deepEqual(first.plan.deploys, [
-    { app: 'web', host: 'ssh://deploy@app-host', image: `${registry}/acme/web:${firstSha}` },
-  ]);
-  assert.equal(first.deployed.healthy, true, JSON.stringify(first.deployed));
-  assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 200);
-  // The plan only asks: HEAD requests, no artifact read or written.
-  assert.ok(first.asked.length > 0, 'the plan asked the trusted server');
-  assert.deepEqual([...new Set(first.asked)], ['HEAD']);
-});
-
-test('a second run on the same content gives no app a large job, runs no task and builds no image, and the deploy leaves web running', async () => {
-  const sha = await push('push-2', () => {});
-  const again = await pipeline(sha);
-  assert.deepEqual(withJob(again), []);
-  assert.deepEqual([...new Set(again.asked)], ['HEAD']);
-  const runs = summaries(again.test);
-  assert.ok(runs.length > 0, again.test);
-  for (const [cached, total] of runs) assert.equal(cached, total, `the test job runs a task:\n${again.test}`);
-  for (const app of ['web', 'site']) assert.equal(again.published[app]?.built, false, app);
-  assert.equal(
-    await digestOf(`${registry}/acme/web:${sha}`),
-    await digestOf(`${registry}/acme/web:${firstSha}`),
-    'the new commit tags the image there',
+  const run = await repoJob(firstSha);
+  const failure = run.done.find((d) => d.conclusion === 'failure');
+  assert.ok(run.ok, `${failure?.step} failed:\n${failure?.output}`);
+  assert.deepEqual(
+    run.done.map((d) => [d.step, d.conclusion]),
+    [
+      ['checkout', 'success'],
+      ['jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92', 'success'],
+      ['setup', 'success'],
+      ['mise run test', 'success'],
+      ['mise run build', 'success'],
+      ['e2e', 'success'],
+      ['actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9', 'skipped'],
+      ['mise run publish', 'success'],
+    ],
   );
-  assert.equal(again.deployed.healthy, true);
-  assert.equal(again.deployed.unchanged, true, JSON.stringify(again.deployed));
-});
-
-test('a change to a spec alone gives exactly web a large job, which runs its suite and no build, and builds no image', async () => {
-  const sha = await push('push-3', (dir) => {
-    const spec = join(dir, 'e2e', 'web', 'specs', 'home.spec.ts');
-    writeFileSync(spec, `${readFileSync(spec, 'utf8')}// a spec edited, and nothing else\n`);
-  });
-  const run = await pipeline(sha);
-  assert.deepEqual(withJob(run), ['web']);
-  assert.equal(run.plan.legs.find((l) => l.app === 'web')?.hash, first.plan.legs.find((l) => l.app === 'web')?.hash);
-  for (const [cached, total] of summaries(run.large.web?.build ?? ''))
-    assert.equal(cached, total, run.large.web?.build);
-  assert.match(run.large.web?.e2e ?? '', /\d+ passed \(/, 'the suite ran again');
-  for (const app of ['web', 'site']) assert.equal(run.published[app]?.built, false, app);
-  assert.equal(run.deployed.unchanged, true, JSON.stringify(run.deployed));
-});
-
-test('a change to site alone gives exactly site a large job, and publish builds its image', async () => {
-  const sha = await push('push-4', (dir) => {
-    const page = join(dir, 'apps', 'site', 'src', 'app', 'page.tsx');
-    writeFileSync(page, `${readFileSync(page, 'utf8')}// site edited, and nothing else\n`);
-  });
-  const run = await pipeline(sha);
-  assert.deepEqual(withJob(run), ['site']);
-  assert.equal(run.published.site?.built, true);
-  assert.equal(run.published.web?.built, false);
-  assert.equal(run.deployed.unchanged, true, JSON.stringify(run.deployed));
-});
-
-test('a change to a spec of web’s second suite alone gives web a large job, which runs both suites', async () => {
-  const sha = await push('push-5', (dir) => {
-    const spec = join(dir, 'e2e', 'web2', 'specs', 'home.spec.ts');
-    writeFileSync(spec, `${readFileSync(spec, 'utf8')}// the second suite's spec edited, and nothing else\n`);
-  });
-  const run = await pipeline(sha);
-  assert.deepEqual(withJob(run), ['web']);
-  assert.equal([...(run.large.web?.e2e ?? '').matchAll(/\d+ passed \(/g)].length, 2, 'both suites ran');
-  for (const app of ['web', 'site']) assert.equal(run.published[app]?.built, false, app);
-  assert.equal(run.deployed.unchanged, true, JSON.stringify(run.deployed));
-});
-
-test('a failed suite fails its large job, which keeps the failed suites’ results, one artifact per app, and nothing is published', async () => {
-  /** A spec that fails, as its suite's own. */
-  const failing = (what: string) =>
-    `import { expect, test } from '@playwright/test';\n\ntest('${what}', async ({ page }) => {\n  await page.goto('/');\n  await expect(page.getByRole('heading', { level: 1 })).toHaveText('not the name of the app');\n});\n`;
-  const sha = await push('push-6', async (dir) => {
-    put(dir, { 'e2e/web2/specs/fails.spec.ts': failing('the second suite of web fails') });
-    // site's first suite, which fails.
-    await born(join(dir, 'e2e', 'site'), ['e2e-playwright'], { app: '@acme/site' });
-    put(dir, { 'e2e/site/specs/fails.spec.ts': failing('the suite of site fails') });
-    await relock(dir);
-  });
-  const run = await pipeline(sha, true);
-  assert.deepEqual(withJob(run), ['site', 'web']);
-  assert.deepEqual(run.published, {}, 'publish needs every large job');
-  const { name, path } = uploadStep();
-  assert.equal(path, 'e2e/*/test-results/');
-  for (const [app, suite] of [
-    ['web', 'web2'],
-    ['site', 'site'],
-  ] as const) {
-    const job = run.large[app];
-    assert.equal(job?.failed, true, `${app}: ${job?.e2e}`);
-    assert.match(job?.e2e ?? '', /\d+ failed/, app);
-    const artifact = job?.artifact;
-    assert.equal(artifact?.name, `e2e-${app}-attempt-1`, name);
-    // Only the failed suite's results, under its directory name; what the passed suite of web left is hidden.
-    assert.ok((artifact?.files.length ?? 0) > 0, `${app}: nothing to keep`);
-    for (const file of artifact?.files ?? []) assert.ok(file.startsWith(`${suite}/test-results/`), `${app}: ${file}`);
+  assert.match(of(run, 'e2e').output, /\d+ passed \(/, 'the suites ran');
+  const publish = of(run, 'mise run publish').output;
+  for (const app of ['web', 'site']) {
+    const image = `${registry}/acme/${app}`;
+    const hash = new RegExp(`${image}:build-(\\w+) is missing, building it`).exec(publish)?.[1];
+    assert.ok(hash, `${app} was not built:\n${publish}`);
+    hashes[app] = hash;
+    assert.equal(await digestOf(`${image}:${firstSha}`), await digestOf(`${image}:build-${hash}`), app);
   }
+  // The key the vault holds reached the build, through setup's output alone, and lies in the output it left.
+  const manifest = join(run.job, 'apps', 'web', '.next', 'standalone', 'apps', 'web', '.next', 'server');
+  assert.equal(JSON.parse(readFileSync(join(manifest, 'server-reference-manifest.json'), 'utf8')).encryptionKey, KEY);
+});
+
+test('a second run on the same content replays check, test, build and e2e, and only tags each image with its commit', async () => {
+  const sha = await push('push-2', () => {});
+  const run = await repoJob(sha);
+  const failure = run.done.find((d) => d.conclusion === 'failure');
+  assert.ok(run.ok, `${failure?.step} failed:\n${failure?.output}`);
+  for (const verb of VERBS) {
+    const output = of(run, verb === 'mise run e2e' ? 'e2e' : verb).output;
+    const runs = summaries(output);
+    assert.ok(runs.length > 0, `${verb}:\n${output}`);
+    for (const [cached, total] of runs) assert.equal(cached, total, `${verb} ran a task:\n${output}`);
+  }
+  assert.equal(summaries(of(run, 'mise run test').output).length, 2, 'test runs check first');
+  const publish = of(run, 'mise run publish').output;
+  assert.doesNotMatch(publish, /building it|buildx build/);
+  for (const app of ['web', 'site']) {
+    const image = `${registry}/acme/${app}`;
+    assert.match(publish, new RegExp(`${image}:build-${hashes[app]} is there already, tagging it ${sha}`));
+    assert.equal(await digestOf(`${image}:${sha}`), await digestOf(`${image}:${firstSha}`), app);
+  }
+});
+
+test('where a suite fails, the step after e2e keeps that suite’s results alone, and publish does not run', async () => {
+  const sha = await push('push-3', (dir) => {
+    put(dir, {
+      'e2e/web2/specs/fails.spec.ts': `import { expect, test } from '@playwright/test';\n\ntest('the second suite of web fails', async ({ page }) => {\n  await page.goto('/');\n  await expect(page.getByRole('heading', { level: 1 })).toHaveText('not the name of the app');\n});\n`,
+    });
+  });
+  const run = await repoJob(sha);
+  assert.equal(run.ok, false);
+  const e2e = of(run, 'e2e');
+  assert.equal(e2e.conclusion, 'failure', e2e.output);
+  assert.match(e2e.output, /\d+ failed/);
+  const kept = of(run, 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9');
+  assert.equal(kept.conclusion, 'success');
+  assert.equal(kept.artifact?.name, 'e2e-attempt-1');
+  // Only the failed suite's results, under its directory name; what the passed suite of web left is hidden.
+  assert.ok((kept.artifact?.files.length ?? 0) > 0, 'nothing to keep');
+  for (const file of kept.artifact?.files ?? []) assert.ok(file.startsWith('web2/test-results/'), file);
+  assert.equal(of(run, 'mise run publish').conclusion, 'skipped');
 });

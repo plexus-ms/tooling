@@ -39,14 +39,20 @@ export { filesWithConflictMarkers, hasConflictMarkers, hasUnmergedEntries } from
 export { type Consumer, expectedBranch, findRepos } from './consumers.ts';
 export { Context, type Options } from './context.ts';
 export {
+  type AppOutcome,
   type Deploy,
   type DeployOptions,
   defaultAppDir,
   deploy,
+  deployEnvironment,
+  describeDeploy,
+  type EnvironmentDeploy,
+  type EnvironmentOptions,
+  imagePrefix,
+  imageRef,
   q as shellQuote,
   renderCommitSha,
   renderCompose,
-  renderDisplayVersion,
   type Shown,
 } from './deploy.ts';
 export {
@@ -57,6 +63,7 @@ export {
   deployLegs,
   deploymentSlug,
   type EnvironmentTargets,
+  environmentOf,
   type InventoryFile,
   parseInventoryFile,
   readDeployTargets,
@@ -210,6 +217,7 @@ export {
 } from './sync.ts';
 export { type SiteResult, type SitesStep, type Take, type Taken, takeVersion } from './take.ts';
 export { templatesRoot } from './templatesRoot.ts';
+export { writeVersionFiles } from './templateVersion.ts';
 export {
   type Link,
   linksOf,

@@ -15,9 +15,12 @@ uv = "latest"
 ansible = { version = "latest", uvx = true }
 # The plx pins are written with each Plexus version, never by the update bot (§ 1 PLX-Updates);
 # allow_low_downloads only waives npm's young-package heuristics.
-"npm:@plexus-ms/cli" = { version = "0.134.1", allow_low_downloads = true }
-{%- if ci_strategy == 'hybrid' %}
-"npm:@plexus-ms/cli-ci" = { version = "0.134.1", allow_low_downloads = true }
+"npm:@plexus-ms/cli" = { version = "{{ _plexus_version }}", allow_low_downloads = true }
+{%- if housekeeping %}
+"npm:@plexus-ms/cli-ci" = { version = "{{ _plexus_version }}", allow_low_downloads = true }
+{%- endif %}
+{%- if ci_jobs_strategy == 'byom' %}
+terraform = "1.17.2" # the runner hosts' root, ci/
 {%- endif %}
 
 [hooks]
@@ -37,11 +40,25 @@ description = "The infrastructure layer under the hosts (PLX-Infrastructure): hy
 run = './ansible-playbookw infrastructure.yml'
 
 {% endif -%}
-{% if ci_strategy != 'github' -%}
-[tasks.ci]
-depends = ["collections"]
-description = "The tenant's CI capacity (§ 8 PLX-Delivery): the runner host and its slots; --tags for a part"
-run = './ansible-playbookw ci.yml'
+{% if ci_jobs_strategy == 'byom' -%}
+[tasks.ci-hosts]
+description = "The tenant's runner hosts, created and destroyed by Terraform: the hosts of ci/hosts.auto.tfvars; init, plan and apply follow --, as in `mise ci-hosts -- plan`"
+run = 'ci/terraformw'
+
+[tasks.check-ci-hosts]
+description = "Format and validation of the Terraform root ci/, against the module of its Plexus version"
+hide = true
+run = [
+    'terraform -chdir=ci fmt -check -diff',
+    # Validate first; init contacts the registry, so it runs only where validate says the root is not set up as the files
+    # ask (a new version moved the module, the lock moved past the providers), and a real error is shown as itself.
+    '''
+    shown=$(terraform -chdir=ci validate 2>&1) && { printf '%s\n' "$shown"; exit 0; }
+    printf '%s\n' "$shown" | grep -Eq 'terraform init|there is no package for' || { printf '%s\n' "$shown" >&2; exit 1; }
+    printf 'validate asks for init:\n%s\n' "$shown" >&2
+    terraform -chdir=ci init -backend=false -input=false && terraform -chdir=ci validate
+    ''',
+]
 
 {% endif -%}
 [tasks.dev]
@@ -54,6 +71,11 @@ description = "No-op: an operations repo produces no artifact; third-party apps 
 usage = 'arg "[name]" hide=#true'
 run = 'echo "build: nothing to build in an operations repo"'
 
+[tasks.publish]
+description = "No-op: an operations repo publishes nothing"
+usage = 'arg "[name]" hide=#true'
+run = 'echo "publish: nothing to publish from an operations repo"'
+
 [tasks.lint]
 description = "Formatting of the text files: no trailing whitespace, one final newline, one kind of line ending"
 usage = '''
@@ -63,7 +85,7 @@ arg "<paths>" var=#true default="." help="Files or directories to lint (defaults
 # hk's own fixers, so that lint needs no tool beyond the pinned ones.
 run = '''
 eval "set -- $usage_paths"
-files=$(git ls-files --cached --others --exclude-standard -- "$@" | grep -E '\.(ya?ml|toml|md|json|cfg|pkl|env|j2|sh)$|(^|/)ansible-playbookw$' || true)
+files=$(git ls-files --cached --others --exclude-standard -- "$@" | grep -E '\.(ya?ml|toml|md|json|cfg|pkl|env|j2|sh)$|(^|/)(ansible-playbook|terraform)w$' || true)
 [ -n "$files" ] || exit 0
 status=0
 for fixer in trailing-whitespace end-of-file-fixer mixed-line-ending; do
@@ -80,12 +102,12 @@ usage = 'arg "[name]" hide=#true'
 run = [
     'mise run lint',
     'plx doctor',
+{%- if ci_jobs_strategy == 'byom' %}
+    'mise run check-ci-hosts',
+{%- endif %}
     'ansible-playbook --syntax-check platform.yml',
 {%- if infrastructure %}
     'ansible-playbook --syntax-check infrastructure.yml',
-{%- endif %}
-{%- if ci_strategy != 'github' %}
-    'ansible-playbook --syntax-check ci.yml',
 {%- endif %}
 ]
 

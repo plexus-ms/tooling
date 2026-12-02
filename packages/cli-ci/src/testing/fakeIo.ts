@@ -8,15 +8,6 @@ export type Tree = { [name: string]: string | Tree };
 
 export type FakeExec = (cwd: string, args: string[], input?: string, env?: NodeJS.ProcessEnv) => string | undefined;
 
-/** What the forge's registry answers for a manifest it does not hold, as crane reports it. */
-export function notThere(): never {
-  throw new ExecError(
-    'crane',
-    1,
-    'Error: GET https://ghcr.io/v2/o/a/manifests/t: MANIFEST_UNKNOWN: manifest unknown\n',
-  );
-}
-
 /** `git` answers git calls; `other` answers any other command, by name. */
 export function fakeIo(tree: Tree, git: FakeExec = () => undefined, other: Record<string, FakeExec> = {}): Io {
   const at = (path: string): Tree | string | undefined =>

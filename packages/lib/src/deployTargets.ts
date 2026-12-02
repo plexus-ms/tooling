@@ -7,7 +7,7 @@
 // `environment` (`production` when absent). The verb maps every deployment,
 // an app in an environment, of a file that names a target to that target. A
 // deployment whose file carries no target is left out of the map, so the app
-// has no target in that environment, and `plx-ci plan` deploys nothing for
+// has no target in that environment, and `plx deploy` deploys nothing for
 // it. `--apps` asks for the apps a platform repo holds itself and is
 // stricter: an app under <dir> whose record in the environment sits in a
 // file without a target is an error that names the app and the file, since
@@ -16,6 +16,9 @@
 // same app may have one record per environment, on the same VM or on two;
 // the same app in the same environment declared in two files that both name
 // a target has no one place to deploy to, and that is an error, never a pick.
+//
+// `environmentOf` is the one place that says which environment a branch deploys
+// into, for `plx` and `plx-ci`.
 //
 //   plx deploy-targets [inventory]                    # {"app": {"production": "ssh://...", "staging": "ssh://..."}, ...}
 //   plx deploy-targets --environment production [inventory] # {"app": "ssh://...", ...}, one environment, flat
@@ -29,6 +32,19 @@ const VARS_DIRS = ['group_vars', 'host_vars'];
 
 /** The environment a record without one is in. */
 export const DEFAULT_ENVIRONMENT = 'production';
+
+/**
+ * The environment a run deploys into (§ 3 PLX-Delivery): `given` when the
+ * caller stands in for an environment branch, else main is production and
+ * develop is staging, on a push or a run by hand; anything else, a pull
+ * request among it, deploys nowhere (the empty string). The one place the
+ * rule is written, for `plx` and `plx-ci`.
+ */
+export function environmentOf(event: string, ref: string, given = ''): string {
+  if (given) return given;
+  if (event !== 'push' && event !== 'workflow_dispatch') return '';
+  return ref === 'main' ? DEFAULT_ENVIRONMENT : ref === 'develop' ? 'staging' : '';
+}
 
 /** App name → environment → deploy target. */
 export type DeployTargets = Record<string, Record<string, string>>;

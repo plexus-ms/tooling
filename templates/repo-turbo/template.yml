@@ -32,12 +32,35 @@ questions:
 
   ci_strategy:
     type: str
-    help: "Where the CI jobs run (§ 8 PLX-Delivery): github, the forge's runners; on-prem, container slots on runner hosts of the tenant's own for every job; hybrid, slots for the small and medium jobs and a throwaway cloud instance for each app's e2e job"
+    help: "Where the CI jobs run (§ 8 PLX-Delivery): github, the forge's runners; byom, the slots of runner hosts of the tenant's own, a job that runs the repo's code on a repo slot and one that deploys on a delivery slot"
     default: github
+    # on-prem and hybrid stay for one more version as old names of byom, which every file renders them as; the
+    # issues labelled Contraction track their removal.
     choices:
       - github
+      - byom
       - on-prem
       - hybrid
+
+  # What the jobs run under, a strategy of the two that exist: never asked, so in no marker and no answers. The
+  # old names of byom are mapped here and nowhere else. It stays for one version; the issues labelled Contraction
+  # track its removal.
+  ci_jobs_strategy:
+    type: str
+    when: false
+    default: "{{ 'byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy }}"
+    # A person's value would be a second override beside the repo variable CI_STRATEGY, the only one (§ 7.1), so any
+    # value but the default is refused.
+    validator: "{% if ci_jobs_strategy != ('byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy) %}follows ci_strategy and is never answered{% endif %}"
+
+  # The node the repo's mise.toml pins and the job deploy installs: never asked, so in no marker and no answers, and
+  # written once here for both files. A person's value would move one pin away from the other, so none is accepted.
+  # The operations repo and the Dockerfiles keep their own node versions.
+  node_version:
+    type: str
+    when: false
+    default: "24"
+    validator: "{% if node_version != '24' %}is the template's and never answered{% endif %}"
 
   ci_overlay:
     type: str
@@ -48,24 +71,11 @@ questions:
     default: none
     when: "{{ not publishes_packages }}"
 
-  alerts_email:
-    type: str
-    help: "Hybrid strategy: the address mailed when an instance misses its boot and is kept (empty: no mail); a fact, so an answer here and never a vault item"
-    default: ""
-    when: "{{ not publishes_packages and ci_strategy == 'hybrid' }}"
-
-  display_versions:
+  ci_service_account:
     type: bool
-    help: "Do the apps show a display version (PLX-Releases)? A production release that changes an app then cuts a version tag, MAJOR.MINOR, with a GitHub Release, and every deploy hands the app its display version; the repo's PLEXUS.md states the major"
-    default: false
+    help: "Do the workflows hand their jobs the service account token of the vault <tenant>-ci (§ 8 PLX-Delivery)? No for a repo whose jobs all run on slots of a runner host, which read the vault through its Connect server; the workflows then do not mention the token"
+    default: true
     when: "{{ not publishes_packages }}"
-
-  major:
-    type: int
-    help: "The major of the display version the next production release cuts (PLX-Releases), MAJOR.MINOR; the minor counts up by itself, and a human raises the major in the pull request that warrants it"
-    default: 1
-    validator: "{% if major < 1 %}A major, 1 or higher{% endif %}"
-    when: "{{ display_versions and not publishes_packages }}"
 
   postgres:
     type: str
@@ -78,6 +88,16 @@ questions:
       part in parts %}{% if part == '' or (part | length > 1 and part[0] == '0') %}x{% endif %}{% for c in part %}{% if c
       not in '0123456789' %}x{% endif %}{% endfor %}{% endfor %}{% endset %}{% if bad %}An exact version, major and
       minor, as in 18.6, or empty{% endif %}{% endif %}
+
+  turbo_cache_host:
+    type: str
+    help: "The runner host that serves the tenant's two Turbo remote caches on its overlay (§ 8 PLX-Delivery), by name or address, as in ci-cache.example.internal; empty: none, and the verbs run without a remote cache where no slot names its own"
+    default: ""
+    # A name or an IPv4 address as string tests, since the engine has no regex; turbow adds the scheme and the ports.
+    validator: >-
+      {% if turbo_cache_host %}{% set bad %}{% for c in turbo_cache_host %}{% if c not in
+      'abcdefghijklmnopqrstuvwxyz0123456789.-' %}x{% endif %}{% endfor %}{% endset %}{% if bad %}A host name or IPv4
+      address, as in ci-cache.example.internal, or empty{% endif %}{% endif %}
 
 policies:
   # The marker is born once: its body is the repo's own prose, which an update would conflict with, and

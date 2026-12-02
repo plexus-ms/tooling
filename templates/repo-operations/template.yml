@@ -19,12 +19,26 @@ questions:
 
   ci_strategy:
     type: str
-    help: "Where the tenant's CI jobs run (§ 8 PLX-Delivery), the same answer as its app repos': github, the forge's runners; on-prem, container slots on runner hosts of the tenant's own; hybrid, slots for the small and medium jobs and throwaway cloud instances for the large ones, whose daily sweep this repo mounts; on-prem and hybrid add ci.yml, the mount of plexus.ci.playbook for the runner host"
+    help: "Where the tenant's CI jobs run (§ 8 PLX-Delivery), the same answer as its app repos': github, the forge's runners; byom, the slots of runner hosts of the tenant's own, which adds the Terraform root ci/ and the task ci-hosts that creates and destroys them; leaving byom removes ci/main.tf but not the hosts, so destroy them first"
     default: github
+    # on-prem and hybrid stay for one more version as old names of byom, which every file renders them as; the
+    # issues labelled Contraction track their removal.
     choices:
       - github
+      - byom
       - on-prem
       - hybrid
+
+  # What the jobs run under, a strategy of the two that exist: never asked, so in no marker and no answers. The
+  # old names of byom are mapped here and nowhere else. It stays for one version; the issues labelled Contraction
+  # track its removal.
+  ci_jobs_strategy:
+    type: str
+    when: false
+    default: "{{ 'byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy }}"
+    # A person's value would be a second override beside the repo variable CI_STRATEGY, the only one (§ 7.1), so any
+    # value but the default is refused.
+    validator: "{% if ci_jobs_strategy != ('byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy) %}follows ci_strategy and is never answered{% endif %}"
 
   ci_overlay:
     type: str
@@ -34,16 +48,26 @@ questions:
       - netbird
     default: none
 
+  # Stays for the transition of the consumers that have not migrated; the issues labelled Contraction track its
+  # removal.
+  housekeeping:
+    type: bool
+    help: "Does the operations repo mount the daily sweep of the throwaway instances that the pipelines of an earlier version launched (§ 8 PLX-Delivery)? For a tenant in transition, off by default; a repo that answered hybrid is taken to have it on"
+    default: "{{ ci_strategy == 'hybrid' }}"
+
   alerts_email:
     type: str
-    help: "Hybrid strategy: the address the daily sweep mails when it removes an instance or a kept one is still there (empty: no mail); a fact, so an answer here and never a vault item"
+    help: "The address the daily sweep mails when it removes an instance or a kept one is still there (empty: no mail); a fact, so an answer here and never a vault item"
     default: ""
-    when: "{{ ci_strategy == 'hybrid' }}"
+    when: "{{ housekeeping }}"
 
 policies:
   # The marker is born once: its body is the repo's own prose, which an update would conflict with, and
   # its frontmatter is plx's.
   PLEXUS.md.jinja: born-once
+  # The state's place and the hosts are the tenant's facts: created once, never re-synced, never deleted.
+  "{% if ci_jobs_strategy == 'byom' %}ci{% endif %}/backend.tf": born-once
+  "{% if ci_jobs_strategy == 'byom' %}ci{% endif %}/hosts.auto.tfvars": born-once
 
 birth:
   - [git, init]

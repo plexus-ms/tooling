@@ -10,10 +10,9 @@
 // CI, or the operations repo for third-party software the tenant merely
 // operates. The run shape, apps/<app>/docker/compose.yaml (or
 // apps/<app>/compose.yaml), is read from there, rendered with the concrete
-// image ref in place of ${PLEXUS_DEPLOYMENT_IMAGE} (and, where they are given
-// and the file uses them, the display version in place of
-// ${PLEXUS_DISPLAY_VERSION} and the commit sha in place of
-// ${PLEXUS_COMMIT_SHA}, so a rollback restores the ones it showed),
+// image ref in place of ${PLEXUS_DEPLOYMENT_IMAGE} (and, where it is given
+// and the file uses it, the commit sha in place of ${PLEXUS_COMMIT_SHA}, so a
+// rollback restores the one it showed),
 // staged on the host, and swapped into place only once pull and migrate
 // have succeeded, so the compose file on the host always names the image it
 // serves, and a failed deploy leaves the host exactly as it was. Three files in the app dir, one writer
@@ -39,34 +38,64 @@
 // ref; the file is then placed as is. Where the host already serves the same
 // file with `web` running and healthy, with or without a ref, the verb ends
 // there: nothing is pulled, migrated or restarted. A ref other than the live
-// one that names the very image `web` runs counts as the same: a release
+// one that names the very image `web` runs counts as the same: a push
 // tags every app's image with its commit, an unchanged app's among them, and
-// restarting it for a new tag would restart every app on every release.
-// The display version and the commit sha change with every release too, so
-// neither restarts anything alone: an app whose image and run shape are the
-// ones live keeps the file it serves, and with it the display version and the
-// commit sha it was last started with (PLX-Releases).
+// restarting it for a new tag would restart every app on every push.
+// The commit sha changes with every push too, so it restarts nothing
+// alone: an app whose image and run shape are the ones live keeps the file it
+// serves, and with it the commit sha it was last started with.
+//
+// Two forms. One app, by hand or from the operations repo, as above: the host,
+// the app and the image are given. A whole repo, in one environment, from the
+// pipeline of an app repo (`deployEnvironment`):
+//
+//   the environment: given, or from the branch (`environmentOf`)
+//   → the apps: the directories under apps/ of the checkout
+//   → each one's deploy target: the record of the app in that environment in
+//     the operations repo's inventory (deployTargets.ts); an app with no
+//     record is named in one line and is no failure; one whose record sits in
+//     a file without a target is a failure that names the app and the file
+//   → the commit: given, or the checkout's HEAD; each app's image is
+//     `<prefix>/<app>:<commit>` (PLX-App), the whole contract with `publish`:
+//     nothing else is passed in, and the app is handed the commit
+//   → every app deploys as above, all at once, each in a Context of its own:
+//     its narration is buffered and written as one block, under a line that
+//     names the app and its target, when its deploy ends; so no two apps'
+//     lines meet (-vv, whose subprocess output no buffer holds, is capped at -v)
+//   → the last lines, one per app in the order of the names: `✓` or `✗`, the
+//     app, and the image live or why not; the run fails if any app failed,
+//     and an app's failure, a throw among it, stops no other.
 //
 //   plx deploy deploy@1.2.3.4 website --image ghcr.io/org/website:<sha>
 //   plx deploy deploy@1.2.3.4 website --environment staging --image …   # into /opt/stacks/website-staging
 //   plx -n deploy deploy@host beszel          # the ssh lines it would run
+//   plx deploy --environment staging --inventory ../ops/inventory   # every app of the checkout
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Writable } from 'node:stream';
 import { parseDocument, visit } from 'yaml';
 import {
   COMMIT_SHA_PLACEHOLDER,
-  DISPLAY_VERSION_PLACEHOLDER,
   declaresHealthcheck,
   healthcheckOf,
   IMAGE_PLACEHOLDER,
   type Mapping,
   parseCompose,
 } from './compose.ts';
-import type { Context } from './context.ts';
-import { DEFAULT_ENVIRONMENT, deploymentSlug } from './deployTargets.ts';
+import { Context } from './context.ts';
+import {
+  DEFAULT_ENVIRONMENT,
+  deployLegs,
+  deploymentSlug,
+  readInventory,
+  recordsWithoutTarget,
+  selectDeployTargets,
+  targetsIn,
+  untargetedError,
+} from './deployTargets.ts';
 import { run } from './effects.ts';
-import { orAbsent } from './io.ts';
+import { detailOf, orAbsent } from './io.ts';
 import { UsageError } from './version.ts';
 
 export interface DeployOptions {
@@ -75,8 +104,6 @@ export interface DeployOptions {
   app: string;
   /** The image ref to pin; empty or absent for a third-party app whose file pins its own. */
   image?: string;
-  /** The string the app shows as its version, pinned in place of ${PLEXUS_DISPLAY_VERSION}; empty or absent leaves the file to compose. */
-  displayVersion?: string;
   /** The commit the deployment is started from, a full hash, pinned in place of ${PLEXUS_COMMIT_SHA}; empty or absent leaves the file to compose. */
   commitSha?: string;
   /** Looks at the app container's health status, two seconds apart. */
@@ -97,9 +124,7 @@ export interface Deploy {
   /** The compose file read, relative to the checkout. */
   compose: string;
   image?: string;
-  /** The display version the deployment shows at the end: the one pinned, or the one kept where nothing was restarted. */
-  displayVersion?: string;
-  /** The commit sha the deployment shows at the end, pinned or kept likewise. */
+  /** The commit sha the deployment shows at the end: the one pinned, or the one kept where nothing was restarted. */
   commitSha?: string;
   /** The image that was live before, from the running container. */
   previous?: string;
@@ -112,6 +137,13 @@ export interface Deploy {
 }
 
 const INCOMING = '.incoming';
+
+/**
+ * A variable compose would interpolate that the verb pins no more, in either
+ * of compose's forms: `${NAME…}` with a default, an error or none, and `$NAME`;
+ * `$$` escapes the dollar.
+ */
+const INTERPOLATES_RETIRED = /(?<!\$)\$(\{PLEXUS_DISPLAY_VERSION[}:?+-]|PLEXUS_DISPLAY_VERSION(?![A-Za-z0-9_]))/;
 
 /**
  * Pin the image ref in place of the ${PLEXUS_DEPLOYMENT_IMAGE} placeholder
@@ -135,49 +167,29 @@ export function renderCompose(text: string, image: string | undefined, path: str
 }
 
 /**
- * What a deployment is handed to say what it is (PLX-Releases): the display
- * version and the commit it was started from. Each is there only where one
- * was given and the compose file uses its placeholder.
+ * What a deployment is handed to say what it is: the commit it was started
+ * from, there only where one was given and the compose file uses its
+ * placeholder.
  */
 export interface Shown {
-  displayVersion?: string;
   commitSha?: string;
 }
 
-/** One of the values of `Shown`: its placeholder, what it may hold, and what stands in for it in a comparison. */
-interface Pin {
-  key: keyof Shown;
-  placeholder: RegExp;
-  /** What a served file holds in its place, as a regular expression's source. */
-  held: string;
-  /** Stands in for the value where a served file is compared with a run shape. */
-  sentinel: string;
-}
-
-const DISPLAY_VERSION_PIN: Pin = {
-  key: 'displayVersion',
-  placeholder: DISPLAY_VERSION_PLACEHOLDER,
-  held: '[0-9A-Za-z][0-9A-Za-z.+_-]*',
-  sentinel: 'PLEXUSDISPLAYVERSION0',
-};
-const COMMIT_SHA_PIN: Pin = {
-  key: 'commitSha',
-  placeholder: COMMIT_SHA_PLACEHOLDER,
-  held: '[0-9a-f]+',
-  sentinel: 'PLEXUSCOMMITSHA0',
-};
-const PINS = [DISPLAY_VERSION_PIN, COMMIT_SHA_PIN];
+/** What a served file holds in place of the commit sha, as a regular expression's source. */
+const COMMIT_SHA_HELD = '[0-9a-f]+';
+/** Stands in for the commit sha where a served file is compared with a run shape. */
+const COMMIT_SHA_SENTINEL = 'PLEXUSCOMMITSHA0';
 
 /**
- * `value` in place of every placeholder of `pin`; a file without one is
+ * `value` in place of every commit sha placeholder; a file without one is
  * returned as it is. Where a placeholder is a whole unquoted YAML value, the
- * value goes in double-quoted: compose reads `1.10` or `1234e56` unquoted as
- * a number, which would show as `1.1` or `1.234e+59`.
+ * value goes in double-quoted: compose reads `1234e56` unquoted as a number,
+ * which would show as `1.234e+59`.
  */
-function pinValue(text: string, pin: Pin, value: string, path: string): string {
-  const placeholder = new RegExp(pin.placeholder.source, 'g');
+function pinCommitSha(text: string, value: string, path: string): string {
+  const placeholder = new RegExp(COMMIT_SHA_PLACEHOLDER.source, 'g');
   if (!placeholder.test(text)) return text;
-  const whole = new RegExp(`^${pin.placeholder.source}$`);
+  const whole = new RegExp(`^${COMMIT_SHA_PLACEHOLDER.source}$`);
   const plain: [number, number][] = [];
   const doc = parseDocument(text);
   if (doc.errors.length > 0) throw new UsageError(`${path} is not valid YAML: ${doc.errors[0]?.message}`);
@@ -190,24 +202,7 @@ function pinValue(text: string, pin: Pin, value: string, path: string): string {
   let out = text;
   for (const [start, end] of plain.sort((a, b) => b[0] - a[0]))
     out = `${out.slice(0, start)}${JSON.stringify(value)}${out.slice(end)}`;
-  return out.replace(new RegExp(pin.placeholder.source, 'g'), value);
-}
-
-/** What a display version may hold: safe inside any quoting compose and a shell know, and never empty. */
-const DISPLAY_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]*$/;
-
-/**
- * Pin the display version in place of every ${PLEXUS_DISPLAY_VERSION}
- * placeholder; without one given, or without a placeholder in the file, the
- * text is returned as it is.
- */
-export function renderDisplayVersion(text: string, displayVersion: string | undefined, path: string): string {
-  if (!displayVersion) return text;
-  if (!DISPLAY_VERSION.test(displayVersion))
-    throw new UsageError(
-      `display version ${JSON.stringify(displayVersion)}: only letters, digits and . + _ - are allowed, starting with a letter or digit`,
-    );
-  return pinValue(text, DISPLAY_VERSION_PIN, displayVersion, path);
+  return out.replace(new RegExp(COMMIT_SHA_PLACEHOLDER.source, 'g'), value);
 }
 
 /** A full commit hash, SHA-1 or SHA-256, in lower case. */
@@ -217,7 +212,7 @@ const COMMIT_SHA = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
  * Pin the commit sha in place of every ${PLEXUS_COMMIT_SHA} placeholder;
  * without one given, or without a placeholder in the file, the text is
  * returned as it is. The full hash, never a short one: shortening is the
- * app's, as the `v` before a display version is.
+ * app's.
  */
 export function renderCommitSha(text: string, commitSha: string | undefined, path: string): string {
   if (!commitSha) return text;
@@ -225,50 +220,28 @@ export function renderCommitSha(text: string, commitSha: string | undefined, pat
     throw new UsageError(
       `commit sha ${JSON.stringify(commitSha)}: a full commit hash, 40 or 64 hex digits in lower case`,
     );
-  return pinValue(text, COMMIT_SHA_PIN, commitSha, path);
+  return pinCommitSha(text, commitSha, path);
 }
 
 /**
- * Whether `serving` is `shape` with any display version and any commit sha
- * pinned where those of `given` would go: what it shows (a value is absent
- * where the shape pins none), or undefined where `serving` is another file.
- * Neither value alone restarts anything: both change with every release, the
- * image with only some.
+ * Whether `serving` is `shape` with any commit sha pinned where `given`'s
+ * would go: what it shows (absent where the shape pins none), or undefined
+ * where `serving` is another file. The commit sha changes with every push,
+ * the image with only some, so it restarts nothing alone.
  */
 export function shownBy(shape: string, given: Shown, serving: string): Shown | undefined {
-  let marked = shape;
-  const used: Pin[] = [];
-  for (const pin of PINS) {
-    if (!given[pin.key]) continue;
-    const next = pinValue(marked, pin, pin.sentinel, '');
-    if (next !== marked) used.push(pin);
-    marked = next;
-  }
-  marked = marked.trimEnd();
-  if (used.length === 0) return serving.trimEnd() === marked ? {} : undefined;
-  // The first place of a value captures it, every later one has to repeat it.
-  const groups = new Map<keyof Shown, number>();
-  let source = '';
-  for (const part of marked.split(new RegExp(`(${used.map((pin) => pin.sentinel).join('|')})`))) {
-    const pin = used.find((u) => u.sentinel === part);
-    if (!pin) {
-      source += part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      continue;
-    }
-    const group = groups.get(pin.key);
-    if (group === undefined) {
-      groups.set(pin.key, groups.size + 1);
-      source += `(${pin.held})`;
-    } else source += `\\${group}`;
-  }
-  const match = new RegExp(`^${source}$`).exec(serving.trimEnd());
-  if (!match) return undefined;
-  return Object.fromEntries([...groups].map(([key, group]) => [key, match[group]]));
+  const marked = (given.commitSha ? pinCommitSha(shape, COMMIT_SHA_SENTINEL, '') : shape).trimEnd();
+  const [first = '', ...rest] = marked.split(COMMIT_SHA_SENTINEL);
+  if (rest.length === 0) return serving.trimEnd() === marked ? {} : undefined;
+  // The first place of the value captures it, every later one has to repeat it.
+  const literal = (part: string) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const source = `^${literal(first)}(${COMMIT_SHA_HELD})${rest.map(literal).join('\\1')}$`;
+  const match = new RegExp(source).exec(serving.trimEnd());
+  return match ? { commitSha: match[1] } : undefined;
 }
 
-/** `1.4 at a1b2c3d`, as much of it as there is; '' for nothing. */
-const describeShown = (shown: Shown): string =>
-  [shown.displayVersion, shown.commitSha && `at ${shown.commitSha.slice(0, 7)}`].filter(Boolean).join(' ');
+/** `at a1b2c3d`, as much of it as there is; '' for nothing. */
+const describeShown = (shown: Shown): string => (shown.commitSha ? `at ${shown.commitSha.slice(0, 7)}` : '');
 
 /** The app dir the platform playbook lays out: the deploy root and the deployment's slug (§ 3 PLX-Platform). */
 export function defaultAppDir(app: string, environment: string = DEFAULT_ENVIRONMENT): string {
@@ -375,11 +348,11 @@ interface Session {
   image?: string;
   /**
    * Whether `serving`, the file the host serves, is this run shape with
-   * `ref` pinned, whatever display version and commit sha it pins: what it
-   * shows, or undefined when it is another run shape.
+   * `ref` pinned, whatever commit sha it pins: what it shows, or undefined
+   * when it is another run shape.
    */
   shows: (ref: string, serving: string) => Shown | undefined;
-  /** The display version and the commit sha pinned in the staged file, if any. */
+  /** The commit sha pinned in the staged file, if any. */
   pinned: Shown;
   result: Deploy;
 }
@@ -406,13 +379,11 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
   }
   if (compose === undefined)
     throw new UsageError(`no compose.yaml under ${source}; run from the app's source repo (§ 2 PLX-App)`);
+  if (INTERPOLATES_RETIRED.test(text))
+    throw new UsageError(`${compose} uses \${PLEXUS_DISPLAY_VERSION}, which the deploy verb does not pin; remove it`);
   const withImage = renderCompose(text, image, compose);
-  const withVersion = renderDisplayVersion(withImage, options.displayVersion || undefined, compose);
-  const rendered = renderCommitSha(withVersion, options.commitSha || undefined, compose);
-  const pinned: Shown = {
-    ...(withVersion === withImage ? {} : { displayVersion: options.displayVersion }),
-    ...(rendered === withVersion ? {} : { commitSha: options.commitSha }),
-  };
+  const rendered = renderCommitSha(withImage, options.commitSha || undefined, compose);
+  const pinned: Shown = rendered === withImage ? {} : { commitSha: options.commitSha };
   // The wait's budget: `retries` looks, two seconds apart.
   const budget = retries * 2;
   const check = healthcheckOf(parseCompose(rendered, compose));
@@ -428,9 +399,6 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
   ctx.say(`  host:    ${host}`);
   ctx.say(`  dir:     ${appDir}`);
   ctx.say(`  compose: ${compose}`);
-  if (pinned.displayVersion) ctx.say(`  display: ${pinned.displayVersion}`);
-  else if (options.displayVersion)
-    ctx.say(`  (${compose} does not use \${PLEXUS_DISPLAY_VERSION}; the display version is not pinned)`, 1);
   if (pinned.commitSha) ctx.say(`  commit:  ${pinned.commitSha}`);
   else if (options.commitSha)
     ctx.say(`  (${compose} does not use \${PLEXUS_COMMIT_SHA}; the commit sha is not pinned)`, 1);
@@ -532,12 +500,11 @@ async function alreadyServing(s: Session): Promise<boolean> {
     // deploy every app on every push without restarting any.
     if (!(await s.remote.test(`cd ${s.D} && cmp -s compose.yaml ${INCOMING}/compose.yaml`))) return false;
   } else {
-    // Another ref, a display version or a commit sha: the same deployment
-    // when the ref names the image `web` runs (pulled for its id, which
-    // fetches no layer the host has) and the host serves this run shape with
-    // the live ref pinned, whatever display version and commit sha it shows.
-    // The host keeps its file, its ref, which names the image it serves, and
-    // the two values it shows.
+    // Another ref or a commit sha: the same deployment when the ref names
+    // the image `web` runs (pulled for its id, which fetches no layer the
+    // host has) and the host serves this run shape with the live ref pinned,
+    // whatever commit sha it shows. The host keeps its file, its ref, which
+    // names the image it serves, and the commit sha it shows.
     if (result.previous !== s.image) {
       if (!(await sameImage(s, s.image))) return false;
       same = s.image;
@@ -551,7 +518,6 @@ async function alreadyServing(s: Session): Promise<boolean> {
   result.live = result.previous;
   result.healthy = true;
   result.unchanged = true;
-  delete result.displayVersion;
   delete result.commitSha;
   Object.assign(result, shown);
   const showing = describeShown(shown);
@@ -647,4 +613,125 @@ async function rollback(s: Session, hadPrev: boolean | undefined, retries: numbe
   } else {
     ctx.done('rollback also unhealthy; manual intervention needed', false);
   }
+}
+
+/** What a deploy ended as, in a few words: the image live, or that it was rolled back or is not healthy. */
+export function describeDeploy(d: Deploy): string {
+  if (d.healthy) return d.live ?? '';
+  return d.rolledBack ? `rolled back to ${d.live ?? 'the previous compose.yaml'}` : 'not healthy';
+}
+
+/** The image the naming rule gives an app at a commit: `<prefix>/<app>:<commit>` (PLX-App). */
+export const imageRef = (prefix: string, app: string, commit: string): string =>
+  `${prefix.toLowerCase().replace(/\/$/, '')}/${app}:${commit}`;
+
+/** Where the images live: IMAGE_PREFIX, else `ghcr.io/<owner of GITHUB_REPOSITORY>`. */
+export function imagePrefix(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.IMAGE_PREFIX) return env.IMAGE_PREFIX;
+  const repo = env.GITHUB_REPOSITORY;
+  if (!repo) throw new UsageError('where the images live is not known: set IMAGE_PREFIX or GITHUB_REPOSITORY');
+  return `ghcr.io/${repo.split('/')[0]}`;
+}
+
+export interface EnvironmentOptions {
+  environment: string;
+  /** The operations repo's inventory directory, as the records are read from it. */
+  inventory: string;
+  /** Where the images live, `<registry>/<owner>`. */
+  prefix: string;
+  /** The commit whose images are deployed; default the checkout's HEAD. */
+  commit?: string;
+  retries?: number;
+  /** The checkout; default the cwd. */
+  dir?: string;
+}
+
+/** How one app of the repo ended: the line it ends the run with, and its deploy where it got as far as one. */
+export interface AppOutcome {
+  app: string;
+  host?: string;
+  image?: string;
+  ok: boolean;
+  line: string;
+  deploy?: Deploy;
+}
+
+export interface EnvironmentDeploy {
+  environment: string;
+  commit: string;
+  /** Every app with a record in the environment, in the order of the names. */
+  apps: AppOutcome[];
+  /** The apps of the repo with no record in the environment. */
+  without: string[];
+  ok: boolean;
+}
+
+/**
+ * Deploy every app of the checkout that has a record in the environment, in
+ * parallel. Each app's deploy is `deploy` above with a Context of its own whose
+ * narration is buffered, written as one block when the app ends. Without
+ * -vv's inherited subprocess output, which no buffer holds, no two apps'
+ * lines meet. An app's failure, a throw included, is its own: it ends that
+ * app's block and line and no other.
+ */
+export async function deployEnvironment(ctx: Context, options: EnvironmentOptions): Promise<EnvironmentDeploy> {
+  const { environment, prefix } = options;
+  const dir = options.dir ?? '.';
+  const files = await readInventory(ctx, options.inventory);
+  const entries = await ctx.readDir(join(dir, 'apps')).catch(() => {
+    throw new UsageError(`${dir} has no apps/: the apps of an app repo are the directories there`);
+  });
+  const { legs, untargeted, without } = deployLegs(
+    targetsIn(selectDeployTargets(files), environment),
+    entries.filter((e) => e.directory).map((e) => e.name),
+    recordsWithoutTarget(files, environment),
+  );
+  const commit = options.commit || (await ctx.read('git', ['-C', dir, 'rev-parse', 'HEAD'])).trim();
+  for (const app of without) ctx.say(`${app} has no record in ${environment}; nothing to deploy`);
+
+  const outcomes: AppOutcome[] = await Promise.all([
+    ...legs.map(async ({ app, host }): Promise<AppOutcome> => {
+      const image = imageRef(prefix, app, commit);
+      let text = '';
+      const buffer = new Writable({
+        write(chunk, _encoding, done) {
+          text += chunk;
+          done();
+        },
+      });
+      const own = new Context(
+        { dryRun: ctx.dryRun, verbose: Math.min(ctx.verbose, 1), quiet: ctx.quiet, yes: ctx.yes, json: ctx.json },
+        { ...ctx.io, stderr: buffer },
+      );
+      let outcome: AppOutcome;
+      try {
+        const deployed = await deploy(own, {
+          host,
+          app,
+          image,
+          commitSha: commit,
+          retries: options.retries,
+          environment,
+          dir,
+        });
+        outcome = {
+          app,
+          host,
+          image,
+          ok: deployed.healthy,
+          line: `${app}: ${describeDeploy(deployed)}`,
+          deploy: deployed,
+        };
+      } catch (error) {
+        own.done(error instanceof Error ? error.message : String(error), false);
+        outcome = { app, host, image, ok: false, line: `${app}: ${detailOf(error)}` };
+      }
+      ctx.io.stderr.write(`── ${app} → ${host} ──\n${text}`);
+      return outcome;
+    }),
+    ...untargeted.map((u): AppOutcome => ({ app: u.app, ok: false, line: untargetedError([u], environment).message })),
+  ]);
+  outcomes.sort((a, b) => a.app.localeCompare(b.app));
+  for (const o of outcomes) ctx.done(o.line, o.ok);
+  return { environment, commit, apps: outcomes, without, ok: outcomes.every((o) => o.ok) };
 }

@@ -16,7 +16,7 @@ on:
       strategy:
         description: >-
           Where the job runs (§ 8 PLX-Delivery): `github`, the forge's runners;
-          `on-prem` or `hybrid`, a small slot of the tenant's runner host.
+          `byom`, a delivery slot of the tenant's runner hosts.
         required: false
         type: string
         default: github
@@ -30,14 +30,14 @@ permissions:
 
 jobs:
   deploy-targets:
-    runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || 'ci-small' }}
+    runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || 'ci-delivery' }}
     outputs:
       matrix: ${{ steps.run.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
       # mise, the repo's pins and its [env] for the later steps: on the forge's
-      # runners from mise-action; in the environment image of a slot or an
-      # instance (actions_runners), which carries mise and the common tools,
+      # runners from mise-action; in the environment image of a slot
+      # (actions_runners), which carries mise and the common tools,
       # from its ci-mise-install.
       - uses: jdx/mise-action@v5
         if: ${{ runner.environment == 'github-hosted' }}

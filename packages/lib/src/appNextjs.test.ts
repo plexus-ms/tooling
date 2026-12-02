@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { parse } from 'yaml';
+import { renderCommitSha } from './deploy.ts';
 import { generatedFrom, pathsOf, renderBundled, textOf } from './testing/bundled.ts';
+
+const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 
 const render = (answers: Record<string, unknown> = {}) =>
   renderBundled(['app-nextjs'], { tenant: 'acme', name: '@acme/web', ...answers });
@@ -85,10 +89,21 @@ test('the source an author edits and the marker are written once, the rest is me
 
 test('the marker names the verbs an app has, what its test script runs, and what its build leaves', async () => {
   const marker = textOf(await render(), 'PLEXUS.md');
-  for (const verb of ['dev', 'build', 'check', 'test', 'e2e']) assert.match(marker, new RegExp(`mise :${verb} <app>`));
+  for (const verb of ['dev', 'build', 'check', 'test', 'e2e', 'publish'])
+    assert.match(marker, new RegExp(`mise :${verb} <app>`));
   assert.doesNotMatch(marker, /verify/);
   assert.match(marker, /`node --test`.*\*\*\/\*\.test\.\{cts,mts,ts\}/);
   assert.match(marker, /static files and `public\/`/);
+});
+
+test('the publish script calls the image helper of plx-ci, and nothing else', async () => {
+  for (const profile of ['stateless', 'stateful'])
+    assert.equal(
+      JSON.parse(textOf(await render({ profile }), 'package.json')).scripts.publish,
+      'plx-ci image',
+      profile,
+    );
+  assert.match(textOf(await render(), 'PLEXUS.md'), /`publish` script.*`plx-ci image`/);
 });
 
 test('the marker has no frontmatter, which plx writes', async () => {
@@ -110,4 +125,18 @@ test('a generated file says its template lives in tooling', async () => {
       /^# Generated from plexus-ms\/tooling, templates\/app-nextjs(\.|: edit the template, never this file\.)$/,
       path,
     );
+});
+
+test('the compose file asks the deploy verb for the commit, by the placeholder it pins, and for nothing else in the environment of web', async () => {
+  for (const profile of ['stateless', 'stateful']) {
+    const compose = textOf(await render({ profile }), 'docker/compose.yaml');
+    const web = parse(compose).services.web;
+    assert.deepEqual(Object.keys(web.environment), ['NODE_ENV', 'PLEXUS_COMMIT_SHA'], profile);
+    assert.equal(web.environment.PLEXUS_COMMIT_SHA, '${PLEXUS_COMMIT_SHA:-}', profile);
+    assert.equal(
+      renderCommitSha(compose, SHA, 'c').match(new RegExp(`PLEXUS_COMMIT_SHA: "${SHA}"`))?.length,
+      1,
+      profile,
+    );
+  }
 });

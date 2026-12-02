@@ -1,9 +1,7 @@
 // The marker, PLEXUS.md (§ 1.4 PLX): YAML frontmatter with an app's
 // `profile` and the unit's `deviations`, then free-form prose that gives a
-// reason for each deviation. A repo with display versions also states their
-// `major` there (PLX-Releases), which plx-ci reads from the frontmatter by
-// itself. This is the one reader of the marker; every verb that needs one
-// parses it here, in one of two readings.
+// reason for each deviation. This is the one reader of the marker; every verb
+// that needs one parses it here, in one of two readings.
 //
 // The declaration (`parseMarker`) is what the checks read today: the
 // profile and the deviations. Keys a marker of an earlier version still
@@ -13,7 +11,7 @@
 // The configuration (`parseMarkerConfig`) is the frontmatter as the
 // templates' answers: the frontmatter
 // is flat, `version`, `templates` and `deviations` are reserved, and every
-// other key is an answer, `profile` and `major` among them. `version` is the
+// other key is an answer, `profile` among them. `version` is the
 // Plexus version the repo's sites were last rendered at and belongs in the
 // repo's root marker only, which a reader of one marker cannot tell; that is
 // sites.ts's to enforce. A marker without `templates` is valid and renders

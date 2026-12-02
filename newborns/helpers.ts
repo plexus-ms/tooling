@@ -11,8 +11,9 @@
 // newborn's `plx doctor`, in its own `check`, is the plx being cut, and a
 // version whose packages are not on npm yet is tested all the same; `pass`
 // below asserts it of every newborn, whatever the machine has installed. `ship`
-// stamps the manifests of the packages and the pins of the templates with one
-// version in one commit; `open` fails if they differ.
+// stamps the manifests of the packages with one version in one commit; `open`
+// fails if they differ, and the newborn's pins are that version, which `plx new`
+// renders as the version it is.
 //
 // What is kept from the user's machine, and what is not. Scratch, so that a
 // version that exists only in the registry of this run is cached and installed
@@ -42,9 +43,9 @@
 // handlers for SIGINT, SIGTERM and SIGHUP (below, `running`).
 //
 // Remote cache. A newborn's verbs reach no Turbo remote cache unless its test
-// names the server (PLX_TURBO_SHARED, PLX_TURBO_TRUSTED, read by repo-turbo's
-// turbow): never the server the user's machine may run on its fixed port, and
-// in CI no build fails for want of a trusted server.
+// names a server (PLX_TURBO_SHARED, PLX_TURBO_TRUSTED or the answer
+// turbo_cache_host, read by repo-turbo's turbow): never one the user's shell
+// names, and in CI no build fails for want of a trusted token.
 //
 // Time limit. A command that outlives LIMIT is killed with everything it
 // started, its whole process group.
@@ -136,11 +137,14 @@ const PLX = join(WORKSPACE, 'packages', 'cli', 'dist', 'plx.js');
  * prints the same with a terminal and without.
  * NO_COLOR is not set in its place: Playwright gives each of its workers
  * FORCE_COLOR=1, and Node warns in every one of them that NO_COLOR is ignored.
+ * A newborn's verbs run outside a job of the forge, where these tests run too,
+ * unless a test says its command is one (GITHUB_ACTIONS=true): in a job a
+ * newborn's build, e2e and publish read no local cache.
  */
 function cleanEnv(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const local = execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).split('\n');
   const env = { ...process.env };
-  for (const name of [...local, 'TURBO_FORCE', 'FORCE_COLOR']) delete env[name];
+  for (const name of [...local, 'TURBO_FORCE', 'FORCE_COLOR', 'GITHUB_ACTIONS']) delete env[name];
   return { ...env, ...world?.env, ...extra };
 }
 
@@ -248,9 +252,9 @@ interface World {
 let world: World | undefined;
 
 /**
- * The versions of the packages this workspace publishes, and the plx pins of
- * its templates, which `ship` writes together; throws, saying which, if any
- * differs, since a newborn would then pin a plx this workspace does not serve.
+ * The version of the packages this workspace publishes; throws, saying which,
+ * if one differs, since a newborn, which pins the version of the plx that
+ * creates it, would then pin a plx this workspace does not serve.
  */
 export function builtVersion(workspace = WORKSPACE): string {
   const versions = PUBLISHED.map((name) => {
@@ -262,20 +266,6 @@ export function builtVersion(workspace = WORKSPACE): string {
   for (const [name, other] of rest)
     if (other !== version)
       throw new Error(`${name} is ${other} and ${first?.[0]} is ${version}: ship stamps them alike`);
-  const pins = (dir: string): string[] =>
-    readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) return pins(path);
-      if (!/^mise\.toml(\.jinja)?$/.test(entry.name)) return [];
-      return [
-        ...readFileSync(path, 'utf8').matchAll(/"npm:@plexus-ms\/cli(?:-ci)?"\s*=\s*\{\s*version\s*=\s*"([^"]+)"/g),
-      ].map((m) => `${path.slice(workspace.length + 1)} pins ${m[1]}`);
-    });
-  const wrong = pins(join(workspace, 'templates')).filter((line) => !line.endsWith(` pins ${version}`));
-  if (wrong.length > 0)
-    throw new Error(
-      `the packages of this workspace are ${version}, and the templates pin another plx:\n  ${wrong.join('\n  ')}\nship writes both in one commit, so a newborn would install a plx that is not the one being cut`,
-    );
   return version;
 }
 
@@ -334,8 +324,8 @@ export async function open(name: string, options: { users?: string; registry?: b
     MISE_STATE_DIR: join(dir, 'mise-state'),
     MISE_DATA_DIR: join(dir, 'mise-data'),
     MISE_SYSTEM_DATA_DIR: seeFromUsers(dir, options.users),
-    PLX_TURBO_SHARED: 'none',
-    PLX_TURBO_TRUSTED: 'none',
+    PLX_TURBO_SHARED: '',
+    PLX_TURBO_TRUSTED: '',
   };
   world = { dir, env };
   try {

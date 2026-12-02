@@ -54,15 +54,8 @@ export default async function setup(): Promise<() => Promise<void>> {
     throw new Error(
       `${APP} has a ${entries.join(' and a ')} script, so its suite needs PostgreSQL, and the repo pins none: answer \`postgres\` in the repo's PLEXUS.md, an exact version as in 18.6, and run \`plx apply\` at the repo's root`,
     );
-  await chromium.launch().then(
-    (browser) => browser.close(),
-    (error: Error) => {
-      if (!/Executable doesn't exist/.test(error.message)) throw error;
-      throw new Error(
-        `Playwright's shared cache holds no Chromium: install it with \`pnpm exec playwright install chromium\` in ${process.cwd()}`,
-      );
-    },
-  );
+  // The browser `e2e` installed starts before any database does; where it does not, Playwright names why.
+  await chromium.launch().then((browser) => browser.close());
   const stops: (() => Promise<unknown>)[] = [];
   const stopAll = async () => {
     for (const stop of stops.reverse()) await stop();

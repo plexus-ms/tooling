@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { generatedFrom, pathsOf, renderBundled, runOf, taskOf, tasksOf, textOf } from './testing/bundled.ts';
 
@@ -43,17 +45,25 @@ test('an infrastructure layer adds its playbook', async () => {
   assert.match(textOf(result, 'inventory/hosts.yml'), /^proxmox:$/m);
 });
 
-test('runners of the tenant’s own add the CI playbook, and a hybrid strategy its instance sweep', async () => {
-  const onPrem = await render({ ci_strategy: 'on-prem' });
-  assert.deepEqual(onPrem.errors, []);
-  assert.deepEqual(pathsOf(onPrem), [...COMMON, 'ci.yml'].sort());
-  const hybrid = await render({ ci_strategy: 'hybrid' });
-  assert.deepEqual(hybrid.errors, []);
-  assert.deepEqual(pathsOf(hybrid), [...COMMON, '.github/workflows/housekeeping.yml', 'ci.yml'].sort());
+test('no repo is given the CI playbook, its task, its group or its syntax check: the runner hosts are the root ci/', async () => {
+  for (const answers of [{}, { ci_strategy: 'byom' }, { ci_strategy: 'on-prem' }, { ci_strategy: 'hybrid' }]) {
+    const result = await render(answers);
+    const shape = JSON.stringify(answers);
+    assert.deepEqual(result.errors, [], shape);
+    assert.ok(!pathsOf(result).includes('ci.yml'), shape);
+    assert.ok(!tasksOf(textOf(result, 'mise.toml')).includes('ci'), shape);
+    assert.doesNotMatch(textOf(result, 'inventory/hosts.yml'), /^ci:/m, shape);
+    assert.doesNotMatch(textOf(result, 'mise.toml'), /ci\.yml/, shape);
+    assert.doesNotMatch(textOf(result, 'PLEXUS.md'), /mise :ci\b/, shape);
+    assert.equal('ci_playbook' in result.answers, false, shape);
+    // The collection of the runner host's playbook was pinned for the mount alone; the root's host installs it itself.
+    assert.doesNotMatch(textOf(result, 'requirements.yml'), /ansible\/ci\//, shape);
+    assert.match(textOf(result, 'requirements.yml'), /ansible\/platform\//, shape);
+  }
 });
 
-test('the housekeeping mount sweeps instances and holds nothing of the registry pair or its question', async () => {
-  for (const ci_strategy of ['github', 'on-prem', 'hybrid'] as const) {
+test('no file holds anything of the registry pair or its question', async () => {
+  for (const ci_strategy of ['github', 'byom'] as const) {
     const result = await render({ ci_strategy, alerts_email: 'ops@acme.example' });
     for (const path of pathsOf(result))
       assert.doesNotMatch(
@@ -62,9 +72,6 @@ test('the housekeeping mount sweeps instances and holds nothing of the registry 
         `${path} ${ci_strategy}`,
       );
   }
-  const text = textOf(await render({ ci_strategy: 'hybrid' }), '.github/workflows/housekeeping.yml');
-  assert.doesNotMatch(text, /registry:/);
-  assert.match(text, /alerts-email: /);
 });
 
 test('the answers are the questions’ defaults, and the org follows the tenant', async () => {
@@ -74,10 +81,10 @@ test('the answers are the questions’ defaults, and the org follows the tenant'
     infrastructure: false,
     ci_strategy: 'github',
     ci_overlay: 'none',
+    housekeeping: false,
   });
-  const hybrid = await render({ ci_strategy: 'hybrid', github_org: 'acme-gh', alerts_email: 'ops@acme.example' });
-  assert.equal(hybrid.answers.github_org, 'acme-gh');
-  assert.equal(hybrid.answers.alerts_email, 'ops@acme.example');
+  const byom = await render({ ci_strategy: 'byom', github_org: 'acme-gh' });
+  assert.equal(byom.answers.github_org, 'acme-gh');
 });
 
 test('the tenant is required, and the error carries its help', async () => {
@@ -138,7 +145,7 @@ test('the marker says the version is its own, and the pin follows it', async () 
 });
 
 test('a generated file says its template lives in tooling', async () => {
-  const lines = generatedFrom(await render({ infrastructure: true, ci_strategy: 'hybrid' }));
+  const lines = generatedFrom(await render({ infrastructure: true, ci_strategy: 'byom' }));
   assert.ok(lines.length > 0);
   for (const [path, line] of lines)
     assert.match(
@@ -148,15 +155,15 @@ test('a generated file says its template lives in tooling', async () => {
     );
 });
 
-// --- the five verbs and the hooks (as repo-turbo has them) --------------------------------
+// --- the six verbs and the hooks (as repo-turbo has them) --------------------------------
 
-const SHAPES = [{}, { infrastructure: true, ci_strategy: 'hybrid' }, { ci_strategy: 'on-prem', ci_overlay: 'netbird' }];
+const SHAPES = [{}, { infrastructure: true, ci_strategy: 'byom' }, { ci_strategy: 'byom', ci_overlay: 'netbird' }];
 
-test('a repo has the five verbs as root tasks, each taking an optional name, and no verify', async () => {
+test('a repo has the six verbs as root tasks, each taking an optional name, and no verify', async () => {
   for (const answers of SHAPES) {
     const mise = textOf(await render(answers), 'mise.toml');
     const tasks = tasksOf(mise);
-    for (const verb of ['dev', 'build', 'check', 'test', 'e2e']) {
+    for (const verb of ['dev', 'build', 'check', 'test', 'e2e', 'publish']) {
       assert.ok(tasks.includes(verb), `${verb} ${JSON.stringify(answers)}`);
       assert.match(taskOf(mise, verb), /^usage = .*\[name\]/m, verb);
     }
@@ -171,9 +178,10 @@ test('no rendered file mentions verify', async () => {
   }
 });
 
-test('dev, build and e2e are no-ops that pass; test runs check first and then has nothing to run', async () => {
+test('dev, build, e2e and publish are no-ops that pass; test runs check first and then has nothing to run', async () => {
   const mise = textOf(await render(), 'mise.toml');
-  for (const verb of ['dev', 'build', 'e2e']) assert.match(runOf(mise, verb), /^run = 'echo "\w+: nothing/, verb);
+  for (const verb of ['dev', 'build', 'e2e', 'publish'])
+    assert.match(runOf(mise, verb), /^run = 'echo "\w+: nothing/, verb);
   assert.match(runOf(mise, 'test'), /^run = \[\s*'mise run check',\s*'echo "test: nothing/);
   assert.doesNotMatch(runOf(mise, 'e2e'), /mise run/, 'e2e runs alone');
 });
@@ -196,5 +204,232 @@ test('the workflows call test, which runs check first, and only tasks the repo h
       assert.deepEqual(asked, ['test'], path);
       assert.ok(tasks.includes('test'));
     }
+  }
+});
+
+// --- the Terraform root ci/ -------------------------------------------------------------
+
+const CI_FILES = [
+  'ci/backend.tf',
+  'ci/hosts.auto.tfvars',
+  'ci/main.tf',
+  'ci/secrets.env',
+  'ci/terraformw',
+  'ci/variables.tf',
+];
+const ciPaths = (result: Awaited<ReturnType<typeof render>>) =>
+  pathsOf(result).filter((path) => path.startsWith('ci/'));
+
+test('runner hosts of the tenant’s own are a Terraform root ci/, for an old name of byom too, and none on the forge’s runners', async () => {
+  for (const answers of [{ ci_strategy: 'byom' }, { ci_strategy: 'on-prem' }, { ci_strategy: 'hybrid' }])
+    assert.deepEqual(ciPaths(await render(answers)), CI_FILES, JSON.stringify(answers));
+  assert.deepEqual(ciPaths(await render()), []);
+  assert.deepEqual(ciPaths(await render({ infrastructure: true })), []);
+});
+
+test('the backend and the hosts are the tenant’s from birth, and an update leaves them; the rest is re-synced', async () => {
+  const result = await render({ ci_strategy: 'byom' });
+  for (const path of CI_FILES)
+    assert.equal(
+      result.files.get(path)?.policy,
+      ['ci/backend.tf', 'ci/hosts.auto.tfvars'].includes(path) ? 'born-once' : 'merge',
+      path,
+    );
+});
+
+test('the wrapper stays executable', async () => {
+  assert.equal((await render({ ci_strategy: 'byom' })).tree.get('ci/terraformw')?.mode, 0o100755);
+});
+
+test('every file of ci/ says in its first lines what it is for', async () => {
+  const result = await render({ ci_strategy: 'byom' });
+  for (const path of CI_FILES) {
+    const lines = textOf(result, path)
+      .split('\n')
+      .filter((line) => !line.startsWith('#!'));
+    assert.match(lines[0] ?? '', /^# \S/, path);
+    assert.ok(lines.findIndex((line) => !line.startsWith('#')) <= 3, `${path}: the header is one or two lines`);
+  }
+  const generated = generatedFrom(result).filter(([path]) => path.startsWith('ci/'));
+  assert.deepEqual(
+    generated.map(([path]) => path).sort(),
+    ['ci/main.tf', 'ci/secrets.env', 'ci/terraformw', 'ci/variables.tf'],
+    'the born-once files say they are the tenant’s, not that they are generated',
+  );
+  for (const path of ['ci/backend.tf', 'ci/hosts.auto.tfvars'])
+    assert.match(textOf(result, path), /plx update never changes/i, path);
+});
+
+test('the root calls the module of its own Plexus version once per host, and declares the provider it resolves', async () => {
+  const main = textOf(await render({ ci_strategy: 'byom', github_org: 'acme-gh' }), 'ci/main.tf');
+  const version = (await renderBundled(['repo-operations'], { tenant: 'acme' })).tree.get('mise.toml');
+  assert.ok(version);
+  const pinned = /"npm:@plexus-ms\/cli" = \{ version = "([^"]+)"/.exec(new TextDecoder().decode(version.bytes))?.[1];
+  assert.ok(pinned);
+  assert.match(
+    main,
+    new RegExp(
+      `source\\s+= "git::https://github\\.com/plexus-ms/tooling\\.git//terraform/hcloud_ci_runner_host\\?ref=${pinned.replaceAll('.', '\\.')}"`,
+    ),
+  );
+  assert.match(main, new RegExp(`plexus_version\\s+= "${pinned.replaceAll('.', '\\.')}"`));
+  assert.match(main, /for_each\s+= var\.hosts/);
+  assert.match(main, /owner\s+= "acme-gh"/);
+  assert.match(main, /source\s+= "hetznercloud\/hcloud"/);
+  assert.match(main, /provider "hcloud" \{\}/);
+  assert.doesNotMatch(main, /\btoken\s+=/, 'the provider reads its token from the environment');
+});
+
+test('a host is a name and what the module takes, the tenant’s usual values its defaults', async () => {
+  const result = await render({ ci_strategy: 'byom' });
+  const variables = textOf(result, 'ci/variables.tf');
+  for (const name of ['hosts', 'defaults', 'op_service_account_token'])
+    assert.match(variables, new RegExp(`variable "${name}"`), name);
+  assert.match(variables, /variable "op_service_account_token" \{[^}]*sensitive\s+= true/);
+  const tfvars = textOf(result, 'ci/hosts.auto.tfvars');
+  assert.match(tfvars, /^hosts = \{/m);
+  assert.match(tfvars, /^defaults = \{/m);
+  assert.match(tfvars, /ci-runner-unregister/, 'a person removing an entry is told to unregister first');
+});
+
+test('the files hold no secret: the provider’s token and the bootstrap token are pointers, the rest names nothing of a tenant but its answers', async () => {
+  const result = await render({ ci_strategy: 'byom' });
+  const secrets = textOf(result, 'ci/secrets.env')
+    .split('\n')
+    .filter((line) => line !== '' && !line.startsWith('#'));
+  assert.deepEqual(
+    secrets.map((line) => line.split('=')[0]),
+    ['HCLOUD_TOKEN', 'TF_VAR_op_service_account_token'],
+  );
+  for (const line of secrets) assert.match(line, /^[A-Za-z_]+=op:\/\/acme\/[\w-]+\/[\w-]+$/, line);
+  const other = await render({ ci_strategy: 'byom', tenant: 'zeta' });
+  for (const path of ciPaths(result))
+    assert.equal(textOf(other, path), textOf(result, path).replaceAll('acme', 'zeta'), `${path} holds no other name`);
+  for (const path of ciPaths(result))
+    assert.doesNotMatch(textOf(result, path), /ssh-(ed25519|rsa) |ops_[A-Za-z0-9]{20}|eyJ/, path);
+});
+
+test('the wrapper resolves the pointers for Terraform alone, into its environment', async () => {
+  const wrapper = textOf(await render({ ci_strategy: 'byom' }), 'ci/terraformw');
+  assert.match(wrapper, /op run --env-file secrets\.env -- terraform "\$@"/);
+  assert.doesNotMatch(wrapper, /--no-masking/);
+});
+
+test('the state and the plans of ci/ stay out of git, whose lock file stays in', async () => {
+  const ignore = textOf(await render({ ci_strategy: 'byom' }), '.gitignore');
+  for (const pattern of ['.terraform/', '*.tfstate*', '*.tfplan'])
+    assert.ok(ignore.split('\n').includes(pattern), pattern);
+  assert.doesNotMatch(ignore, /lock/);
+  assert.doesNotMatch(textOf(await render(), '.gitignore'), /tfstate/);
+});
+
+test('Terraform is pinned in mise.toml at the version tooling checks its modules with', async () => {
+  const workspace = readFileSync(join(import.meta.dirname, '..', '..', '..', 'mise.toml'), 'utf8');
+  const wanted = /^terraform = "([^"]+)"/m.exec(workspace)?.[1];
+  assert.ok(wanted);
+  assert.ok(toolsOf(textOf(await render({ ci_strategy: 'byom' }), 'mise.toml')).includes('terraform'));
+  assert.match(textOf(await render({ ci_strategy: 'byom' }), 'mise.toml'), new RegExp(`^terraform = "${wanted}"`, 'm'));
+  assert.ok(!toolsOf(textOf(await render(), 'mise.toml')).includes('terraform'));
+});
+
+test('the task ci-hosts runs the wrapper, and check holds the root to format and validation', async () => {
+  const mise = textOf(await render({ ci_strategy: 'byom' }), 'mise.toml');
+  assert.match(runOf(mise, 'ci-hosts'), /^run = 'ci\/terraformw'/);
+  assert.match(taskOf(mise, 'ci-hosts'), /^description = .*\bplan\b/m);
+  const check = runOf(mise, 'check');
+  assert.match(check, /'mise run check-ci-hosts'/);
+  const hold = runOf(mise, 'check-ci-hosts');
+  for (const step of ['fmt -check', 'init -backend=false', 'validate'])
+    assert.match(hold, new RegExp(`terraform -chdir=ci ${step}`), step);
+  // validate first, and init only where validate says the root is not set up as the files ask (a new version moved its
+  // module, a lock moved past the cached providers): a check offline passes, and a real error is shown as itself.
+  assert.match(hold, /grep -Eq 'terraform init\|there is no package for'/);
+  assert.ok(hold.indexOf('validate') < hold.indexOf('init -backend=false'), 'validate comes first');
+  assert.doesNotMatch(hold, /^\s*'terraform -chdir=ci init/m, 'no unconditional init');
+  assert.match(hold, /exit 1/, 'a real error ends the check as itself');
+  const plain = textOf(await render(), 'mise.toml');
+  assert.ok(!tasksOf(plain).includes('ci-hosts') && !tasksOf(plain).includes('check-ci-hosts'));
+  assert.doesNotMatch(runOf(plain, 'check'), /ci-hosts/);
+});
+
+// --- what the root says of itself ---------------------------------------------------------
+
+const TEMPLATE = readFileSync(
+  join(import.meta.dirname, '..', '..', '..', 'templates', 'repo-operations', 'template.yml'),
+  'utf8',
+);
+
+test('the state’s header gives the true reasons: the only record of the hosts, a hash and no token, a plan file that holds it', async () => {
+  const backend = textOf(await render({ ci_strategy: 'byom' }), 'ci/backend.tf');
+  assert.match(backend, /only record of which hosts exist/);
+  assert.match(backend, /hash of each host's user-data, not the bootstrap token/);
+  assert.match(backend, /plan file[^\n]*holds the (bootstrap )?token in clear/);
+  assert.match(backend, /keep none/);
+  assert.doesNotMatch(backend, /state holds every host's user-data/);
+  assert.match(backend, /commit[^\n]*\.terraform\.lock\.hcl|\.terraform\.lock\.hcl[^\n]*committed/i);
+});
+
+test('the hosts file and the root say which edit of defaults replaces a host, which changes it in place, and that a host is unregistered first', async () => {
+  const result = await render({ ci_strategy: 'byom' });
+  for (const path of ['ci/hosts.auto.tfvars', 'ci/main.tf']) {
+    const text = textOf(result, path);
+    assert.match(text, /new Plexus version/, path);
+    assert.match(text, /`defaults`/, path);
+    assert.doesNotMatch(text, /edit of `defaults` replaces every host|never updated/, path);
+    assert.match(
+      text,
+      /slots, turbo_cache_overlay, overlay_management_url or iam_admins[^\n]*or location[^\n]*replaces every host that does not set it itself/,
+      path,
+    );
+    assert.match(text, /server_type[^\n]*resized in place, which powers the host off: power it on afterwards/, path);
+    assert.match(text, /the two lines of main\.tf that name it/, path);
+    assert.match(text, /ssh_source_ips[^\n]*in place/, path);
+    assert.match(text, /ssh_keys[^\n]*(ignored|nothing)/, path);
+    assert.match(text, /must be replaced/, path);
+    assert.match(text, /`ci-runner-unregister`[^\n]*before any apply that removes or replaces/, path);
+  }
+});
+
+test('leaving byom removes the root’s files but not the hosts: the answer says to destroy them first', () => {
+  const help = /^ {2}ci_strategy:[\s\S]*?help: "([^"]*)"/m.exec(TEMPLATE)?.[1] ?? '';
+  assert.match(help, /ci\//);
+  assert.match(help, /ci-hosts/);
+  assert.match(help, /removes ci\/main\.tf but not the hosts[^"]*destroy them first/);
+  assert.doesNotMatch(help, /ci\.yml|plexus\.ci\.playbook|mount/, 'what byom renders now');
+});
+
+test('no rendered text cites the maintainers’ planning documents', async () => {
+  const pattern = /Plain pipeline|Decisions|§ \d+(\.\d+)? of the project/i;
+  assert.doesNotMatch(TEMPLATE, pattern);
+  for (const answers of [{}, { ci_strategy: 'byom' }, { ci_strategy: 'byom', infrastructure: true }]) {
+    const result = await render(answers);
+    for (const path of pathsOf(result)) assert.doesNotMatch(textOf(result, path), pattern, path);
+  }
+});
+
+// Catches the rendered tenant's name where another tenant's render would not hold it, the placeholder names of this test,
+// and a 64-character literal; it cannot catch a real name that it does not know.
+test('no file of a render holds a name that is no answer, or a token-shaped literal, whatever the file', async () => {
+  const answers = { ci_strategy: 'byom', infrastructure: true };
+  const [first, second] = [await render(answers), await render({ ...answers, tenant: 'zeta' })];
+  assert.deepEqual(pathsOf(second), pathsOf(first));
+  for (const path of pathsOf(first)) {
+    // Another tenant makes the same file with its own name where the first had its own, and nowhere else.
+    assert.equal(
+      textOf(second, path),
+      textOf(first, path).replaceAll('acme', 'zeta'),
+      `${path} holds a name of its own`,
+    );
+    assert.doesNotMatch(textOf(first, path), /initech|globex|hooli/i, `${path} names a tenant that is no answer`);
+    assert.doesNotMatch(textOf(first, path), /[A-Za-z0-9_+/=-]{64}/, `${path} holds a 64-character literal`);
+  }
+});
+
+test('the hosts and the defaults refuse an attribute the module does not take, naming it', async () => {
+  const variables = textOf(await render({ ci_strategy: 'byom' }), 'ci/variables.tf');
+  for (const name of ['defaults', 'hosts']) {
+    const block = new RegExp(`variable "${name}" \\{([\\s\\S]*?)\\n\\}`).exec(variables)?.[1] ?? '';
+    assert.match(block, /validation \{/, name);
+    assert.match(block, /error_message\s+= [^\n]*\$\{/, `${name}: the message names the keys`);
   }
 });

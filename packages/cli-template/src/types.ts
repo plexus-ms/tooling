@@ -35,9 +35,10 @@
 // Which answers each template sees, and in what order the templates resolve,
 // is render.ts's.
 //
-// Besides answers, templates see the engine's variables. Their names start
-// with `_`, which no question or read may take. There is one: `_templates`,
-// the names of the templates rendered together, sorted by name.
+// Besides answers, templates see variables. Their names start with `_`, which
+// no question or read may take: `_templates`, the names of the templates
+// rendered together, sorted by name, and those of the template's own
+// `variables.json` (manifest.ts, render.ts).
 //
 // `render` reports what went wrong as data: every error it found, each a
 // sentence for a person with the template, the path and the question it

@@ -45,7 +45,7 @@ test('a package repo has changesets instead of apps and the commit workflows', a
 });
 
 test('no repo, in any shape, holds a housekeeping workflow or anything of the registry pair and its question', async () => {
-  for (const ci_strategy of ['github', 'on-prem', 'hybrid'])
+  for (const ci_strategy of ['github', 'byom'])
     for (const publishes_packages of [false, true]) {
       const result = await render({ ci_strategy, publishes_packages });
       const shape = `${ci_strategy} ${publishes_packages}`;
@@ -67,15 +67,48 @@ test('the answers of a plain app repo are the questions’ defaults', async () =
     private_packages_scope: '',
     ci_strategy: 'github',
     ci_overlay: 'none',
-    display_versions: false,
+    ci_service_account: true,
     postgres: '',
+    turbo_cache_host: '',
   });
+});
+
+test('the cache host is the one line PLX_TURBO_CACHE_HOST of mise.toml’s env, empty unless answered, in every repo', async () => {
+  for (const answers of [{}, { publishes_packages: true }]) {
+    const lines = async (host?: string) => {
+      const mise = textOf(
+        await render({ ...answers, ...(host === undefined ? {} : { turbo_cache_host: host }) }),
+        'mise.toml',
+      );
+      return (/^\[env\]\n([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(mise)?.[1] ?? '')
+        .split('\n')
+        .filter((line) => line.includes('TURBO'));
+    };
+    assert.deepEqual(await lines(), ['PLX_TURBO_CACHE_HOST = ""'], JSON.stringify(answers));
+    assert.deepEqual(await lines('ci-cache.example.internal'), ['PLX_TURBO_CACHE_HOST = "ci-cache.example.internal"']);
+    assert.deepEqual(await lines('100.64.0.7'), ['PLX_TURBO_CACHE_HOST = "100.64.0.7"']);
+  }
+});
+
+test('a cache host is empty or a host name or address, never a URL or a port', async () => {
+  for (const host of ['', 'cache', 'ci-cache.example.internal', '100.64.0.7'])
+    assert.deepEqual((await render({ turbo_cache_host: host })).errors, [], host);
+  for (const host of ['http://cache', 'cache:8585', 'Cache', 'ca che', 'cache/', 'cache"', 'cache\n']) {
+    const { errors } = await render({ turbo_cache_host: host });
+    assert.equal(errors.length, 1, host);
+    assert.equal(errors[0]?.question, 'turbo_cache_host', host);
+    assert.match(errors[0]?.message ?? '', /A host name or IPv4 address, as in ci-cache\.example\.internal, or empty/);
+  }
+});
+
+test('an app repo is asked whether its jobs are handed the service account token, a package repo is not', async () => {
+  assert.equal((await render({ ci_service_account: false })).answers.ci_service_account, false);
+  assert.ok(!('ci_service_account' in (await render({ publishes_packages: true })).answers));
 });
 
 test('a package repo is asked where it publishes', async () => {
   const result = await render({ publishes_packages: true });
   assert.equal(result.answers.package_registry, 'npm');
-  assert.ok(!('display_versions' in result.answers));
   const github = await render({ publishes_packages: true, package_registry: 'github' });
   assert.match(textOf(github, 'PLEXUS.md'), /the forge's package registry, private to the tenant,/);
 });
@@ -103,15 +136,6 @@ test('a scope with a trailing newline is refused', async () => {
   assert.equal(errors[0]?.question, 'private_packages_scope');
 });
 
-test('the major of a display version is 1 or higher', async () => {
-  for (const major of [1, 3]) assert.deepEqual((await render({ display_versions: true, major })).errors, []);
-  for (const major of [0, -1]) {
-    const { errors } = await render({ display_versions: true, major });
-    assert.equal(errors[0]?.question, 'major', `${major}`);
-    assert.match(errors[0]?.message ?? '', /A major, 1 or higher/);
-  }
-});
-
 test('only a choice of the question is an answer', async () => {
   for (const answers of [{ ci_strategy: 'cloud' }, { ci_overlay: 'wireguard' }]) {
     assert.equal((await render(answers)).errors.length, 1);
@@ -119,11 +143,10 @@ test('only a choice of the question is an answer', async () => {
 });
 
 test('the marker is written once, and without frontmatter, which plx writes', async () => {
-  const result = await render({ display_versions: true });
+  const result = await render();
   assert.equal(result.files.get('PLEXUS.md')?.policy, 'born-once');
   assert.ok(!textOf(result, 'PLEXUS.md').startsWith('---'));
   assert.match(textOf(result, 'PLEXUS.md'), /^- An app repo of `acme`/);
-  assert.match(textOf(result, 'PLEXUS.md'), /Display versions \(PLX-Releases\)/);
   for (const [path, origin] of result.files) if (path !== 'PLEXUS.md') assert.equal(origin.policy, 'merge', path);
 });
 
@@ -158,22 +181,30 @@ test('the marker says the version is its own, and the pin follows it', async () 
   assert.doesNotMatch(marker, /is its `plx` pin/);
 });
 
-test('a generated file says its template lives in tooling', async () => {
-  const lines = generatedFrom(await render({ ci_strategy: 'hybrid' }));
-  assert.ok(lines.length > 0);
-  for (const [path, line] of lines)
-    assert.match(
-      line,
-      /^# Generated from plexus-ms\/tooling, templates\/repo-turbo(\.|: edit the template, never this file\.)$/,
-      path,
-    );
+test('a generated file says its template lives in tooling, and an app repo’s workflow names the package that carries it', async () => {
+  for (const publishes_packages of [false, true]) {
+    const lines = generatedFrom(await render({ ci_strategy: 'byom', publishes_packages }));
+    assert.ok(lines.length > 0);
+    for (const [path, line] of lines)
+      if (!publishes_packages && path.startsWith('.github/workflows/'))
+        assert.equal(
+          line,
+          '# Generated from templates/repo-turbo of @plexus-ms/cli: edit the template, never this file.',
+        );
+      else
+        assert.match(
+          line,
+          /^# Generated from plexus-ms\/tooling, templates\/repo-turbo(\.|: edit the template, never this file\.)$/,
+          path,
+        );
+  }
 });
 
 test('no turbo input names an answers file', async () => {
   assert.doesNotMatch(textOf(await render(), 'turbo.json'), /answers/);
 });
 
-// The five verbs, the task graph and the hooks (§ 1 and § 6 of the decisions, PLX-Repo).
+// The six verbs, the task graph and the hooks (§ 1 and § 6 of the decisions, PLX-Repo).
 
 /** The tasks of a rendered `turbo.json`. */
 const turboOf = (result: Awaited<ReturnType<typeof render>>) =>
@@ -185,11 +216,11 @@ const turboOf = (result: Awaited<ReturnType<typeof render>>) =>
 
 const SHAPES = [{}, { publishes_packages: true }];
 
-test('a repo has the five verbs as root tasks, each taking an optional name, and no verify', async () => {
+test('a repo has the six verbs as root tasks, each taking an optional name, and no verify', async () => {
   for (const answers of SHAPES) {
     const mise = textOf(await render(answers), 'mise.toml');
     const tasks = tasksOf(mise);
-    for (const verb of ['dev', 'build', 'check', 'test', 'e2e']) {
+    for (const verb of ['dev', 'build', 'check', 'test', 'e2e', 'publish']) {
       assert.ok(tasks.includes(verb), `${verb} ${JSON.stringify(answers)}`);
       assert.match(taskOf(mise, verb), /^usage = .*\[name\]/m, verb);
     }
@@ -233,13 +264,56 @@ test('e2e runs the e2e of Turbo alone: it neither tests nor checks', async () =>
   }
 });
 
+test('publish runs the publish of Turbo in an app repo, and changeset publish in a package repo, and no other verb', async () => {
+  const app = runOf(textOf(await render(), 'mise.toml'), 'publish');
+  assert.match(app, /turbow trusted run publish/);
+  const packages = runOf(textOf(await render({ publishes_packages: true }), 'mise.toml'), 'publish');
+  assert.match(packages, /changeset publish/);
+  assert.doesNotMatch(packages, /turbow/);
+  for (const run of [app, packages])
+    assert.doesNotMatch(run, /mise run|turbow \w+ run (check|test|build|e2e)/, 'publish runs no other verb');
+});
+
 test('the dependsOn of the graph hold data dependencies only', async () => {
   for (const answers of SHAPES) {
     const tasks = turboOf(await render(answers));
-    for (const task of ['build', 'check', 'test', 'e2e']) assert.deepEqual(tasks[task]?.dependsOn, ['^build'], task);
+    for (const task of ['build', 'e2e']) assert.deepEqual(tasks[task]?.dependsOn, ['^build'], task);
     assert.equal(tasks.dev?.cache, false);
     assert.equal(tasks.dev?.dependsOn, undefined);
   }
+});
+
+test('check and test wait for no build in an app repo, whose packages export their source, and for the packages’ in a package repo', async () => {
+  const app = turboOf(await render());
+  const packages = turboOf(await render({ publishes_packages: true }));
+  for (const task of ['check', 'test']) {
+    assert.equal(app[task]?.dependsOn, undefined, `${task} of an app repo`);
+    assert.deepEqual(packages[task]?.dependsOn, ['^build'], `${task} of a package repo`);
+  }
+});
+
+test('publish is never cached and waits for the build of its own project only, in an app repo', async () => {
+  const tasks = turboOf(await render());
+  assert.equal(tasks.publish?.cache, false);
+  assert.deepEqual(tasks.publish?.dependsOn, ['build']);
+  assert.equal(
+    turboOf(await render({ publishes_packages: true })).publish,
+    undefined,
+    'a package repo has no Turbo publish',
+  );
+});
+
+test('publish is handed where the images go, the registry’s login, the npmrc and the key by name, and hashes nothing', async () => {
+  // IMAGE_PREFIX and NPM_CONFIG_USERCONFIG Turbo would hide. DOCKER_CONFIG and the key pass by Turbo's own list
+  // today, which its documentation does not name, so the task names them too.
+  const { publish } = turboOf(await render());
+  assert.deepEqual(publish?.passThroughEnv, [
+    'IMAGE_PREFIX',
+    'DOCKER_CONFIG',
+    'NPM_CONFIG_USERCONFIG',
+    'NEXT_SERVER_ACTIONS_ENCRYPTION_KEY',
+  ]);
+  assert.equal(publish?.env, undefined);
 });
 
 test('test files are no input of build, and are an input of check and test', async () => {
@@ -349,12 +423,16 @@ test('pre-commit fixes lint on the staged files, then checks; pre-push tests', a
   assert.doesNotMatch(push, /mise :check/);
 });
 
-test('a workflow asks _check.yml only for tasks the repo has', async () => {
+test('a workflow runs and asks _check.yml only for tasks the repo has', async () => {
   for (const answers of SHAPES) {
     const result = await render(answers);
     const tasks = tasksOf(textOf(result, 'mise.toml'));
-    for (const path of pathsOf(result).filter((p) => p.startsWith('.github/workflows/')))
-      for (const [, asked] of textOf(result, path).matchAll(/^ +tasks: (.+)$/gm))
+    for (const path of pathsOf(result).filter((p) => p.startsWith('.github/workflows/'))) {
+      const text = textOf(result, path);
+      for (const [, asked] of text.matchAll(/^ +tasks: (.+)$/gm))
         for (const task of (asked ?? '').split(' ')) assert.ok(tasks.includes(task), `${path} asks for ${task}`);
+      for (const [, task = ''] of text.matchAll(/run: mise run ([\w-]+)$/gm))
+        assert.ok(tasks.includes(task), `${path} runs ${task}`);
+    }
   }
 });

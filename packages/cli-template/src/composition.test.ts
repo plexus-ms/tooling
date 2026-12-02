@@ -319,6 +319,65 @@ questions:
   assert.deepEqual(listing(alone.tree), { 'names.txt': 'crate crate' });
 });
 
+/** The `variables.json` of a template, holding `variables`. */
+const variablesOf = (variables: unknown) => ({ 'variables.json': JSON.stringify(variables) });
+
+test('the variables.json of a template gives it variables, seen in its files and paths, and they are no answers', () => {
+  const crated = template(
+    'name: crate\n',
+    { 'stamp.txt.jinja': 'from {{ _stamp }}', '{{ _stamp }}.txt': 'x' },
+    variablesOf({ _stamp: '7' }),
+  );
+  const result = render([template(basket, { 'b.txt.jinja': '{{ fruit }}' }), crated], { fruit: 'pear' });
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(listing(result.tree), { 'b.txt': 'pear', 'stamp.txt': 'from 7', '7.txt': 'x' });
+  assert.deepEqual(result.answers, { fruit: 'pear' });
+  assert.deepEqual(result.unused, []);
+  assert.ok(!listing(result.tree)['variables.json'], 'the file is no file of the render');
+});
+
+test('a template sees the variables of its own file alone, and a variable its file lacks is undefined, naming it', () => {
+  const stamped = template('name: crate\n', { 'stamp.txt.jinja': '{{ _stamp }}' }, variablesOf({ _stamp: '7' }));
+  const other = template(basket, { 'b.txt.jinja': '{{ fruit }} {{ _stamp }}' });
+  const result = render([stamped, other], { fruit: 'pear' });
+  assert.deepEqual(
+    result.errors.map(({ template, message }) => [template, /`_stamp`/.test(message)]),
+    [['basket', true]],
+  );
+  assert.ok(render([template('name: crate\n', { 's.txt.jinja': '{{ _stamp }}' })], {}).errors.length > 0);
+});
+
+test('a variable that a template uses and that is no non-empty string is an error naming it, one nobody uses is no error', () => {
+  const files = { 'stamp.txt.jinja': '{{ _stamp }}', 'path-{{ _dir }}.txt': 'x' };
+  for (const bad of ['', null, 3, ['a']]) {
+    const result = render([template('name: crate\n', files, variablesOf({ _stamp: bad, _dir: 'd' }))], {});
+    assert.deepEqual(
+      result.errors.map((e) => e.message),
+      ['the variable `_stamp` is used by a template and is not a non-empty string'],
+    );
+  }
+  const fine = render([template('name: crate\n', files, variablesOf({ _stamp: 's', _dir: 'd', _typo: 3 }))], {});
+  assert.deepEqual(fine.errors, []);
+  const path = render([template('name: crate\n', files, variablesOf({ _stamp: 's', _dir: '' }))], {});
+  assert.equal(path.errors.length, 1, 'a path part is a use too');
+});
+
+test('a variables.json that is no JSON object of names that start with _ is an error naming the file, and the template renders nothing', () => {
+  const bad: [string, string][] = [
+    ['{', 'is no JSON'],
+    ['[]', 'is not a map'],
+    ['{"stamp": "7"}', 'start with `_`'],
+    ['{"_templates": "7"}', '`_templates`'],
+  ];
+  for (const [text, message] of bad) {
+    const result = render([template('name: crate\n', { 'a.txt': 'x' }, { 'variables.json': text })], {});
+    assert.equal(result.errors.length, 1, text);
+    assert.equal(result.errors[0]?.path, 'variables.json', text);
+    assert.match(result.errors[0]?.message ?? '', new RegExp(message), text);
+    assert.equal(result.tree.size, 0, text);
+  }
+});
+
 test('two templates rendering the same path is an error naming both, and the render writes nothing', () => {
   const result = render(
     [

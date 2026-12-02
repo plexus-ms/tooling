@@ -1,0 +1,284 @@
+// What `plx-ci setup` does for a job (commands/setup.ts states the steps).
+import { createSign } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { type Context, detailOf, orAbsent, type Plan, run, write } from '@plexus-ms/lib';
+import { need, ownerOf } from '../commands/shared.ts';
+import { mask, vaultOf } from './vault.ts';
+
+export const JOBS = ['repo', 'deploy'] as const;
+export type Job = (typeof JOBS)[number];
+
+/** How a job reaches the tenant's hosts, the repo's answer ci_overlay: `none`, or `netbird`, over the overlay. */
+export const OVERLAYS = ['none', 'netbird'] as const;
+export type Overlay = (typeof OVERLAYS)[number];
+
+export interface SetupOptions {
+  job: Job;
+  /** How the job reaches the tenant's hosts: `netbird`, over the overlay, which a forge runner joins. */
+  overlay?: Overlay;
+  /** The repo installs private packages from the forge's package registry. */
+  privatePackages?: boolean;
+  /** The tenant's operations repo, in the owner's organisation, whose inventory a deploy reads. */
+  operationsRepo?: string;
+}
+
+/** The forge's registries, which the job's own token logs in to. */
+const IMAGE_REGISTRY = 'ghcr.io';
+const PACKAGE_REGISTRY = 'npm.pkg.github.com';
+/** The NetBird client a forge runner installs to join the overlay. */
+const NETBIRD_VERSION = '0.82.0';
+
+/**
+ * The tenant's cache host as the repo names it: its answer `turbo_cache_host`,
+ * which mise's environment hands every step of the job as
+ * PLX_TURBO_CACHE_HOST. Undefined where the repo names none.
+ */
+const cacheHostOf = (env: NodeJS.ProcessEnv): string | undefined => env.PLX_TURBO_CACHE_HOST?.trim() || undefined;
+
+export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const repository = need('GITHUB_REPOSITORY', env);
+  const owner = ownerOf(repository);
+  const repo = repository.split('/')[1] ?? repository;
+  const vaultName = `${owner}-ci`;
+  const temp = need('RUNNER_TEMP', env);
+  const vault = vaultOf(ctx, env);
+  const outputs: Record<string, string> = {};
+  const variables: Record<string, string> = {};
+  const plan: Plan = [];
+  // A slot of a runner host shares the host's network, which is on the overlay, and a repo slot carries its host's
+  // cache tokens: only a forge runner joins, and only for what it reaches there.
+  const cacheHost = cacheHostOf(env);
+  const overlay =
+    env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+    options.overlay === 'netbird' &&
+    (options.job === 'deploy' || cacheHost !== undefined);
+  const setupKey = overlay ? await vault.read(`op://${vaultName}/netbird/setup-key`) : undefined;
+
+  if (options.job === 'repo') {
+    outputs['server-actions-key'] = await vault.read(`op://${vaultName}/repo_${repo}/server-actions-key`);
+    if (overlay) {
+      variables.PLX_TURBO_SHARED_TOKEN = await vault.read(`op://${vaultName}/turbo-cache/shared-token`);
+      variables.PLX_TURBO_TRUSTED_TOKEN = await vault.read(`op://${vaultName}/turbo-cache/trusted-token`);
+    }
+    const token = need('GITHUB_TOKEN', env);
+    const docker = join(temp, 'docker');
+    // The forge masks its token, not the token encoded.
+    const auth = Buffer.from(`${need('GITHUB_ACTOR', env)}:${token}`).toString('base64');
+    mask(ctx, auth);
+    plan.push(...login(join(docker, 'config.json'), `${JSON.stringify({ auths: { [IMAGE_REGISTRY]: { auth } } })}\n`));
+    variables.DOCKER_CONFIG = docker;
+    if (options.privatePackages) {
+      const npmrc = join(temp, 'npm', 'npmrc');
+      plan.push(...login(npmrc, `//${PACKAGE_REGISTRY}/:_authToken=${token}\n`));
+      variables.NPM_CONFIG_USERCONFIG = npmrc;
+    }
+  } else {
+    const sshKey = keyLines(ctx, await vault.read(`op://${vaultName}/deploy-ssh/private key?ssh-format=openssh`));
+    const clientId = await vault.read(`op://${vaultName}/github-app/client-id`, { secret: false });
+    const appKey = keyLines(ctx, await vault.read(`op://${vaultName}/github-app/private-key`));
+    const operations = options.operationsRepo || 'operations';
+    const token = await operationsToken(ctx, {
+      api: env.GITHUB_API_URL || 'https://api.github.com',
+      owner,
+      repo: operations,
+      clientId,
+      jwt: jwtOf(clientId, appKey),
+    });
+    if (token) outputs['operations-token'] = token;
+    else ctx.say(`[dry-run] a token of the tenant’s App that may read ${owner}/${operations}`);
+    const socket = join(temp, 'ssh-agent.sock');
+    plan.push(
+      run('ssh-agent', ['-a', socket]),
+      run('ssh-add', ['-'], { input: sshKey, env: { SSH_AUTH_SOCK: socket } }),
+    );
+    variables.SSH_AUTH_SOCK = socket;
+  }
+
+  ctx.say(
+    vault.access === 'connect'
+      ? `the vault ${vaultName}, through the runner’s Connect server`
+      : `the vault ${vaultName}, with the service account`,
+  );
+  await ctx.apply(plan);
+  if (setupKey) {
+    try {
+      // The cache host is the repo job's to reach; a deploy job's key reaches the app hosts alone.
+      await joinOverlay(ctx, {
+        setupKey,
+        hostname: `ci-${need('GITHUB_RUN_ID', env)}-${options.job}`,
+        waitFor: options.job === 'repo' ? cacheHost : undefined,
+      });
+      outputs.joined = 'true';
+    } catch (error) {
+      // The cache spares work and is never a reason to fail: the verbs run without it, as turbow says.
+      if (options.job === 'deploy') throw error;
+      ctx.io.stdout.write(
+        `::warning::without the remote cache: the job did not join the overlay (${detailOf(error)})\n`,
+      );
+    }
+  }
+  hand(ctx, 'the outputs of the step', () => need('GITHUB_OUTPUT', env), outputs);
+  hand(ctx, 'the environment of the job', () => need('GITHUB_ENV', env), variables);
+}
+
+/**
+ * Join the tenant's overlay as a peer for the length of the job, as NetBird
+ * documents its client: from NetBird's Debian repository at a pinned version,
+ * up with the setup key in the environment (NB_SETUP_KEY), never on argv. The
+ * key's policy makes the peer ephemeral and lets it reach what the job needs.
+ * It counts as joined once the management server lists it as connected and,
+ * since names arrive with the network map some seconds later, once
+ * `waitFor` resolves, or without one once the map names any peer.
+ */
+async function joinOverlay(
+  ctx: Context,
+  { setupKey, hostname, waitFor }: { setupKey: string; hostname: string; waitFor?: string },
+): Promise<void> {
+  const keyring = '/usr/share/keyrings/netbird-archive-keyring.gpg';
+  const status = async () => await orAbsent(ctx.read('sudo', ['netbird', 'status']));
+  const key = ctx.dryRun ? '' : await ctx.read('curl', ['-fsSL', 'https://pkgs.netbird.io/debian/public.key']);
+  await ctx.apply([
+    run('sudo', ['gpg', '--dearmor', '-o', keyring], { input: key }),
+    run('sudo', ['tee', '/etc/apt/sources.list.d/netbird.list'], {
+      input: `deb [signed-by=${keyring}] https://pkgs.netbird.io/debian stable main\n`,
+    }),
+    run('sudo', ['apt-get', 'update', '-qq']),
+    run('sudo', ['apt-get', 'install', '-y', '-qq', `netbird=${NETBIRD_VERSION}`]),
+    run('sudo', ['--preserve-env=NB_SETUP_KEY', 'netbird', 'up', '--hostname', hostname], {
+      env: { NB_SETUP_KEY: setupKey },
+    }),
+  ]);
+  if (ctx.dryRun) return;
+  await until('the management server listing the peer as connected', 30, async () =>
+    /Management: Connected/.test((await status()) ?? ''),
+  );
+  if (waitFor)
+    await until(`${waitFor} resolving on the overlay`, 60, async () =>
+      Boolean(await orAbsent(ctx.read('getent', ['hosts', waitFor]))),
+    );
+  else await until('the overlay’s network map', 60, async () => /Peers count: \d+\/[1-9]/.test((await status()) ?? ''));
+  ctx.say(`joined the overlay as ${hostname}`);
+}
+
+/** Ask `ok` once a second, `seconds` times at most; an error naming `what` when it never answers yes. */
+async function until(what: string, seconds: number, ok: () => Promise<boolean>): Promise<void> {
+  for (let i = 0; i < seconds; i++) {
+    if (await ok()) return;
+    await new Promise((done) => setTimeout(done, 1000));
+  }
+  throw new Error(`no ${what} within ${seconds} s`);
+}
+
+/** Append `values` to a file the forge gives a step, one `name=value` line each; narrated by name alone. */
+function hand(ctx: Context, what: string, file: () => string, values: Record<string, string>): void {
+  const names = Object.keys(values);
+  if (names.length === 0) return;
+  ctx.say(`${ctx.dryRun ? '[dry-run] ' : ''}${what}: ${names.join(', ')}`);
+  if (ctx.dryRun) return;
+  const path = file();
+  for (const [name, value] of Object.entries(values)) {
+    if (value.includes('\n')) throw new Error(`${name} spans lines, and ${what} take one line each`);
+    appendFileSync(path, `${name}=${value}\n`);
+  }
+}
+
+/** A login of the job's own: `content` at `path`, 0600 in a directory 0700, so that no other user reads it. */
+function login(path: string, content: string): Plan {
+  return [run('mkdir', ['-p', '-m', '700', dirname(path)]), write(path, content), run('chmod', ['600', path])];
+}
+
+/**
+ * A PEM key with its line breaks: a key pasted into a one-line field of the
+ * vault arrives with spaces in their place, which neither ssh-add nor a signer
+ * takes. Ends with a newline, which ssh-add needs. Masked line by line as it
+ * is returned, since the vault masked the key as one line: whatever prints the
+ * key later, at any verbosity, prints it masked.
+ */
+function keyLines(ctx: Context, key: string): string {
+  const k = key.trim();
+  const pasted = /^(-----BEGIN [A-Z0-9 ]+-----) *(.*?) *(-----END [A-Z0-9 ]+-----)$/.exec(k);
+  const [, begin = '', body = '', end = ''] = pasted ?? [];
+  const lines = k.includes('\n') || !pasted ? `${k}\n` : `${[begin, ...body.split(/ +/), end].join('\n')}\n`;
+  mask(ctx, lines);
+  return lines;
+}
+
+/**
+ * The JSON web token of the tenant's GitHub App, for its own API calls: RS256,
+ * issued by its client ID, backdated a minute for clock drift and valid for
+ * the ten minutes GitHub allows at most (GitHub's docs, "Generating a JSON Web
+ * Token (JWT) for a GitHub App"). Masked: it mints tokens while it lasts.
+ */
+function jwtOf(clientId: string, key: string): string {
+  const now = Math.floor(Date.now() / 1000);
+  const part = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const unsigned = `${part({ alg: 'RS256', typ: 'JWT' })}.${part({ iat: now - 60, exp: now + 540, iss: clientId })}`;
+  return `${unsigned}.${createSign('RSA-SHA256').update(unsigned).sign(key, 'base64url')}`;
+}
+
+/**
+ * A token of the App's installation that may read `repo` and nothing else,
+ * masked as soon as it exists; undefined under --dry-run, which calls nothing.
+ * The App's key stays in this process: the job is handed the token alone,
+ * which expires within the hour. A call GitHub answers with an error fails in
+ * one line that names the App by its client ID and the repo, never the JWT.
+ */
+async function operationsToken(
+  ctx: Context,
+  { api, owner, repo, clientId, jwt }: { api: string; owner: string; repo: string; clientId: string; jwt: string },
+): Promise<string | undefined> {
+  if (ctx.dryRun) return undefined;
+  mask(ctx, jwt);
+  const app = `the tenant’s GitHub App (client ID ${clientId})`;
+  const call = async (method: string, path: string, body?: unknown) => {
+    const out = await ctx.read('curl', ['-K', '-'], { input: curlConfig(method, `${api}${path}`, jwt, body) });
+    const status = Number(out.slice(out.lastIndexOf('\n') + 1));
+    const answer = parsed(out.slice(0, out.lastIndexOf('\n'))) as { id?: number; token?: string; message?: string };
+    if (status >= 200 && status < 300) return answer;
+    const says = `GitHub answered ${status}${answer.message ? `, ${answer.message}` : ''}`.replace(/\s+/g, ' ');
+    if (status === 401)
+      throw new Error(
+        `GitHub refused ${app} for ${owner}/${repo}: its private key and client ID do not belong together, or the runner’s clock is off (${says})`,
+      );
+    if (status === 404) throw new Error(`${app} is not installed on ${owner}/${repo}, or may not read it (${says})`);
+    throw new Error(`${method} ${path} for ${app} on ${owner}/${repo} failed (${says})`);
+  };
+  const { id } = await call('GET', `/repos/${owner}/${repo}/installation`);
+  const { token } = await call('POST', `/app/installations/${id}/access_tokens`, {
+    repositories: [repo],
+    permissions: { contents: 'read' },
+  });
+  if (!token) throw new Error(`GitHub gave no token for ${owner}/${repo}`);
+  mask(ctx, token);
+  return token;
+}
+
+/** An answer's JSON, or nothing where a proxy in between answered with a page of its own. */
+function parsed(body: string): unknown {
+  try {
+    return JSON.parse(body);
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * A request for `curl -K -`: the credential on stdin, never on argv, where a
+ * process listing would show it. The answer's body, then a line with its HTTP
+ * status, which a caller reads to say what failed.
+ */
+function curlConfig(method: string, url: string, bearer: string, body?: unknown): string {
+  const lines = [
+    `url = "${url}"`,
+    `request = "${method}"`,
+    'silent',
+    'show-error',
+    `header = "Authorization: Bearer ${bearer}"`,
+    'header = "Accept: application/vnd.github+json"',
+    'header = "X-GitHub-Api-Version: 2026-03-10"',
+    'write-out = "\\n%{http_code}"',
+  ];
+  if (body !== undefined) lines.push(`data = ${JSON.stringify(JSON.stringify(body))}`);
+  return `${lines.join('\n')}\n`;
+}

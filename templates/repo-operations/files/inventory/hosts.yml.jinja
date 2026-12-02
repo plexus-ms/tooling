@@ -3,11 +3,6 @@
 platform:
   hosts:
     host01.{{ tenant }}.example:
-{%- if ci_strategy != 'github' %}
-
-ci:
-  hosts: {}
-{%- endif %}
 {%- if infrastructure %}
 
 proxmox:

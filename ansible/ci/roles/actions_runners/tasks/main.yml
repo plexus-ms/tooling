@@ -1,22 +1,6 @@
 ---
-- name: Require where the slots register
-  ansible.builtin.assert:
-    that:
-      - actions_runners_scope in ['repo', 'org']
-      - actions_runners_scope != 'repo' or actions_runners_repo is match('^[^/]+/[^/]+$')
-      - actions_runners_scope != 'org' or actions_runners_org | length > 0
-    fail_msg: >-
-      actions_runners_scope is `repo` with actions_runners_repo as owner/name,
-      or `org` with actions_runners_org (and actions_runners_runner_group).
-
-- name: Require the slots by size
-  ansible.builtin.assert:
-    that:
-      - actions_runners_slots.keys() | difference(['small', 'medium', 'large']) | length == 0
-      - actions_runners_slots.values() | select('mapping') | list | length == actions_runners_slots | length
-    fail_msg: >-
-      actions_runners_slots maps the sizes small, medium and large to
-      `{ count: <n>, memory: <limit> }`, e.g. `small: { count: 4, memory: 2g }`.
+- name: The values and the jobs' user
+  ansible.builtin.include_tasks: host.yml
 
 - name: Name the slots and their units
   ansible.builtin.set_fact:
@@ -25,9 +9,9 @@
   vars:
     names: >-
       {%- set names = [] -%}
-      {%- for size, slot in actions_runners_slots.items() -%}
+      {%- for kind, slot in actions_runners_slots.items() -%}
       {%- for n in range(1, (slot.count | default(0) | int) + 1) -%}
-      {%- set _ = names.append(size ~ '-' ~ n) -%}
+      {%- set _ = names.append(kind ~ '-' ~ n) -%}
       {%- endfor -%}
       {%- endfor -%}
       {{ names }}
@@ -37,14 +21,13 @@
     name: [curl, jq, openssl]
     state: present
 
-- name: Create the configuration directories
+- name: Create the configuration directory
   ansible.builtin.file:
-    path: "{{ item }}"
+    path: /etc/ci-runner
     state: directory
     owner: root
     group: root
     mode: "0700"
-  loop: [/etc/ci-runner, /etc/ci-registry]
 
 # The App's credentials: written when the run has them, kept when it does
 # not, required once.
@@ -84,8 +67,7 @@
     that: actions_runners_app_pem.stat.exists or ansible_check_mode
     fail_msg: >-
       The host has no App credentials and the run brought none:
-      CI_APP_CLIENT_ID and CI_APP_PRIVATE_KEY, from the CI vault's item
-      github-app through secrets.env.
+      actions_runners_app_client_id and actions_runners_app_private_key.
 
 - name: Write where the slots register
   ansible.builtin.copy:
@@ -98,9 +80,25 @@
       REPO={{ actions_runners_repo }}
       ORG={{ actions_runners_org }}
       GROUP='{{ actions_runners_runner_group }}'
-      HOST={{ inventory_hostname }}
-      EXTRA_LABELS={{ actions_runners_extra_labels | join(',') }}
+      HOST={{ ansible_facts['hostname'] }}
   notify: Restart the slots
+
+# What the scripts that speak to the forge share (files/ci-runner-forge).
+- name: Create the scripts' library directory
+  ansible.builtin.file:
+    path: /usr/local/lib/ci-runner
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the forge calls the scripts share
+  ansible.builtin.copy:
+    src: ci-runner-forge
+    dest: /usr/local/lib/ci-runner/forge
+    owner: root
+    group: root
+    mode: "0644"
 
 - name: Install the scripts
   ansible.builtin.copy:
@@ -109,19 +107,19 @@
     owner: root
     group: root
     mode: "0755"
-  loop: [ci-runner-jit, ci-runner-slot, ci-registry-refresh, ci-connect-refresh, ci-runner-housekeeping]
+  loop: [ci-runner-jit, ci-runner-unregister, ci-runner-slot, ci-connect-refresh, ci-runner-housekeeping]
 
 - name: Create the shared caches
   ansible.builtin.file:
     path: "{{ actions_runners_cache_dir }}/{{ item }}"
     state: directory
-    owner: "{{ actions_runners_runner_uid }}"
-    group: "{{ actions_runners_runner_uid }}"
+    owner: ci-runner
+    group: ci-runner
     mode: "0755"
   loop: ["", pnpm-store, mise, mise/data, mise/state, mise/cache, corepack, ms-playwright]
 
 - name: Pull the runner image
-  when: not actions_runners_image_build
+  when: not actions_runners_image_build | bool
   ansible.builtin.command:
     cmd: docker pull {{ actions_runners_image }}
   register: actions_runners_pull
@@ -129,7 +127,7 @@
   notify: Restart the slots
 
 - name: Build the runner image on the host
-  when: actions_runners_image_build
+  when: actions_runners_image_build | bool
   block:
     - name: Copy the image's build context
       ansible.builtin.copy:
@@ -156,15 +154,33 @@
       notify: Restart the slots
 
 - name: The registry pair
-  when: actions_runners_registry
+  when: actions_runners_registry | bool
   ansible.builtin.include_tasks: registry.yml
 
+# A host that does not ask for the pair has nothing of it, and one that no
+# longer does loses it.
+- name: No registry pair
+  when: not actions_runners_registry | bool
+  block:
+    - name: Stop the registry pair
+      ansible.builtin.command:
+        cmd: docker rm --force ci-registry ci-registry-previous
+      register: actions_runners_registry_removed
+      changed_when: actions_runners_registry_removed.stdout | length > 0
+      failed_when: false
+
+    - name: Remove the registry's files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: [/etc/ci-registry, /usr/local/sbin/ci-registry-refresh]
+
 - name: The Connect server
-  when: actions_runners_connect
+  when: actions_runners_connect | bool
   ansible.builtin.include_tasks: connect.yml
 
 - name: No Connect server
-  when: not actions_runners_connect
+  when: not actions_runners_connect | bool
   block:
     # Without Connect the slots read with the workflow's service account token.
     - name: Remove the slots' Connect token
@@ -184,10 +200,10 @@
   ansible.builtin.include_tasks: buildkit.yml
 
 # What a slot's container is made of: the image for every slot, the
-# cache directory a medium or large slot mounts from, and where the host's
+# cache directory a repo slot mounts from, and where the host's
 # BuildKit service listens, which every slot's jobs are told as BUILDKIT_HOST
 # (a publish builds through it), from the one variable the service's
-# configuration takes its port from; the memory limit per size. ci-runner-slot reads both at the start of
+# configuration takes its port from; the memory limit per kind. ci-runner-slot reads both at the start of
 # a container, and the JIT script reads where to register, so a change to any
 # of them restarts the slots (the handler): a job in flight on this host
 # fails and is run again by hand, which a configure run on a runner host
@@ -205,9 +221,9 @@
       BUILDKIT_HOST=tcp://127.0.0.1:{{ actions_runners_buildkit_port }}
   notify: Restart the slots
 
-- name: Write each size's limit
+- name: Write each kind's limit
   ansible.builtin.copy:
-    dest: /etc/ci-runner/size-{{ item.key }}.env
+    dest: /etc/ci-runner/kind-{{ item.key }}.env
     owner: root
     group: root
     mode: "0600"
@@ -222,7 +238,7 @@
 # mints the slot's config; the container runs one job and exits, and
 # systemd starts the next one. A stop ends the container with SIGTERM, which
 # docker run reports as 143: that is a slot stopped, not one that failed, so
-# a reboot marks no slot failed and mails nobody.
+# a reboot marks no slot failed.
 - name: Install the slot unit
   ansible.builtin.copy:
     dest: /etc/systemd/system/ci-runner@.service
@@ -231,7 +247,7 @@
     mode: "0644"
     content: |
       [Unit]
-      Description=CI runner slot {{ inventory_hostname }}-%i
+      Description=CI runner slot {{ ansible_facts['hostname'] }}-%i
       After=network-online.target docker.service
       Wants=network-online.target
       Requires=docker.service
@@ -271,7 +287,7 @@
       [Service]
       Type=oneshot
       Environment=IMAGE={{ actions_runners_image }}
-      Environment=PULL={{ (not actions_runners_image_build) | lower }}
+      Environment=PULL={{ (not actions_runners_image_build | bool) | lower }}
       Environment=REGISTRY={{ actions_runners_registry | bool | lower }}
       Environment=REGISTRY_IMAGE={{ actions_runners_registry_image }}
       Environment=DISK_ALERT_PERCENT={{ actions_runners_disk_alert_percent }}

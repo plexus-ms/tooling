@@ -17,9 +17,8 @@ concurrency:
 
 jobs:
   check:
-    uses: plexus-ms/tooling/.github/workflows/_check.yml@0.134.1
+    uses: plexus-ms/tooling/.github/workflows/_check.yml@{% endraw %}{{ _plexus_version }}{% raw %}
     with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
-      size: small
+      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}' }}
       tasks: test
 {% endraw %}

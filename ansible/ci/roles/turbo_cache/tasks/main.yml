@@ -1,0 +1,162 @@
+---
+- name: Require the owner, the store and the buckets' keys
+  ansible.builtin.assert:
+    that:
+      - turbo_cache_owner | length > 0
+      - turbo_cache_s3_endpoint | length > 0
+      - turbo_cache_s3_region | length > 0
+      - turbo_cache_instances | rejectattr('access_key') | list | length == 0
+      - turbo_cache_instances | rejectattr('secret_key') | list | length == 0
+    fail_msg: >-
+      turbo_cache_owner names the buckets, and the run's environment holds the
+      store and a key per bucket: CI_TURBO_S3_ENDPOINT, CI_TURBO_S3_REGION,
+      CI_TURBO_SHARED_ACCESS_KEY, CI_TURBO_SHARED_SECRET_KEY,
+      CI_TURBO_TRUSTED_ACCESS_KEY and CI_TURBO_TRUSTED_SECRET_KEY.
+
+- name: Require the fixed tokens of the cache host
+  when: turbo_cache_overlay | bool
+  ansible.builtin.assert:
+    that: turbo_cache_instances | rejectattr('token') | list | length == 0
+    fail_msg: >-
+      With turbo_cache_overlay the run's environment holds the two fixed
+      tokens: CI_TURBO_SHARED_TOKEN and CI_TURBO_TRUSTED_TOKEN.
+
+- name: Install the cache server
+  ansible.builtin.get_url:
+    url: "{{ turbo_cache_url }}"
+    dest: /usr/local/bin/turbo-cache-server
+    checksum: sha256:{{ turbo_cache_sha256 }}
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart the cache servers
+
+- name: Create the configuration directory
+  ansible.builtin.file:
+    path: /etc/ci-turbo-cache
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# The server takes its settings from its environment alone, and a .env file
+# in its working directory or above, which / has none of. Path-style requests
+# work with every S3 store. OTEL_SDK_DISABLED keeps it from building exporters
+# for traces and metrics that nothing receives.
+- name: Write each server's settings
+  no_log: true
+  ansible.builtin.copy:
+    dest: /etc/ci-turbo-cache/{{ item.name }}.env
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      HOST={{ item.host }}
+      PORT={{ item.port }}
+      S3_ENDPOINT={{ turbo_cache_s3_endpoint }}
+      S3_REGION={{ turbo_cache_s3_region }}
+      S3_BUCKET_NAME={{ item.bucket }}
+      S3_ACCESS_KEY={{ item.access_key }}
+      S3_SECRET_KEY={{ item.secret_key }}
+      S3_USE_PATH_STYLE=true
+      OTEL_SDK_DISABLED=true
+  loop: "{{ turbo_cache_instances }}"
+  notify: Restart the cache servers
+
+# A fixed token replaces what the file holds; otherwise the file is written
+# once, with a token generated here, and kept.
+- name: Write each server's token
+  no_log: true
+  ansible.builtin.copy:
+    dest: /etc/ci-turbo-cache/{{ item.name }}-token.env
+    owner: root
+    group: root
+    mode: "0600"
+    force: "{{ item.token | length > 0 }}"
+    content: "TURBO_TOKEN={{ item.token or lookup('ansible.builtin.password', '/dev/null', chars=['ascii_lowercase', 'digits'], length=64) }}\n"
+  loop: "{{ turbo_cache_instances }}"
+  notify: Restart the cache servers
+
+- name: Read the tokens
+  no_log: true
+  ansible.builtin.slurp:
+    src: /etc/ci-turbo-cache/{{ item }}-token.env
+  loop: [shared, trusted]
+  register: turbo_cache_token_files
+
+- name: Offer the servers' addresses and tokens to the slots
+  no_log: true
+  ansible.builtin.set_fact:
+    turbo_cache_shared_url: http://127.0.0.1:8585
+    turbo_cache_trusted_url: http://127.0.0.1:8586
+    turbo_cache_shared_token: "{{ (turbo_cache_token_files.results[0].content | b64decode | trim)[12:] }}"
+    turbo_cache_trusted_token: "{{ (turbo_cache_token_files.results[1].content | b64decode | trim)[12:] }}"
+
+- name: Write what a repo slot is handed
+  no_log: true
+  ansible.builtin.copy:
+    dest: /etc/ci-turbo-cache/slot.env
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      PLX_TURBO_SHARED={{ turbo_cache_shared_url }}
+      PLX_TURBO_SHARED_TOKEN={{ turbo_cache_shared_token }}
+      PLX_TURBO_TRUSTED={{ turbo_cache_trusted_url }}
+      PLX_TURBO_TRUSTED_TOKEN={{ turbo_cache_trusted_token }}
+
+# A user of its own per server, named for the instance: under one user the
+# shared server, which the overlay reaches from development machines, could
+# read the trusted one's environment. No LogsDirectory=: it sets
+# LOGS_DIRECTORY, which makes the server write a log file there besides stdout,
+# never rotated. No order after the overlay: an address of every interface
+# needs none.
+- name: Install the cache server unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/ci-turbo-cache@.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Turbo remote cache server %i of the CI runner slots
+      Documentation=https://github.com/brunojppb/turbo-cache-server
+      After=network-online.target
+      Wants=network-online.target
+      StartLimitIntervalSec=0
+
+      [Service]
+      EnvironmentFile=/etc/ci-turbo-cache/%i.env
+      EnvironmentFile=/etc/ci-turbo-cache/%i-token.env
+      ExecStart=/usr/local/bin/turbo-cache-server
+      WorkingDirectory=/
+      DynamicUser=yes
+      User=ci-turbo-cache-%i
+      Restart=always
+      RestartSec=2s
+
+      [Install]
+      WantedBy=multi-user.target
+  notify: Restart the cache servers
+
+- name: Admit the two ports on the overlay's interface
+  when: turbo_cache_overlay | bool
+  ansible.builtin.include_role:
+    name: plexus.host.firewall
+    tasks_from: fragment
+  vars:
+    firewall_fragment_name: ci-turbo-cache
+    firewall_fragment_rules: |
+      add rule inet firewall input iifname "{{ turbo_cache_overlay_interface }}" tcp dport { 8585, 8586 } accept
+
+- name: Flush handlers
+  ansible.builtin.meta: flush_handlers
+
+# By name: Ansible prints an item it loops over at -v, whatever its label, and
+# an instance holds its keys and token.
+- name: Enable and start the cache servers
+  ansible.builtin.systemd_service:
+    name: ci-turbo-cache@{{ item }}.service
+    enabled: true
+    state: started
+  loop: "{{ turbo_cache_instances | map(attribute='name') }}"

@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
-    "e2e": "playwright test"
+    "e2e": "playwright install chromium && playwright test"
   },
   "devDependencies": {
     "{{ app }}": "workspace:*",

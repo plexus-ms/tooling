@@ -1,20 +1,24 @@
-// The daily sweep (§ 8 PLX-Delivery, the hybrid strategy), the last layer:
+// Stays for the transition of the consumers that have not migrated; the issues
+// labelled Contraction track its removal.
+//
+// The daily sweep of the throwaway instances an earlier version launched:
 // delete every plexus-ci instance in the zone that is stopped or past its
 // death deadline, and say so by mail. Nothing of the sweep's is clever: an
-// instance the other layers left behind is one that something else already
-// failed on, so it goes, and the mail says it went.
+// instance is one that something else already failed on, so it goes, and the
+// mail says it went.
 //
-// An instance kept after a missed boot (createInstances.ts) is the exception:
-// it is stopped on purpose and carries the label `kept` with the time. The
+// An instance kept after a missed boot is the exception: it is stopped on
+// purpose and carries the label `kept` with the time. The
 // sweep spares it, mails once more when it has been kept for seven days, and
 // deletes it after fourteen. The reminder needs no memory: a daily sweep
 // meets the eighth day exactly once.
 import type { Context } from '@plexus-ms/lib';
-import { KEPT_LABEL } from './destroyInstances.ts';
 import type { Exo, Instance } from './exoscale.ts';
 import { type Smtp, sendMail } from './mail.ts';
 import { iso } from './time.ts';
 
+/** The label a kept instance carries, its value the time it was kept; the sweep spares it. */
+export const KEPT_LABEL = 'kept';
 export const REMIND_AFTER_DAYS = 7;
 export const DELETE_KEPT_AFTER_DAYS = 14;
 const DAY = 86_400_000;

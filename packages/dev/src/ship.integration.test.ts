@@ -93,8 +93,10 @@ import {
   update,
   updateRecursive,
   VERSIONED_REPOS,
+  writeVersionFiles,
 } from '@plexus-ms/lib';
-import { CURRENT, templatesBefore } from '../../lib/src/testing/before.ts';
+import { CURRENT, REUSED, templatesBefore } from '../../lib/src/testing/before.ts';
+import { pathsOf, renderBundled, textOf } from '../../lib/src/testing/bundled.ts';
 import { type ShipOptions, type ShipResult, ship } from './ship.ts';
 
 const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'plx-ship-')));
@@ -291,9 +293,11 @@ let ASKED: (template: string, version: string) => { questions?: string[]; reads?
 /**
  * The templates of `version` below `root`: the web repo's root (`repo-turbo`),
  * its app (`app-nextjs`), and the operations repo (`repo-operations`). After
- * 0.1.0 the web root's template asks `lint`, with a default.
+ * 0.1.0 the web root's template asks `lint`, with a default. The templates
+ * of a version that was built carry their `variables.json` (`carry`), those of
+ * the checkout being cut do not.
  */
-function templatesFor(version: string, root: string): string {
+function templatesFor(version: string, root: string, carry = true): string {
   const files = (template: string) =>
     ({
       'files/template-owned.txt': `${owned(version)}\n`,
@@ -301,8 +305,14 @@ function templatesFor(version: string, root: string): string {
       ...(template === 'repo-turbo'
         ? { 'files/package.json': version === '0.1.0' ? '{"name": "web"}\n' : '{"name": "touched"}\n' }
         : {}),
-      ...(template === 'app-nextjs' ? {} : { 'files/mise.toml': miseToml(version) }),
+      ...(template === 'app-nextjs' ? {} : { 'files/mise.toml.jinja': miseToml('{{ _plexus_version }}') }),
       ...(template === 'app-nextjs' && version === '0.1.0' ? { 'files/old.txt': 'old\n' } : {}),
+      // Only the checkout being cut: a render of it at any other version than the one being cut fails.
+      ...(carry
+        ? {}
+        : {
+            'files/version-guard.txt.jinja': `{% if _plexus_version != '${version}' %}{{ rendered_at_the_wrong_version }}{% endif %}ok\n`,
+          }),
     }) as Record<string, string>;
   for (const template of ['repo-turbo', 'app-nextjs', 'repo-operations']) {
     // The app's layout is born once, and the fixture's apps leave it out, as a route-group app does.
@@ -325,7 +335,9 @@ function templatesFor(version: string, root: string): string {
       '',
     ].join('\n');
     const extra = born ? { 'files/layout.txt': born['files/layout.txt'] } : {};
-    for (const [path, text] of Object.entries({ 'template.yml': manifest, ...files(template), ...extra }))
+    // What the build of a plx writes into the templates it packs: the version they are, which the checkout never holds.
+    const variables = carry ? { 'variables.json': `${JSON.stringify({ _plexus_version: version })}\n` } : {};
+    for (const [path, text] of Object.entries({ 'template.yml': manifest, ...files(template), ...extra, ...variables }))
       put(join(root, template, path), text);
   }
   return root;
@@ -391,12 +403,12 @@ function fixture(name: string, kind: 'engine' | 'uncrossed' = 'engine'): void {
   );
   put(join(prim, '.github/workflows/pipeline.yml'), `jobs:\n  ci:\n    uses: ${TOOLING_REF}ci.yml@0.1.0\n`);
   put(join(prim, 'packages/lib/src/standard-index.json'), '{\n  "version": "0.1.0",\n  "citable": []\n}\n');
-  // The templates, as the checkout being cut holds them: the unreleased content, with the pins of
-  // the last version, which ship moves.
+  // The templates, as the checkout being cut holds them: the unreleased content. A literal pin of the
+  // last version in a plain `.yml` and `.toml` of a template is one a cut must leave as it is.
   const templates = join(prim, 'templates');
-  templatesFor('0.2.0', templates);
-  put(join(templates, 'repo-turbo/files/mise.toml'), miseToml('0.1.0'));
-  put(join(templates, 'repo-operations/files/mise.toml'), miseToml('0.1.0'));
+  templatesFor('0.2.0', templates, false);
+  put(join(templates, 'repo-turbo/stray.yml'), `jobs:\n  changes:\n    uses: ${TOOLING_REF}changes.yml@0.1.0\n`);
+  put(join(templates, 'repo-turbo/stray.toml'), miseToml('0.1.0'));
   put(
     join(templates, 'repo-turbo/files/.github/workflows/template-ci.yml.jinja'),
     `jobs:\n  changes:\n    uses: ${TOOLING_REF}changes.yml@0.1.0\n`,
@@ -636,7 +648,7 @@ test('dry run previews both phases and the consumers in scratch clones, and chan
   );
   assert.ok(!fakeLog().some((l) => l.startsWith('npm ')), 'registry not polled');
   assert.ok(has(out, 'tooling: packages/cli/package.json: @plexus-ms/cli → 0.2.0'), 'preview lists package bumps');
-  assert.ok(has(out, 'tooling: templates/repo-turbo/files/mise.toml: plx pin → 0.2.0'));
+  assert.ok(!has(out, 'templates/'), 'no template is written');
   assert.ok(!has(out, '@plexus-ms/config'), 'the config is a library on its own version line: no pin of it is written');
   assert.ok(has(out, 'compendium: mise.toml: plx pin → 0.2.0'));
   assert.ok(!has(out, 'contracts/alpha.md'), 'no module page is written');
@@ -661,6 +673,14 @@ test('dry run previews both phases and the consumers in scratch clones, and chan
   for (const site of ['acme/web', 'acme/web/apps/site', 'acme/platform'])
     assert.ok(has(out, `✓ merged clean: ${site}`), `${site} merged clean`);
   assert.ok(has(out, '[dry-run] clean template-owned.txt'), 'preview shows the template-owned change');
+  assert.ok(
+    has(out, '[dry-run] added version-guard.txt'),
+    'the preview renders the checkout at the version being cut, which the guard file checks',
+  );
+  assert.ok(
+    has(out, '[dry-run] clean mise.toml'),
+    'the unreleased templates render at the version being cut: the pin moves',
+  );
   assert.ok(has(out, '[dry-run] clean apps/site/template-owned.txt'), "and the app's");
   assert.ok(has(out, 'acme/platform: apps.yml workflow refs → @0.2.0'), 'preview lists the ref bumps');
   assert.ok(has(out, '(preview) acme/web: would commit, push plexus/0.2.0 and open a pull request against develop'));
@@ -729,27 +749,8 @@ test('happy path: tooling first, the npm wait, the rest, and no pull request in 
     ),
   );
   assert.ok(has(out, '→ phase: tooling\n'), 'phase one narrated');
-  // The templates tooling holds carry the version too: their pins, and the workflow refs they render.
-  const templates = join(prim, 'templates');
-  const reqs = read(join(templates, 'repo-operations/files/requirements.yml'));
-  assert.equal(reqs.match(/^ {4}version: 0\.2\.0$/gm)?.length, 2, 'both collection pins bumped');
-  assert.match(reqs, /^ {4}version: 9\.9\.9$/m, 'the other collection keeps its version');
-  assert.match(read(join(templates, 'repo-operations/files/mise.toml')), /version = "0\.2\.0"/);
-  assert.match(read(join(templates, 'repo-turbo/files/mise.toml')), /version = "0\.2\.0"/);
-  assert.match(
-    read(join(templates, 'repo-turbo/files/dev-deps.json.jinja')),
-    /"@plexus-ms\/config": "\^0\.0\.1"/,
-    'the config is not a pin of the version: the manifest keeps its range',
-  );
-  assert.match(
-    read(join(templates, 'repo-turbo/files/workspace-catalog.yaml')),
-    /"@plexus-ms\/config": 0\.0\.1$/m,
-    'and so does the catalog entry',
-  );
-  assert.match(
-    read(join(templates, 'repo-turbo/files/.github/workflows/template-ci.yml.jinja')),
-    /changes\.yml@0\.2\.0/,
-  );
+  // The templates tooling holds are no bookkeeping, a literal pin in one included: the version reaches them when they are rendered.
+  assert.equal(git(prim, 'diff', '--name-only', '0.1.0', '0.2.0', '--', 'templates').trim(), '', 'no template differs');
 
   // Phase two: the compendium.
   const map = read(join(up('compendium'), 'essentials/standard.md'));
@@ -793,28 +794,14 @@ test('happy path: tooling first, the npm wait, the rest, and no pull request in 
   });
 });
 
-test('every pin of the templates this checkout bundles is stamped where the template lies, the updates workflow among them', async () => {
-  fixture('bundled-pins');
-  // Each file of the real templates that carries the version, at its own path below the fixture's
-  // templates, at the fixture's last version; its citations neutralised, since the fixture's
-  // compendium holds none of the modules they name and ship's preflight checks them.
+test('no file of the templates this checkout bundles holds the version literally, so that ship has none to stamp', () => {
   const real = templatesRoot();
   const carrying = readdirSync(real, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => relative(real, join(entry.parentPath, entry.name)))
     .filter((rel) => read(join(real, rel)).includes(CURRENT))
     .sort();
-  assert.ok(carrying.includes('updates/files/.github/workflows/plx-update.yml.jinja'), carrying.join('\n'));
-  const at = (rel: string, version: string) =>
-    read(join(real, rel)).replaceAll(CURRENT, version).replaceAll('§', 'section').replaceAll('PLX-', 'PLX_');
-  const prim = up('tooling');
-  for (const rel of carrying) put(join(prim, 'templates', rel), at(rel, '0.1.0'));
-  commit(prim, 'the templates as this checkout holds them');
-  git(prim, 'push', '--quiet', 'origin', 'main');
-
-  const { error, out } = await run({ yes: true });
-  assert.equal(error, undefined, out);
-  for (const rel of carrying) assert.equal(read(join(prim, 'templates', rel)), at(rel, '0.2.0'), rel);
+  assert.deepEqual(carrying, []);
 });
 
 // ── the operator's loop over update: --recursive ────────────────────────────
@@ -1203,10 +1190,7 @@ test('disagreeing latest tags refuse a derived version; a hand-made tag refuses 
     const second = await run(options, { to: '0.2.0' });
     assert.match(second.error ?? '', /^tooling is tagged 0\.2\.0 already, and the bookkeeping would still write:$/m);
     assert.match(second.error ?? '', /^ {2}tooling: ansible\/host\/galaxy\.yml: plexus\.host version → 0\.2\.0$/m);
-    assert.match(
-      second.error ?? '',
-      /^ {2}tooling: templates\/repo-operations\/files\/requirements\.yml: plexus\.\* pins → 0\.2\.0$/m,
-    );
+    assert.doesNotMatch(second.error ?? '', /templates\//, 'no template is bookkeeping');
     assert.match(second.error ?? '', /^ {2}tooling: packages\/lib\/package\.json: @plexus-ms\/lib → 0\.2\.0$/m);
     assert.match(second.error ?? '', /^ {2}tooling: \.github\/workflows\/pipeline\.yml: workflow refs → @0\.2\.0$/m);
     assert.match(second.error ?? '', /^tooling: 0\.2\.0 has no GitHub release$/m, 'which tag a release locks, said');
@@ -2109,6 +2093,7 @@ test('update: a repo of the real templates whose version no longer asks a questi
   // The version the repo is on: this checkout's templates, with a question repo-turbo asks no more.
   const before = join(WS, 'before-templates');
   cpSync(templatesRoot(), before, { recursive: true });
+  writeVersionFiles(before, '0.1.0');
   const manifest = join(before, 'repo-turbo', 'template.yml');
   put(
     manifest,
@@ -2283,13 +2268,13 @@ for (const [template, answers, edits] of [
     const end = snapshot(human);
     const expected = { ...start };
     expected['PLEXUS.md'] = {
-      // The question repo-turbo has gained since the move is spliced into the marker, as an empty answer, and the
+      // The questions the templates have gained since the move are spliced into the marker, as their defaults, and the
       // answer to ci_registry, which the version no longer asks, leaves it (the package repo was never asked it).
       text: removeMarkerKeys(
         setMarkerKeys(start['PLEXUS.md']?.text ?? '', {
           version: CURRENT,
           templates: [template, 'updates'],
-          ...(template === 'repo-turbo' ? { postgres: '' } : {}),
+          ...(template === 'repo-turbo' ? { postgres: '', turbo_cache_host: '' } : { housekeeping: false }),
         }),
         template === 'repo-operations' ? ['ci_registry'] : [],
       ),
@@ -2300,8 +2285,8 @@ for (const [template, answers, edits] of [
       executable: false,
       text: (workflow?.text ?? '').replace(`templates/${template}: edit`, 'templates/updates: edit'),
     };
-    // Both templates have changed since the move (their verbs, their hooks, a question more in repo-turbo), so what the
-    // update took in of them is no longer the repo as it was: the marker, with that question added, and the files the
+    // Both templates have changed since the move (their verbs, their hooks, questions more in repo-turbo), so what the
+    // update took in of them is no longer the repo as it was: the marker, with those questions added, and the files the
     // move concerns are compared.
     const concerned = (files: typeof end) =>
       Object.fromEntries(Object.entries(files).filter(([path]) => path === 'PLEXUS.md' || MOVED.includes(path)));
@@ -2330,6 +2315,226 @@ test('update: a moved file the repo edited is kept by the update, and meets the 
   assert.match(merged, /^<<<<<<< current\n[\s\S]*"labels": \["deps"\][\s\S]*>>>>>>> new render$/m);
   assert.ok(existsSync(join(human, MOVED[0] ?? '')), 'the unedited one is back');
 });
+
+// ── a version that renders an app repo's workflows in full ─────────────────
+// An app repo born from repo-turbo and updates of 0.134.1 (lib's
+// testing/before.ts, "fetched" as the made-up version 0.1.0), whose workflows
+// called the reusable workflows of tooling, takes the version this checkout
+// bundles, whose workflows hold their jobs in full.
+
+test('update: an app repo born on the reusable workflows takes the workflows in full, its edits elsewhere kept, without a conflict', async () => {
+  fixture('workflows-in-full');
+  const answers = { tenant: 'acme', ci_strategy: 'github', ci_overlay: 'netbird', pr_reviewers: 'alice' };
+  const dir = join(WS, 'acme', 'shop');
+  const old = templatesBefore(mkdtempSync(join(WS, 'before-')), CURRENT, REUSED);
+  await newSite(new Context({ yes: true }, { ...realIo(), stderr: new PassThrough() }), {
+    dir,
+    templates: ['repo-turbo', 'updates'],
+    answers,
+    plxVersion: BEFORE_MOVE,
+    root: old,
+  });
+  git(dir, 'checkout', '--quiet', '-B', 'develop');
+  commit(dir, 'born');
+  const born = snapshot(dir);
+  const workflows = Object.keys(born).filter((path) => path.startsWith('.github/workflows/'));
+  assert.deepEqual(workflows, [
+    '.github/workflows/on_commit.yml',
+    '.github/workflows/on_pr.yml',
+    '.github/workflows/on_push.yml',
+    '.github/workflows/plx-update.yml',
+  ]);
+  for (const path of workflows.slice(0, 3))
+    assert.match(born[path]?.text ?? '', /plexus-ms\/tooling\/\.github\/workflows\//);
+  put(
+    join(dir, 'mise.toml'),
+    read(join(dir, 'mise.toml')).replace('[settings]\n', '[tasks.mine]\nrun = "echo mine"\n\n[settings]\n'),
+  );
+  commit(dir, 'a task of our own');
+  withOrigin(dir, 'acme-shop');
+
+  const fetchReused: FetchVersion = async (_ctx, version, into) => {
+    FETCHED.push(version);
+    mkdirSync(into, { recursive: true });
+    return { plxTemplate: PLX_TEMPLATE, templates: templatesBefore(into, CURRENT, REUSED) };
+  };
+  const { result, error, out } = await runUpdate(
+    { yes: true },
+    { repo: dir, plxVersion: CURRENT, templates: templatesRoot(), fetch: fetchReused, to: CURRENT },
+  );
+  assert.equal(error, undefined, out);
+  assert.deepEqual(FETCHED, [BEFORE_MOVE], 'the old side is the version the repo is on');
+  assert.deepEqual(result?.failed, [], out);
+  assert.deepEqual(result?.conflicted, [], out);
+
+  // Each workflow is the one the version renders for the repo's answers, byte for byte.
+  const fresh = await renderBundled(['repo-turbo', 'updates'], answers);
+  assert.deepEqual(fresh.errors, []);
+  const now = pathsOf(fresh).filter((path) => path.startsWith('.github/workflows/'));
+  for (const path of now) assert.equal(onVersion('acme-shop', CURRENT, path), textOf(fresh, path).trim(), path);
+  // A file the version no longer renders is gone from the branch.
+  for (const path of Object.keys(born).filter((p) => !fresh.files.has(p)))
+    assert.throws(() => onVersion('acme-shop', CURRENT, path), `${path} is still on the branch`);
+  for (const path of now.slice(0, 3)) assert.doesNotMatch(onVersion('acme-shop', CURRENT, path), /plexus-ms\/tooling/);
+  assert.match(onVersion('acme-shop', CURRENT, 'mise.toml'), /^\[tasks\.mine\]\nrun = "echo mine"$/m, 'the edit kept');
+});
+
+test('update: an app repo with the answers display_versions and major loses both, names them, and keeps the rest of its marker', async () => {
+  fixture('retired-answers');
+  const answers = {
+    tenant: 'acme',
+    ci_strategy: 'github',
+    ci_overlay: 'netbird',
+    pr_reviewers: 'alice',
+    display_versions: true,
+    major: 3,
+  };
+  const dir = join(WS, 'acme', 'shop');
+  await newSite(new Context({ yes: true }, { ...realIo(), stderr: new PassThrough() }), {
+    dir,
+    templates: ['repo-turbo', 'updates'],
+    answers,
+    plxVersion: BEFORE_MOVE,
+    root: templatesBefore(mkdtempSync(join(WS, 'before-')), CURRENT, REUSED),
+  });
+  assert.match(read(join(dir, 'PLEXUS.md')), /^display_versions: true\nmajor: 3$/m, 'born with both');
+  put(
+    join(dir, 'PLEXUS.md'),
+    read(join(dir, 'PLEXUS.md')).replace('\n---\n', '\nowner_note: mine\n---\n') + '- A line of the body, ours.\n',
+  );
+  git(dir, 'checkout', '--quiet', '-B', 'develop');
+  commit(dir, 'born');
+  withOrigin(dir, 'acme-shop');
+
+  const fetchReused: FetchVersion = async (_ctx, version, into) => {
+    FETCHED.push(version);
+    mkdirSync(into, { recursive: true });
+    return { plxTemplate: PLX_TEMPLATE, templates: templatesBefore(into, CURRENT, REUSED) };
+  };
+  const { error, out } = await runUpdate(
+    { yes: true },
+    { repo: dir, plxVersion: CURRENT, templates: templatesRoot(), fetch: fetchReused, to: CURRENT },
+  );
+  assert.equal(error, undefined, out);
+  const marker = onVersion('acme-shop', CURRENT, 'PLEXUS.md');
+  assert.doesNotMatch(marker, /^(display_versions|major):/m);
+  for (const kept of [
+    'owner_note: mine',
+    'tenant: acme',
+    'ci_strategy: github',
+    'ci_overlay: netbird',
+    'pr_reviewers: alice',
+  ])
+    assert.match(marker, new RegExp(`^${kept}$`, 'm'), kept);
+  assert.match(marker, /^- A line of the body, ours\.$/m);
+  for (const key of ['display_versions', 'major']) {
+    assert.ok(has(out, `removed from PLEXUS.md, since no template asks or reads it at ${CURRENT}: ${key}`), out);
+    assert.match(pull('acme-shop', CURRENT, '.body'), new RegExp(`^- \`${key}\` from \`PLEXUS\\.md\`\\.$`, 'm'));
+    assert.match(
+      git(remote('acme-shop'), 'log', '-1', '--format=%B', `plexus/${CURRENT}`),
+      new RegExp(`^- PLEXUS\\.md: ${key}$`, 'm'),
+    );
+  }
+});
+
+// ── a strategy that leaves tooling ─────────────────────────────────────────
+// A repo of 0.134.1 that answered `on-prem` or `hybrid` takes this version
+// through `plx update` with its marker as it is: both are old names of `byom`
+// for one version, and the update does not rewrite the answer.
+
+/** A repo of the templates `templates` of 0.134.1 answering `answers`, born on `branch` with an origin, and the update that takes it to this version. */
+async function takeFromReused(repo: string, templates: string[], answers: Record<string, unknown>, branch = 'develop') {
+  const dir = join(WS, 'acme', repo);
+  await newSite(new Context({ yes: true }, { ...realIo(), stderr: new PassThrough() }), {
+    dir,
+    templates,
+    answers,
+    plxVersion: BEFORE_MOVE,
+    root: templatesBefore(mkdtempSync(join(WS, 'before-')), CURRENT, REUSED),
+  });
+  git(dir, 'checkout', '--quiet', '-B', branch);
+  commit(dir, 'born');
+  withOrigin(dir, `acme-${repo}`);
+  const fetchReused: FetchVersion = async (_ctx, version, into) => {
+    FETCHED.push(version);
+    mkdirSync(into, { recursive: true });
+    return { plxTemplate: PLX_TEMPLATE, templates: templatesBefore(into, CURRENT, REUSED) };
+  };
+  return runUpdate(
+    { yes: true },
+    { repo: dir, plxVersion: CURRENT, templates: templatesRoot(), fetch: fetchReused, to: CURRENT },
+  );
+}
+
+/** Every file of the render `fresh` is on the update's branch of `name` as the render has it, the marker aside. */
+function sameButMarker(name: string, fresh: Awaited<ReturnType<typeof renderBundled>>): void {
+  for (const path of pathsOf(fresh).filter((p) => p !== 'PLEXUS.md'))
+    assert.equal(onVersion(name, CURRENT, path), textOf(fresh, path).trim(), path);
+}
+
+for (const old of ['on-prem', 'hybrid']) {
+  test(`update: an app repo that answered ci_strategy ${old} takes the version, keeps the answer, and gets what byom renders`, async () => {
+    fixture(`old-name-${old}`);
+    const answers = { tenant: 'acme', ci_overlay: 'netbird', pr_reviewers: 'alice' };
+    const { result, error, out } = await takeFromReused('shop', ['repo-turbo', 'updates'], {
+      ...answers,
+      ci_strategy: old,
+      ...(old === 'hybrid' ? { alerts_email: 'ops@acme.example' } : {}),
+    });
+    assert.equal(error, undefined, out);
+    assert.deepEqual(result?.failed, [], out);
+    assert.deepEqual(result?.conflicted, [], out);
+    const fresh = await renderBundled(['repo-turbo', 'updates'], { ...answers, ci_strategy: 'byom' });
+    assert.deepEqual(fresh.errors, []);
+    sameButMarker('acme-shop', fresh);
+    const marker = onVersion('acme-shop', CURRENT, 'PLEXUS.md');
+    assert.match(marker, new RegExp(`^ci_strategy: ${old}$`, 'm'), 'the answer is the human’s to edit');
+    // The answer moved to repo-operations, a template this marker does not list: the update keeps it, as it does
+    // any answer of a template the markers do not list, and the doctor reports it for its human to delete.
+    assert.equal(/^alerts_email:/m.test(marker), old === 'hybrid');
+    assert.match(
+      git(remote('acme-shop'), 'log', '-1', '--format=%B', `plexus/${CURRENT}`),
+      /^- PLEXUS\.md: turbo_cache_host: ""$/m,
+      'an empty answer set is named as one',
+    );
+  });
+}
+
+for (const old of ['hybrid', 'on-prem']) {
+  test(`update: an operations repo that answered ${old} ${old === 'hybrid' ? 'keeps its housekeeping, the answer for it set, and its commit names what changed' : 'gets no housekeeping, and what byom renders'}`, async () => {
+    fixture(`old-name-operations-${old}`);
+    const sweeps = old === 'hybrid';
+    const answers = {
+      tenant: 'acme',
+      ci_strategy: old,
+      pr_reviewers: 'alice',
+      ...(sweeps ? { alerts_email: 'ops@acme.example' } : {}),
+    };
+    const { result, error, out } = await takeFromReused('operations', ['repo-operations', 'updates'], answers, 'main');
+    assert.equal(error, undefined, out);
+    assert.deepEqual(result?.failed, [], out);
+    assert.deepEqual(result?.conflicted, [], out);
+    const marker = onVersion('acme-operations', CURRENT, 'PLEXUS.md');
+    assert.match(marker, new RegExp(`^ci_strategy: ${old}$`, 'm'));
+    assert.match(marker, new RegExp(`^housekeeping: ${sweeps}$`, 'm'), 'the new answer, set from the old one');
+    assert.equal(/^alerts_email: ops@acme\.example$/m.test(marker), sweeps);
+    const fresh = await renderBundled(['repo-operations', 'updates'], {
+      ...answers,
+      ci_strategy: 'byom',
+      housekeeping: sweeps,
+    });
+    assert.deepEqual(fresh.errors, []);
+    assert.equal(fresh.files.has('.github/workflows/housekeeping.yml'), sweeps);
+    sameButMarker('acme-operations', fresh);
+    if (!sweeps)
+      assert.throws(() => onVersion('acme-operations', CURRENT, '.github/workflows/housekeeping.yml'), 'no sweep');
+    assert.match(
+      git(remote('acme-operations'), 'log', '-1', '--format=%B', `plexus/${CURRENT}`),
+      new RegExp(`^- PLEXUS\\.md: housekeeping: ${sweeps}$`, 'm'),
+      'the commit names the answer it set',
+    );
+  });
+}
 
 test('update: a repo that still tracks an answers file is refused, pointing to the crossover runbook', async () => {
   fixture('update-uncrossed', 'uncrossed');

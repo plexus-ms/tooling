@@ -1,18 +1,18 @@
 // A newborn repo of the Turborepo template, born as a repo is with updates
-// beside its template, passes its own four verdicts (`check`, `test`, `build`,
-// `e2e`) in each shape that changes what is generated: an app repo, a package
-// repo, each also with the tenant's private packages, an app repo also with
-// display versions, and one repo with the answer `postgres`, which installs
-// the binary and shows its version. `check`, `build` and `test` scope to an
-// app or a package by name with what it depends on, `e2e` with what depends on
-// it, and each refuses an unknown name. Editing a test file moves the hash of
-// `test` and leaves the hash of `build`; the answer's major moves `test` and
-// `e2e` and nothing else. The pre-commit hook fixes a format error and accepts
-// the commit, and refuses it without `depends = "lint"`. `mise e2e` works first
-// in a fresh clone. A package repo also has what a release needs: a workspace
-// package with a pending changeset passes `test`, scoped to it by name, and
-// `changeset version` takes the changeset in, with a changelog that `check`
-// then accepts. Created by `plx new`; it needs the network (`mise install`,
+// beside its template, passes its own five verdicts (`check`, `test`, `build`,
+// `e2e`, `publish`) in each shape that changes what is generated: an app repo,
+// a package repo, each also with the tenant's private packages, and one repo
+// with the answer `postgres`, which installs the binary and shows its version. `check`, `build` and `test` scope
+// to an app or a package by name with what it depends on, `e2e` with what
+// depends on it, and each refuses an unknown name; `publish` runs an app's
+// publish script after its own build and no other verb. Editing a test file
+// moves the hash of `test` and leaves the hash of `build`; the answer's major
+// moves `test` and `e2e` and nothing else. The pre-commit hook fixes a format
+// error and accepts the commit, and refuses it without `depends = "lint"`.
+// `mise e2e` works first in a fresh clone. A package repo also has what a
+// release needs: a workspace package with a pending changeset passes `test`,
+// scoped to it by name, and `changeset version` takes the changeset in, with a
+// changelog that `check` then accepts. Created by `plx new`; it needs the network (`mise install`,
 // `pnpm add`).
 //
 //   mise run newborn          # every template
@@ -39,7 +39,7 @@ async function newborn(name: string, answers: Record<string, string> = {}): Prom
 const read = (dir: string, file: string) => readFileSync(join(dir, file), 'utf8');
 
 /** The verbs a repo answers with a verdict, each from the checkout as it is. */
-const VERDICTS = ['check', 'test', 'build', 'e2e'];
+const VERDICTS = ['check', 'test', 'build', 'e2e', 'publish'];
 
 async function passesItsVerbs(dir: string, name: string): Promise<void> {
   for (const verb of VERDICTS) await pass(dir, name, verb);
@@ -73,10 +73,9 @@ describe('an app repo', () => {
     dir = await newborn('app');
   });
 
-  test('passes its own verbs, and has no display versions unasked', async () => {
+  test('passes its own verbs, and its push workflow writes no tag', async () => {
     await passesItsVerbs(dir, 'app');
-    assert.doesNotMatch(read(dir, '.github/workflows/on_push.yml'), /display-versions|contents: write/);
-    assert.doesNotMatch(read(dir, 'PLEXUS.md'), /^major:/m);
+    assert.doesNotMatch(read(dir, '.github/workflows/on_push.yml'), /contents: write/);
   });
 
   test('scopes a verb to a project by name: with what it depends on, e2e with what depends on it, and refuses an unknown name', async () => {
@@ -112,6 +111,43 @@ describe('an app repo', () => {
       assert.match(unknown.output, /no app or package demo-none/, `${verb} says why`);
     }
   });
+});
+
+test('publish runs the publish of an app after its build, never cached, and no other verb', async () => {
+  const dir = await newborn('publishing-app');
+  put(dir, {
+    'apps/shipped/package.json': {
+      name: 'shipped',
+      version: '0.0.0',
+      private: true,
+      scripts: {
+        build: 'echo build-ran apps/shipped',
+        check: 'echo check-ran apps/shipped',
+        test: 'echo test-ran apps/shipped',
+        e2e: 'echo e2e-ran apps/shipped',
+        publish: 'echo publish-ran apps/shipped',
+      },
+    },
+    'apps/other/package.json': {
+      name: 'other',
+      version: '0.0.0',
+      private: true,
+      scripts: { build: 'echo build-ran apps/other', publish: 'echo publish-ran apps/other' },
+    },
+  });
+  await relock(dir);
+  for (const again of [1, 2]) {
+    const ran = await mise(dir, 'publish', 'shipped');
+    assert.ok(ran.ok, ran.output);
+    assert.match(
+      ran.output,
+      /build-ran apps\/shipped[\s\S]*publish-ran apps\/shipped/,
+      `its build, then it (${again})`,
+    );
+    assert.doesNotMatch(ran.output, /(check|test|e2e)-ran|apps\/other/, 'no other verb, no other app');
+  }
+  const all = await mise(dir, 'publish');
+  assert.match(all.output, /publish-ran apps\/other/, 'without a name, every project');
 });
 
 test('in a repo with one app, editing a test file moves the hash of test and leaves the hash of build', async () => {
@@ -249,13 +285,6 @@ test('a private app repo with reviewers passes its own verbs', async () => {
     await newborn('private-app', { private_packages_scope: '@acme', pr_reviewers: 'reviewer-a,reviewer-b' }),
     'private-app',
   );
-});
-
-test('an app repo with display versions asks for them and states its major', async () => {
-  const dir = await newborn('versioned-app', { display_versions: 'true' });
-  await passesItsVerbs(dir, 'versioned-app');
-  assert.match(read(dir, '.github/workflows/on_push.yml'), /display-versions: true/);
-  assert.match(read(dir, 'PLEXUS.md'), /^major: 1$/m);
 });
 
 for (const [name, answers] of [

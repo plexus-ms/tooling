@@ -3,12 +3,13 @@
 // through the Context's injected Io, which here records them and runs nothing;
 // git, which the verb reads the enclosing repo with, goes to the real one.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, test } from 'node:test';
 import { apply, Context, diagnose, examine, newSite, realIo, templatesRoot } from './index.ts';
+import { writeVersionFiles } from './templateVersion.ts';
 import { git, quietContext, repoWith, scratchDir, templatesAt, text, write } from './testing/siteRepo.ts';
 
 const scratch = scratchDir('new');
@@ -402,28 +403,6 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
   }
 });
 
-/** The marker of a repo born from repo-turbo with these answers. */
-async function turboMarker(answers: Record<string, unknown>) {
-  const target = scratch.fresh('turbo-major');
-  await newSite(recording().ctx, {
-    dir: target,
-    templates: ['repo-turbo'],
-    answers: { tenant: 'acme', ...answers },
-    plxVersion: bundled.version,
-    root: templatesRoot(),
-  });
-  return text(target, 'PLEXUS.md');
-}
-
-test('major is asked of a repo with display versions, and of no other', async () => {
-  assert.match(await turboMarker({ display_versions: true }), /\nmajor: 1\n/);
-  assert.match(await turboMarker({ display_versions: true, major: 3 }), /\nmajor: 3\n/);
-  assert.ok(!(await turboMarker({})).includes('major:'));
-  assert.ok(!(await turboMarker({ display_versions: false })).includes('major:'));
-  assert.ok(!(await turboMarker({ publishes_packages: true })).includes('major:'));
-  assert.ok(!(await turboMarker({ publishes_packages: true, display_versions: true })).includes('major:'));
-});
-
 // The version the repo is on is the running plx's: the bundled templates are that version's.
 
 /** A repo whose root marker is `marker`, committed. */
@@ -689,4 +668,26 @@ test('a repo made from app-nextjs alone, with the tenant it reads, raises no fin
     [],
   );
   assert.equal(report.units.length, 1);
+});
+
+test('the pins of a new repo name the version its templates carry, which the build of plx wrote there', async () => {
+  const target = scratch.fresh('pinned');
+  const root = scratch.fresh('versioned');
+  cpSync(templatesRoot(), root, { recursive: true });
+  writeVersionFiles(root, '7.7.7');
+  await newSite(recording().ctx, {
+    dir: target,
+    templates: ['repo-operations'],
+    answers: { tenant: 'acme' },
+    plxVersion: '7.7.7',
+    root,
+  });
+  assert.match(text(target, 'mise.toml'), /^"npm:@plexus-ms\/cli" = \{ version = "7\.7\.7", /m);
+  assert.equal(text(target, 'requirements.yml').match(/^ {4}version: 7\.7\.7$/gm)?.length, 3);
+  assert.match(text(target, '.github/workflows/on_pr.yml'), /_check\.yml@7\.7\.7$/m);
+  assert.doesNotMatch(
+    text(target, 'PLEXUS.md'),
+    /_plexus_version/,
+    'the version is in no marker but as the repo is on it',
+  );
 });

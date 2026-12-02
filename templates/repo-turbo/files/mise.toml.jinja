@@ -33,13 +33,13 @@ monorepo_root = true
 config_roots = [{% if not publishes_packages %}"apps/*", {% endif %}"packages/*"]
 
 [tools]
-node = "24"
+node = "{{ node_version }}"
 hk = "latest"
 # The plx pins are written with each Plexus version, never by the update bot (§ 1 PLX-Updates);
 # allow_low_downloads only waives npm's young-package heuristics.
-"npm:@plexus-ms/cli" = { version = "0.134.1", allow_low_downloads = true }
+"npm:@plexus-ms/cli" = { version = "{{ _plexus_version }}", allow_low_downloads = true }
 {%- if not publishes_packages %}
-"npm:@plexus-ms/cli-ci" = { version = "0.134.1", allow_low_downloads = true }
+"npm:@plexus-ms/cli-ci" = { version = "{{ _plexus_version }}", allow_low_downloads = true }
 {%- endif %}
 {%- if postgres %}
 # The database of test and e2e: a real server from a binary, never a container or an emulation.
@@ -57,6 +57,7 @@ postinstall = "if command -v hk >/dev/null; then hk install --mise; fi && npx co
 
 [env]
 _.path = ["{% raw %}{{config_root}}{% endraw %}/node_modules/.bin"]
+PLX_TURBO_CACHE_HOST = "{{ turbo_cache_host }}"
 # Turbo hashes these where a turbo.json declares them: the platform on an app's build only, and never in the
 # root's env or globalEnv, which would move the hash of every task; the major in the root's env of test and e2e.
 PLX_PLATFORM = "{% raw %}{{ os() }}-{{ arch() }}{% endraw %}"
@@ -128,6 +129,25 @@ run = '''
 {{ scoped("e2e") }}
 ./turbow trusted run e2e ${dir:+--filter="...{./$dir}"}
 '''
+
+[tasks.publish]
+depends = ["install"]
+{%- if publishes_packages %}
+description = "Publish the packages that carry a pending release: changeset publish; a name is accepted and ignored, it applies to every package"
+usage = 'arg "[name]" hide=#true'
+# What a package repo publishes is its packages, as they were built: this task builds nothing itself, so `build` runs
+# before it.
+run = 'pnpm exec changeset publish'
+{%- else %}
+description = "Publish what the repo ships: the publish script of each app or package, after its own build, never cached"
+{{ name_arg("publish") }}
+# Each project's own publish script puts its artifact in a registry; a project without one publishes nothing. Turbo
+# runs it after the build of the same project, and no other verb runs.
+run = '''
+{{ scoped("publish") }}
+./turbow trusted run publish ${dir:+--filter="{./$dir}"}
+'''
+{%- endif %}
 
 [tasks.install]
 description = "Install and wire up project dependencies"

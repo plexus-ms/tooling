@@ -38,8 +38,8 @@ test('the checks are exactly the requirements the contract pages say doctor chec
 
 // --- fixtures: a repo and its apps that pass every check -------------------------
 
-/** The five repo verbs, as `plx doctor` asks for them. */
-const VERBS = ['dev', 'build', 'check', 'test', 'e2e'];
+/** The six repo verbs, as `plx doctor` asks for them. */
+const VERBS = ['dev', 'build', 'check', 'test', 'e2e', 'publish'];
 
 /** The hooks `hk.pkl` of a repo that meets PLX-Repo/Hooks wires. */
 const HOOKS = ['pre-commit', 'pre-push'];
@@ -52,6 +52,7 @@ const ADVICE: Record<string, string> = {
   check: "add one that runs the repo's static checks",
   test: "add one that runs `check` and then the repo's tests",
   e2e: NO_USE,
+  publish: NO_USE,
 };
 const noTask = (verb: string) => `no root mise task \`${verb}\`: ${ADVICE[verb]}`;
 
@@ -315,9 +316,9 @@ test('mise could not list the tasks: PLX-Repo/Verbs says why, once', () => {
   ]);
 });
 
-// --- the five verbs and the hooks ----------------------------------------------------
+// --- the six verbs and the hooks ----------------------------------------------------
 
-test('a repo with the five verbs passes, with or without a lint task; each one missing is a finding naming it', () => {
+test('a repo with the six verbs passes, with or without a lint task; each one missing is a finding naming it', () => {
   assert.deepEqual(findings(repo({ tasks: { names: VERBS } })), []);
   for (const verb of VERBS)
     assert.deepEqual(findings(repo({ tasks: { names: VERBS.filter((v) => v !== verb) } })), [
@@ -840,7 +841,7 @@ const ws = (): Tree => ({
   },
 });
 
-/** What mise lists of a repo whose five verbs and lint exist. */
+/** What mise lists of a repo whose six verbs and lint exist. */
 const ALL_TASKS = [...VERBS, 'lint'];
 
 async function doctorOver(
@@ -1139,6 +1140,7 @@ test("a task's alias counts as the task, as `mise run` finds it", async () => {
       task('//:dev'),
       task('//:build'),
       task('//:e2e'),
+      task('//:publish'),
       task('//:test'),
       task('//:static', ['//:check']),
       task('biome', ['lint']),
@@ -1156,6 +1158,7 @@ test("a task from a file the repo includes from outside counts by its `dir`; a p
     JSON.stringify([
       task('dev', '/ws/web/mise.toml', '/ws/web'),
       task('build', '/shared/tasks.toml', '/ws/web'),
+      task('publish', '/ws/web/mise.toml', '/ws/web'),
       task('e2e', '/ws/web/../shared/more.toml', '/ws/web'),
       task('lint', '/ws/web/mise/tasks.toml', '/elsewhere'),
       task('check', '/ws/mise.toml', '/ws'),
@@ -1496,6 +1499,92 @@ test('every key of the markers is checked, each finding naming its marker', () =
   ]);
 });
 
+test('a repo-turbo marker passes with and without turbo_cache_host, and a URL there is a finding', async () => {
+  const real: Bundled = {
+    trees: new Map([['repo-turbo', await readTree(join(templatesRoot(), 'repo-turbo'))]]),
+    render,
+  };
+  const marker = (answers: Record<string, unknown>) =>
+    findings(crossed([site('.', { version: '0.131.0', templates: ['repo-turbo'], answers })], { templates: real }));
+  assert.deepEqual(marker({ tenant: 'acme' }), []);
+  assert.deepEqual(marker({ tenant: 'acme', turbo_cache_host: '' }), []);
+  assert.deepEqual(marker({ tenant: 'acme', turbo_cache_host: 'ci-cache.example.internal' }), []);
+  assert.deepEqual(marker({ tenant: 'acme', turbo_cache_host: 'http://ci-cache:8585' }), [
+    {
+      problem:
+        'PLEXUS.md: `turbo_cache_host` of repo-turbo: A host name or IPv4 address, as in ci-cache.example.internal, or empty',
+    },
+  ]);
+});
+
+test('a marker answering on-prem or hybrid is reported in one line that names byom, and one answering byom is not', async () => {
+  const names = ['repo-turbo', 'repo-operations'];
+  const real: Bundled = {
+    trees: new Map(await Promise.all(names.map(async (n) => [n, await readTree(join(templatesRoot(), n))] as const))),
+    render,
+  };
+  for (const name of names) {
+    const marker = (ci_strategy: string) =>
+      findings(
+        crossed([site('.', { version: '0.131.0', templates: [name], answers: { tenant: 'acme', ci_strategy } })], {
+          templates: real,
+        }),
+      );
+    assert.deepEqual(marker('byom'), [], name);
+    assert.deepEqual(marker('github'), [], name);
+    for (const old of ['on-prem', 'hybrid'])
+      assert.deepEqual(
+        marker(old),
+        [{ problem: `PLEXUS.md: \`ci_strategy\` is \`${old}\`, an old name of \`byom\`; answer \`byom\`` }],
+        `${name} ${old}`,
+      );
+  }
+});
+
+test('the Plexus version a template reads is no answer: a marker that names it is an unknown key, and one that does not passes', async () => {
+  const real: Bundled = {
+    trees: new Map([
+      ['repo-turbo', await readTree(join(templatesRoot(), 'repo-turbo'))],
+      ['repo-operations', await readTree(join(templatesRoot(), 'repo-operations'))],
+    ]),
+    render,
+  };
+  for (const [template, answers] of [
+    ['repo-turbo', { tenant: 'acme' }],
+    ['repo-operations', { tenant: 'acme' }],
+  ] as const) {
+    const marker = (extra: Record<string, unknown>) =>
+      findings(
+        crossed([site('.', { version: '0.131.0', templates: [template], answers: { ...answers, ...extra } })], {
+          templates: real,
+        }),
+      );
+    assert.deepEqual(marker({}), [], template);
+    assert.deepEqual(marker({ _plexus_version: '0.131.0' }), [{ problem: UNKNOWN_ROOT('_plexus_version') }], template);
+  }
+});
+
+test('a marker holding ci_jobs_strategy that differs from what ci_strategy gives is reported, and one that agrees, or none, is not', async () => {
+  const names = ['repo-turbo', 'repo-operations'];
+  const real: Bundled = {
+    trees: new Map(await Promise.all(names.map(async (n) => [n, await readTree(join(templatesRoot(), n))] as const))),
+    render,
+  };
+  for (const name of names) {
+    const marker = (answers: Record<string, unknown>) =>
+      findings(
+        crossed([site('.', { version: '0.131.0', templates: [name], answers: { tenant: 'acme', ...answers } })], {
+          templates: real,
+        }),
+      );
+    assert.deepEqual(marker({ ci_strategy: 'byom' }), [], name);
+    assert.deepEqual(marker({ ci_strategy: 'byom', ci_jobs_strategy: 'byom' }), [], name);
+    assert.deepEqual(marker({ ci_strategy: 'byom', ci_jobs_strategy: 'github' }), [
+      { problem: `PLEXUS.md: \`ci_jobs_strategy\` of ${name}: follows ci_strategy and is never answered` },
+    ]);
+  }
+});
+
 test('a marker that still holds ci_registry, a question no template asks any more, is an unknown key', async () => {
   const names = ['repo-turbo', 'repo-operations'];
   const real: Bundled = {
@@ -1673,17 +1762,6 @@ const turboMarker = (answers: string) =>
   marked(`---\nversion: 0.130.0\ntemplates: [repo-turbo]\ntenant: plexus\n${answers}---\n`);
 const problemsOf = async (tree: Tree) =>
   (await doctorOver(tree, '/ws/web', ALL_TASKS, CROSSED, {}, '0.130.0')).units[0]?.findings.map((f) => f.problem);
-
-test("repo-turbo's major is a question of a repo with display versions, and a number", async () => {
-  assert.deepEqual(await problemsOf(turboMarker('display_versions: true\nmajor: 1\n')), []);
-  assert.deepEqual(await problemsOf(turboMarker('display_versions: true\nmajor: one\n')), [
-    'PLEXUS.md: `major` of repo-turbo: "one" is no int',
-  ]);
-  for (const major of [0, -1])
-    assert.deepEqual(await problemsOf(turboMarker(`display_versions: true\nmajor: ${major}\n`)), [
-      'PLEXUS.md: `major` of repo-turbo: A major, 1 or higher',
-    ]);
-});
 
 test('the reviewers and the interval are answers of updates: beside repo-turbo alone each is a finding', async () => {
   const answers = 'pr_reviewers: alice\nupdate_max_age: 3\n';
