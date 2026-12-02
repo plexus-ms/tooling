@@ -369,13 +369,22 @@ test('the state’s header gives the true reasons: the only record of the hosts,
   assert.match(backend, /commit[^\n]*\.terraform\.lock\.hcl|\.terraform\.lock\.hcl[^\n]*committed/i);
 });
 
-test('the hosts file and the root say that a new version or an edit of defaults replaces every host, and that a host is unregistered first', async () => {
+test('the hosts file and the root say which edit of defaults replaces a host, which changes it in place, and that a host is unregistered first', async () => {
   const result = await render({ ci_strategy: 'byom' });
   for (const path of ['ci/hosts.auto.tfvars', 'ci/main.tf']) {
     const text = textOf(result, path);
     assert.match(text, /new Plexus version/, path);
     assert.match(text, /`defaults`/, path);
-    assert.match(text, /replaces every host/, path);
+    assert.doesNotMatch(text, /replaces every host|never updated/, path);
+    assert.match(
+      text,
+      /slots, turbo_cache_overlay, overlay_management_url or iam_admins[^\n]*or location[^\n]*replaces every host that does not set it itself/,
+      path,
+    );
+    assert.match(text, /server_type[^\n]*(resized|changed) in place/, path);
+    assert.match(text, /ssh_source_ips[^\n]*in place/, path);
+    assert.match(text, /ssh_keys[^\n]*(ignored|nothing)/, path);
+    assert.match(text, /must be replaced/, path);
     assert.match(text, /`ci-runner-unregister`[^\n]*before any apply that removes or replaces/, path);
   }
 });
