@@ -6,6 +6,7 @@ import { Context, type Options } from './context.ts';
 import {
   defaultAppDir,
   deploy,
+  deployEnvironment,
   q,
   renderCommitSha,
   renderCompose,
@@ -729,4 +730,163 @@ test('the default app dir keys on the deployment slug: bare in production, suffi
   assert.equal(defaultAppDir('website'), '/opt/stacks/website');
   assert.equal(defaultAppDir('website', 'production'), '/opt/stacks/website');
   assert.equal(defaultAppDir('website', 'staging'), '/opt/stacks/website-staging');
+});
+
+// The form for a whole repo: every app of the checkout with a record in the environment.
+
+const SHA = 'c0ffee0123456789abcdef0123456789abcdef01';
+const APP_COMPOSE = (extra = '') => COMPOSE + extra + HEALTHCHECK;
+const inventory = (files: Record<string, string>): Tree => ({ inventory: { host_vars: files } });
+const record = (target: string | undefined, ...apps: string[]) =>
+  `${target ? `plexus_deploy_target: ${target}\n` : ''}plexus_apps:\n${apps.map((a) => `  - name: ${a}\n    environment: staging\n`).join('')}`;
+
+/** A repo with the apps api, docs and web, and an inventory: one host per app, docs with no record. */
+function fleetTree(files: Record<string, string>, webExtra = ''): Tree {
+  return {
+    repo: {
+      apps: {
+        api: { docker: { 'compose.yaml': APP_COMPOSE() } },
+        docs: { docker: { 'compose.yaml': APP_COMPOSE() } },
+        web: { docker: { 'compose.yaml': APP_COMPOSE(webExtra) } },
+      },
+    },
+    ops: inventory(files),
+  };
+}
+
+/** Several hosts, each answered by its own `Host`, told apart by the ssh destination; every command it was sent is kept. */
+function fleet(tree: Tree, hosts: Record<string, Host>, options: Options = {}) {
+  const sent: string[] = [];
+  const io = fakeIo(tree, (_cwd, args) => (args.includes('rev-parse') ? `${SHA}\n` : undefined), {
+    ssh: (_cwd, args, input) => {
+      if (args.includes('-O')) return '';
+      const command = remoteOf(args);
+      const destination = args[args.indexOf('--') - 1] ?? '';
+      sent.push(`${destination} ${command}`);
+      return hosts[destination]?.answer(command, input);
+    },
+  });
+  const stderr = new PassThrough();
+  const chunks: string[] = [];
+  stderr.on('data', (c: Buffer) => chunks.push(String(c)));
+  io.stderr = stderr;
+  return { ctx: new Context(options, io), sent, chunks, err: () => chunks.join('') };
+}
+
+const REPO = { environment: 'staging', inventory: 'ops/inventory', prefix: 'ghcr.io/Acme', dir: '/repo', retries: 1 };
+const TWO = {
+  'a.yml': record('ssh://deploy@a', 'web'),
+  'b.yml': record('ssh://deploy@b', 'api'),
+};
+
+test('every app with a record deploys its commit’s image, in parallel, each output one block, and the last lines run in order', async () => {
+  const web = host('ghcr.io/acme/web:old');
+  const api = host('ghcr.io/acme/api:old');
+  const apiAnswer = api.answer.bind(api);
+  // The new api image never turns healthy; the old one does.
+  api.answer = (c, i) => (c.includes('.State.Health.Status') && api.live?.endsWith(SHA) ? undefined : apiAnswer(c, i));
+  const { ctx, sent, err } = fleet(fleetTree(TWO), { 'ssh://deploy@a': web, 'ssh://deploy@b': api });
+  const result = await deployEnvironment(ctx, { ...REPO, commit: SHA });
+
+  assert.match(web.staged ?? '', new RegExp(`image: ghcr.io/acme/web:${SHA}\\n`));
+  assert.ok(sent.some((c) => c.startsWith('ssh://deploy@b ') && c.includes('/opt/stacks/api-staging')));
+  assert.deepEqual(
+    result.apps.map(({ app, ok }) => [app, ok]),
+    [
+      ['api', false],
+      ['web', true],
+    ],
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.apps[0]?.deploy?.rolledBack, true);
+
+  const lines = err().split('\n');
+  // Each block starts at a line that names the app and its target, and holds that app's lines only.
+  const blocks = err()
+    .split(/^(?=── )/m)
+    .filter((b) => b.startsWith('── '));
+  assert.equal(blocks.length, 2);
+  for (const [app, target] of [
+    ['api', 'ssh://deploy@b'],
+    ['web', 'ssh://deploy@a'],
+  ] as const) {
+    const block = blocks.find((b) => b.startsWith(`── ${app} → ${target}`));
+    assert.ok(block, `a block for ${app}`);
+    for (const dir of block.match(/dir: .*/g) ?? []) assert.match(dir, new RegExp(`/opt/stacks/${app}-staging$`));
+    assert.match(block, /dir: /);
+  }
+  // The last lines: one per app, in the order of the names, whichever ended first.
+  assert.deepEqual(lines.filter(Boolean).slice(-2), [
+    '✗ api: rolled back to ghcr.io/acme/api:old',
+    `✓ web: ghcr.io/acme/web:${SHA}`,
+  ]);
+  assert.match(err(), /docs has no record in staging; nothing to deploy/);
+});
+
+test('an app whose deploy throws fails alone: the others still deploy, and the error is its line', async () => {
+  const web = host('ghcr.io/acme/web:old');
+  const api = host('ghcr.io/acme/api:old');
+  const apiAnswer = api.answer.bind(api);
+  api.answer = (c, i) => (c.endsWith(' pull') ? undefined : apiAnswer(c, i));
+  const { ctx, err } = fleet(fleetTree(TWO), { 'ssh://deploy@a': web, 'ssh://deploy@b': api });
+  const result = await deployEnvironment(ctx, { ...REPO, commit: SHA });
+  assert.deepEqual(
+    result.apps.map(({ app, ok }) => [app, ok]),
+    [
+      ['api', false],
+      ['web', true],
+    ],
+  );
+  assert.equal(result.apps[1]?.deploy?.live, `ghcr.io/acme/web:${SHA}`);
+  assert.match(err(), /^✗ api: .*fake ssh fails/m);
+});
+
+test('an app with a record whose file names no target fails, naming the app and the file; an app with no record is no failure', async () => {
+  const files = { 'a.yml': record('ssh://deploy@a', 'web'), 'b.yml': record(undefined, 'api') };
+  const { ctx, err } = fleet(fleetTree(files), { 'ssh://deploy@a': host('ghcr.io/acme/web:old') });
+  const result = await deployEnvironment(ctx, { ...REPO, commit: SHA });
+  assert.deepEqual(result.without, ['docs']);
+  assert.deepEqual(
+    result.apps.map(({ app, ok }) => [app, ok]),
+    [
+      ['api', false],
+      ['web', true],
+    ],
+  );
+  assert.match(err(), /^✗ api: .*ops\/inventory\/host_vars\/b\.yml.*names no plexus_deploy_target/m);
+  assert.match(err(), /^docs has no record in staging; nothing to deploy$/m);
+  // Nothing without a failure: only the app without a record.
+  const clean = fleet(fleetTree({ 'a.yml': record('ssh://deploy@a', 'web', 'api') }), {
+    'ssh://deploy@a': host('ghcr.io/acme/web:old'),
+  });
+  assert.equal((await deployEnvironment(clean.ctx, { ...REPO, commit: SHA })).without.join(), 'docs');
+});
+
+test('the commit is the checkout’s HEAD unless given, and the app is handed it where its file uses it', async () => {
+  const files = { 'a.yml': record('ssh://deploy@a', 'web') };
+  const web = host('ghcr.io/acme/web:old');
+  const extra = '    environment:\n      PLEXUS_COMMIT_SHA: ${PLEXUS_COMMIT_SHA:-}\n';
+  const { ctx } = fleet(fleetTree(files, extra), { 'ssh://deploy@a': web });
+  const result = await deployEnvironment(ctx, REPO);
+  assert.equal(result.commit, SHA);
+  assert.match(web.staged ?? '', new RegExp(`image: ghcr.io/acme/web:${SHA}`));
+  assert.match(web.staged ?? '', new RegExp(`PLEXUS_COMMIT_SHA: "${SHA}"`));
+});
+
+test('a dry run reaches no host and prints each app’s lines in its own block', async () => {
+  const { ctx, sent, err } = fleet(fleetTree(TWO), {}, { dryRun: true });
+  const result = await deployEnvironment(ctx, { ...REPO, commit: SHA });
+  assert.deepEqual(sent, []);
+  assert.equal(result.ok, true);
+  const blocks = err()
+    .split(/^(?=── )/m)
+    .filter((b) => b.startsWith('── '));
+  assert.equal(blocks.length, 2);
+  for (const block of blocks)
+    assert.match(block, /\[dry-run\] \$ ssh .* -- 'cd .*docker compose up -d --remove-orphans'/);
+});
+
+test('a checkout without apps/ is a usage error', async () => {
+  const { ctx } = fleet({ repo: {}, ops: inventory(TWO) }, {});
+  await assert.rejects(deployEnvironment(ctx, REPO), UsageError);
 });
