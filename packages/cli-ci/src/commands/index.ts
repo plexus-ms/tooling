@@ -1,7 +1,8 @@
 // Every command of plx-ci, in the order `plx-ci --help` lists them. Same rule
 // as plx: a command module maps argv onto core/ and nothing more, and the
 // logic, the planning and the tests live in core/. The universal commands
-// come first, in the order a run uses them, and read the strategy; `hybrid`
+// come first, in the order a run uses them: setup prepares a job, and the
+// others read the strategy; `hybrid`
 // holds what only that strategy needs. The display versions, opt-in per
 // repo, read no strategy and sit where a release uses them, after publish.
 import type { Command } from 'commander';
