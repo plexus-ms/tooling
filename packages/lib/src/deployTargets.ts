@@ -17,6 +17,9 @@
 // the same app in the same environment declared in two files that both name
 // a target has no one place to deploy to, and that is an error, never a pick.
 //
+// `environmentOf` is the one place that says which environment a branch deploys
+// into, for `plx` and `plx-ci`.
+//
 //   plx deploy-targets [inventory]                    # {"app": {"production": "ssh://...", "staging": "ssh://..."}, ...}
 //   plx deploy-targets --environment production [inventory] # {"app": "ssh://...", ...}, one environment, flat
 //   plx deploy-targets --environment production --apps apps # [{"app": "...", "host": "ssh://..."}], the apps under apps/, for a matrix

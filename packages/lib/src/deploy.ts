@@ -58,7 +58,7 @@
 //     record is named in one line and is no failure; one whose record sits in
 //     a file without a target is a failure that names the app and the file
 //   → the commit: given, or the checkout's HEAD; each app's image is
-//     `<prefix>/<app>:<commit>` (§ 3 PLX-App), the whole contract with `publish`:
+//     `<prefix>/<app>:<commit>` (PLX-App), the whole contract with `publish`:
 //     nothing else is passed in, and the app is handed the commit
 //   → every app deploys as above, all at once, each in a Context of its own:
 //     its narration is buffered and written as one block, under a line that
@@ -687,7 +687,7 @@ export function describeDeploy(d: Deploy): string {
   return d.rolledBack ? `rolled back to ${d.live ?? 'the previous compose.yaml'}` : 'not healthy';
 }
 
-/** The image the naming rule gives an app at a commit: `<prefix>/<app>:<commit>` (§ 3 PLX-App). */
+/** The image the naming rule gives an app at a commit: `<prefix>/<app>:<commit>` (PLX-App). */
 export const imageRef = (prefix: string, app: string, commit: string): string =>
   `${prefix.toLowerCase().replace(/\/$/, '')}/${app}:${commit}`;
 

@@ -39,6 +39,21 @@ interface Opts {
   dir: string;
 }
 
+/** The options of the form for one app only, by the key of the option and as typed. */
+const ONE_APP_FLAGS: [keyof Opts, string][] = [
+  ['image', '--image'],
+  ['displayVersion', '--display-version'],
+  ['commitSha', '--commit-sha'],
+  ['appDir', '--app-dir'],
+  ['source', '--source'],
+];
+
+/** The options of the form for a whole repo only. */
+const REPO_FLAGS: [keyof Opts, string][] = [
+  ['inventory', '--inventory'],
+  ['commit', '--commit'],
+];
+
 export function register(program: Command): void {
   program
     .command('deploy')
@@ -59,7 +74,7 @@ export function register(program: Command): void {
     .option('--retries <n>', 'looks at the app container’s health status, two seconds apart', '30')
     .option(
       '-e, --environment <name>',
-      'the environment deployed into; decides the app dir’s slug (default: production)',
+      'the environment deployed into; decides the app dir’s slug (default: production; for every app, from the branch)',
     )
     .option(
       '--app-dir <path>',
@@ -75,14 +90,15 @@ export function register(program: Command): void {
     .action(async (host: string | undefined, app: string | undefined, opts: Opts, command: Command) => {
       const ctx = contextOf(command);
       if (host === undefined && app === undefined) {
-        const stray = ['image', 'displayVersion', 'commitSha', 'appDir', 'source'].filter(
-          (k) => opts[k as keyof Opts] !== undefined,
-        );
+        // An empty value is an absent one, so a mount can always pass the flag.
+        const stray = ONE_APP_FLAGS.filter(([key]) => opts[key]);
         if (stray.length > 0)
           throw new UsageError(
-            `deploying every app takes no ${stray.join(', ')}: each app’s image follows from the commit`,
+            `deploying every app takes no ${stray.map(([, flag]) => flag).join(', ')}: each app’s image follows from the commit`,
           );
         if (!opts.inventory) throw new UsageError('deploying every app needs --inventory, the operations repo’s');
+        if (opts.commit && !/^[0-9a-f]{40}$/.test(opts.commit))
+          throw new UsageError(`--commit ${opts.commit}: a full commit hash, 40 hex digits in lower case`);
         const env = process.env;
         const environment = environmentOf(env.GITHUB_EVENT_NAME ?? '', env.GITHUB_REF_NAME ?? '', opts.environment);
         if (!environment)
@@ -100,6 +116,11 @@ export function register(program: Command): void {
         return;
       }
       if (host === undefined || app === undefined) throw new UsageError('give both the host and the app, or neither');
+      const misplaced = REPO_FLAGS.filter(([key]) => opts[key]).map(([, flag]) => flag);
+      if (misplaced.length > 0)
+        throw new UsageError(
+          `${misplaced.join(', ')} belongs to the form for a whole repo, which takes no host and app (--commit-sha is the commit the one app shows)`,
+        );
       const result = await deploy(ctx, {
         host,
         app,
