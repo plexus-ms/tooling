@@ -107,7 +107,7 @@
     owner: root
     group: root
     mode: "0755"
-  loop: [ci-runner-jit, ci-runner-slot, ci-connect-refresh, ci-runner-housekeeping]
+  loop: [ci-runner-jit, ci-runner-unregister, ci-runner-slot, ci-connect-refresh, ci-runner-housekeeping]
 
 - name: Create the shared caches
   ansible.builtin.file:

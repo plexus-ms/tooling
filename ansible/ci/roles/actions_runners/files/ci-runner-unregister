@@ -1,0 +1,47 @@
+#!/bin/bash
+# Takes this host's runners off the forge, before the host is destroyed.
+# Managed by Ansible (actions_runners). Hand-run as root:
+#
+#   ci-runner-unregister
+#
+# It stops every slot, so that none registers again, and removes each runner
+# the forge lists for this host. A runner is this host's when its name is the
+# host's, a dash, a kind and a number, as ci-runner-jit registers it
+# (<HOST>-repo-1); a runner of another host, or one registered by hand, is
+# left. It ends with a line that says how many runners it removed and how
+# many the forge still lists for the host, and exits non-zero if any is left.
+# Needs what ci-runner-jit needs: /etc/ci-runner/{runner,app}.env and
+# app.pem, and the forge calls it shares (/usr/local/lib/ci-runner/forge).
+set -euo pipefail
+[ "$(id -u)" = 0 ] || { echo "ci-runner-unregister: run as root" >&2; exit 1; }
+# shellcheck source=/dev/null
+. /etc/ci-runner/runner.env
+# shellcheck source=/dev/null
+. /etc/ci-runner/app.env
+# shellcheck source=files/ci-runner-forge
+. /usr/local/lib/ci-runner/forge
+
+say() { echo "ci-runner-unregister: $*"; }
+
+mapfile -t units < <(systemctl list-units --all --plain --no-legend 'ci-runner@*.service' | awk '{print $1}')
+[ ${#units[@]} -eq 0 ] || systemctl stop "${units[@]}"
+
+list_runners() {
+  api -H "$auth" "https://api.github.com/$base/actions/runners?per_page=100" |
+    jq -r --arg h "$HOST" '.runners[] | select(.name | startswith($h + "-")) |
+      select(.name[($h | length) + 1:] | test("^(repo|delivery)-[0-9]+$")) | "\(.id) \(.name)"'
+}
+
+forge_login
+listed=$(list_runners)
+[ -n "$listed" ] || say "the forge lists no runner of $HOST"
+removed=0
+while read -r id name; do
+  [ -n "$id" ] || continue
+  api -X DELETE -H "$auth" "https://api.github.com/$base/actions/runners/$id"
+  removed=$((removed + 1))
+  say "removed $name"
+done <<<"$listed"
+remaining=$(list_runners | wc -l)
+say "$HOST: removed $removed, still listed $remaining"
+[ "$remaining" -eq 0 ]
