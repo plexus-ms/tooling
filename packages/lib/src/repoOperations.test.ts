@@ -375,7 +375,7 @@ test('the hosts file and the root say which edit of defaults replaces a host, wh
     const text = textOf(result, path);
     assert.match(text, /new Plexus version/, path);
     assert.match(text, /`defaults`/, path);
-    assert.doesNotMatch(text, /replaces every host|never updated/, path);
+    assert.doesNotMatch(text, /edit of `defaults` replaces every host|never updated/, path);
     assert.match(
       text,
       /slots, turbo_cache_overlay, overlay_management_url or iam_admins[^\n]*or location[^\n]*replaces every host that does not set it itself/,
