@@ -45,6 +45,9 @@ const servers: Server[] = [];
 let answering = '';
 /** A loopback port nothing listens on. */
 let silent = '';
+/** A server on loopback that takes every request and never answers, and one that answers every request with 500. */
+let hanging = '';
+let failing = '';
 /** The stand-in cache host: an address of 127.0.0.0/8 with a stand-in on 8585 and on 8586. */
 let host = '';
 /** A PATH of the stub turbo and of what turbow and the stub run besides, without node. */
@@ -112,6 +115,21 @@ before(async () => {
   noNode = `${join(scratch, 'bin')}:${join(scratch, 'no-node')}`;
   answering = `http://127.0.0.1:${await standIn('127.0.0.1', 0)}`;
   silent = `http://127.0.0.1:${await freePort()}`;
+  for (const [answer, set] of [
+    [() => {}, (url: string) => (hanging = url)],
+    [
+      (_: unknown, res: { statusCode: number; end(): void }) => {
+        res.statusCode = 500;
+        res.end();
+      },
+      (url: string) => (failing = url),
+    ],
+  ] as const) {
+    const server = createServer(answer);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    servers.push(server);
+    set(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  }
   // An address of its own, so that a server the machine runs on 127.0.0.1:8585 is never in the way.
   for (let tries = 0; !host; tries++) {
     const address = `127.85.86.${2 + Math.floor(Math.random() * 250)}`;
@@ -126,7 +144,10 @@ before(async () => {
 });
 
 after(async () => {
-  for (const server of servers) await new Promise<void>((resolve) => server.close(() => resolve()));
+  for (const server of servers) {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
   rmSync(scratch, { recursive: true, force: true });
 });
 
@@ -382,6 +403,20 @@ test('where no node is on PATH to ask the server with, the verb runs without a r
   }
 });
 
+test('a server that takes the request and does not answer within two seconds is given up, and one that answers 500 is none to use', {
+  timeout: 15_000,
+}, async () => {
+  const dir = checkout(REMOTE);
+  for (const server of [hanging, failing]) {
+    const started = Date.now();
+    const ran = await turbowIn(dir, 'shared', { PLX_TURBO_SHARED: server, PLX_TURBO_SHARED_TOKEN: SHARED_TOKEN });
+    assert.ok(Date.now() - started < 5000, `${server} given up after ${Date.now() - started} ms`);
+    assert.equal(ran.status, 0, ran.said.join('\n'));
+    assert.deepEqual(ran.turbo?.env, uncached());
+    assert.deepEqual(ran.said, [`turbow: without a remote cache: nothing answers at ${server}`]);
+  }
+});
+
 test('outside a job, a shared server without a token is no remote cache, and the line names the variable', async () => {
   const dir = checkout(REMOTE);
   for (const cache of ['shared', 'trusted']) {
@@ -417,6 +452,19 @@ test('CI alone is no job: build and e2e on a machine with CI=true use the shared
     const ran = await turbowIn(dir, 'trusted', { CI: ci, ...HOST(), PLX_TURBO_SHARED_TOKEN: SHARED_TOKEN });
     assert.equal(ran.status, 0, ran.said.join('\n'));
     assert.equal(ran.turbo?.env.TURBO_API, hostShared(), ci);
+  }
+});
+
+test('GITHUB_ACTIONS other than true is no job: build and e2e use the shared server', async () => {
+  const dir = checkout(REMOTE);
+  for (const value of ['false', '1', 'yes']) {
+    const ran = await turbowIn(dir, 'trusted', {
+      GITHUB_ACTIONS: value,
+      ...HOST(),
+      PLX_TURBO_SHARED_TOKEN: SHARED_TOKEN,
+    });
+    assert.equal(ran.status, 0, ran.said.join('\n'));
+    assert.equal(ran.turbo?.env.TURBO_API, hostShared(), value);
   }
 });
 
