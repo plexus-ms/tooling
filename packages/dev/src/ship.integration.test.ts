@@ -2284,13 +2284,13 @@ for (const [template, answers, edits] of [
     const end = snapshot(human);
     const expected = { ...start };
     expected['PLEXUS.md'] = {
-      // The questions repo-turbo has gained since the move are spliced into the marker, as empty answers, and the
+      // The questions the templates have gained since the move are spliced into the marker, as their defaults, and the
       // answer to ci_registry, which the version no longer asks, leaves it (the package repo was never asked it).
       text: removeMarkerKeys(
         setMarkerKeys(start['PLEXUS.md']?.text ?? '', {
           version: CURRENT,
           templates: [template, 'updates'],
-          ...(template === 'repo-turbo' ? { postgres: '', turbo_cache_host: '' } : {}),
+          ...(template === 'repo-turbo' ? { postgres: '', turbo_cache_host: '' } : { housekeeping: false }),
         }),
         template === 'repo-operations' ? ['ci_registry'] : [],
       ),
@@ -2527,7 +2527,7 @@ test('update: an operations repo that answered hybrid keeps its housekeeping, th
     assert.equal(onVersion('acme-operations', CURRENT, path), textOf(fresh, path).trim(), path);
   assert.match(
     git(remote('acme-operations'), 'log', '-1', '--format=%B', `plexus/${CURRENT}`),
-    /^PLEXUS\.md: housekeeping: true$/m,
+    /^- PLEXUS\.md: housekeeping: true$/m,
     'the commit names the answer it set',
   );
 });

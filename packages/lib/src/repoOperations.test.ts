@@ -68,6 +68,7 @@ test('the answers are the questions’ defaults, and the org follows the tenant'
     infrastructure: false,
     ci_strategy: 'github',
     ci_overlay: 'none',
+    housekeeping: false,
   });
   const byom = await render({ ci_strategy: 'byom', github_org: 'acme-gh' });
   assert.equal(byom.answers.github_org, 'acme-gh');
