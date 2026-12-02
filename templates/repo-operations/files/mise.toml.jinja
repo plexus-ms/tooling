@@ -50,9 +50,13 @@ description = "Format and validation of the Terraform root ci/, against the modu
 hide = true
 run = [
     'terraform -chdir=ci fmt -check -diff',
-    # init contacts the registry: only where the root is not set up on disk, so that a check offline passes.
-    '[ -f ci/.terraform/modules/modules.json ] && { [ ! -f ci/.terraform.lock.hcl ] || [ -d ci/.terraform/providers ]; } || terraform -chdir=ci init -backend=false -input=false',
-    'terraform -chdir=ci validate',
+    # Validate first; init contacts the registry, so it runs only where validate says the root is not set up as the files
+    # ask (a new version moved the module, the lock moved past the providers), and a real error is shown as itself.
+    '''
+    shown=$(terraform -chdir=ci validate 2>&1) && { printf '%s\n' "$shown"; exit 0; }
+    printf '%s\n' "$shown" | grep -Eq 'terraform init|there is no package for' || { printf '%s\n' "$shown" >&2; exit 1; }
+    terraform -chdir=ci init -backend=false -input=false && terraform -chdir=ci validate
+    ''',
 ]
 
 {% endif -%}
