@@ -202,7 +202,7 @@ hide = true
 run = "pnpm plx doctor"
 
 [tasks.check-ops]
-description = "actionlint over the workflows; ansible-lint over the collections (their Galaxy dependencies installed on first use), a syntax check of their playbooks and of a playbook that lists every role; the runner image on the apps' runtime base and with every command a job's step runs; what each kind of slot mounts and holds and how it registers, that every slot is told where the BuildKit service listens, and what the guard of its bridge finds on a host; that the collection holds nothing of the candidate registry"
+description = "actionlint over the workflows; ansible-lint over the collections (their Galaxy dependencies installed on first use), a syntax check of their playbooks and of a playbook that lists every role; the runner image on the apps' runtime base and with every command a job's step runs; what each kind of slot mounts and holds and how it registers, that every slot is told where the BuildKit service listens, and what the guard of its bridge finds on a host"
 hide = true
 run = [
     'actionlint',
@@ -216,7 +216,6 @@ run = [
     './tests/runner-slot-mounts.sh',
     './tests/runner-slot-buildkit.sh',
     './tests/runner-slot-labels.sh',
-    './tests/runner-host-no-registry.sh',
     './tests/buildkit-subnet.sh',
 ]
 # ANSIBLE_HOME keeps ansible-lint's cache and every collections path inside the

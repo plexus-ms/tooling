@@ -24,9 +24,8 @@
 #               where it runs; and the overlay's names, where the host has
 #               joined it. With actions_runners_connect, the Connect
 #               server's address and token (OP_CONNECT_HOST,
-#               OP_CONNECT_TOKEN), and so every
-#               secret of the vault the Connect server serves, in a repo
-#               slot as in a delivery slot. And what its job brings: the
+#               OP_CONNECT_TOKEN), and so every secret of the vault the
+#               Connect server serves, in a repo slot as in a delivery slot. And what its job brings: the
 #               forge's token for the job and the secrets the job reads
 #   repo        runs a repo's own code, and besides: the caches the repo
 #               slots share, mounted read-write (actions_runners_cache_dir),
@@ -40,7 +39,8 @@
 # from working; nor the Docker socket, since no job needs a daemon and the
 # socket would be root on this host; nor the App's key, the host vault's
 # token or a bucket's key, which are root's on the host. Every slot holds its
-# job's secrets in flight like any runner: one host serves one tenant and runs nothing else (§ 1 PLX-Tenancy).
+# job's secrets in flight like any runner: one host serves one tenant and runs
+# nothing else (§ 1 PLX-Tenancy).
 #
 # A slot registers as <host>-<kind>-<n>, after the host's own name, with the
 # one label ci-<kind>, which is what a job asks for. Two hosts of one name

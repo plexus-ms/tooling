@@ -13,9 +13,10 @@ set -eu
 # The slots run with --rm and start no containers on this daemon (no slot
 # has a socket), so a stopped container is one a crash left, and a volume
 # nothing uses is no slot's: a slot's container mounts directories of the
-# host and no volume. Every image but the pinned runner image is a previous
-# pin's; the pinned one is kept although a slot between two containers leaves
-# it unused for a moment, and an image a container still uses refuses removal.
+# host and no volume. Every image but the pinned runner image is removed, a
+# previous pin's among them; the pinned one is kept although a slot between
+# two containers leaves it unused for a moment, and an image a container still
+# uses (the Connect server's) refuses removal.
 docker container prune --force
 docker volume prune --force
 docker image ls --format '{{.Repository}}:{{.Tag}} {{.ID}}' | while read -r ref id; do
