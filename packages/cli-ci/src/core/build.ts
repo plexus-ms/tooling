@@ -144,16 +144,28 @@ export function buildStep(args: string[], env: NodeJS.ProcessEnv): Step {
   return run('docker', args, { env, interactive: true });
 }
 
-/** The builder: the remote one of the BuildKit service where one is given, made where missing; none, the machine's Docker, otherwise. */
+/**
+ * The builder: the remote one of the BuildKit service where one is given, made where missing; none, the machine's
+ * Docker, otherwise. The apps of a repo publish at once, so another app's run can make it between this one's look
+ * and its create, which buildx then refuses: a failed create is followed by a second look, and only a builder still
+ * missing then is the create's error.
+ */
 async function builderFor(ctx: Context, options: BuildOptions): Promise<string | undefined> {
   if (!options.buildkit) return undefined;
-  if (!ctx.dryRun) {
+  const there = async () => {
     try {
       await ctx.read('docker', ['buildx', 'inspect', BUILDER]);
-      return BUILDER;
-    } catch {}
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (!ctx.dryRun && (await there())) return BUILDER;
+  try {
+    await ctx.apply([run('docker', ['buildx', 'create', '--name', BUILDER, '--driver', 'remote', options.buildkit])]);
+  } catch (error) {
+    if (!(await there())) throw error;
   }
-  await ctx.apply([run('docker', ['buildx', 'create', '--name', BUILDER, '--driver', 'remote', options.buildkit])]);
   return BUILDER;
 }
 
