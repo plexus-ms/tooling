@@ -2482,6 +2482,12 @@ async function takeFromReused(repo: string, templates: string[], answers: Record
   );
 }
 
+/** Every file of the render `fresh` is on the update's branch of `name` as the render has it, the marker aside. */
+function sameButMarker(name: string, fresh: Awaited<ReturnType<typeof renderBundled>>): void {
+  for (const path of pathsOf(fresh).filter((p) => p !== 'PLEXUS.md'))
+    assert.equal(onVersion(name, CURRENT, path), textOf(fresh, path).trim(), path);
+}
+
 for (const old of ['on-prem', 'hybrid']) {
   test(`update: an app repo that answered ci_strategy ${old} takes the version, keeps the answer, and gets what byom renders`, async () => {
     fixture(`old-name-${old}`);
@@ -2496,8 +2502,7 @@ for (const old of ['on-prem', 'hybrid']) {
     assert.deepEqual(result?.conflicted, [], out);
     const fresh = await renderBundled(['repo-turbo', 'updates'], { ...answers, ci_strategy: 'byom' });
     assert.deepEqual(fresh.errors, []);
-    for (const path of pathsOf(fresh).filter((p) => p.startsWith('.github/workflows/')))
-      assert.equal(onVersion('acme-shop', CURRENT, path), textOf(fresh, path).trim(), path);
+    sameButMarker('acme-shop', fresh);
     const marker = onVersion('acme-shop', CURRENT, 'PLEXUS.md');
     assert.match(marker, new RegExp(`^ci_strategy: ${old}$`, 'm'), 'the answer is the human’s to edit');
     // The answer moved to repo-operations, a template this marker does not list: the update keeps it, as it does
@@ -2511,31 +2516,41 @@ for (const old of ['on-prem', 'hybrid']) {
   });
 }
 
-test('update: an operations repo that answered hybrid keeps its housekeeping, the answer for it set, and its commit names what changed', async () => {
-  fixture('old-name-operations');
-  const answers = { tenant: 'acme', ci_strategy: 'hybrid', alerts_email: 'ops@acme.example', pr_reviewers: 'alice' };
-  const { result, error, out } = await takeFromReused('operations', ['repo-operations', 'updates'], answers, 'main');
-  assert.equal(error, undefined, out);
-  assert.deepEqual(result?.failed, [], out);
-  assert.deepEqual(result?.conflicted, [], out);
-  const marker = onVersion('acme-operations', CURRENT, 'PLEXUS.md');
-  assert.match(marker, /^ci_strategy: hybrid$/m);
-  assert.match(marker, /^alerts_email: ops@acme\.example$/m);
-  assert.match(marker, /^housekeeping: true$/m, 'the new answer, set from the old one');
-  const fresh = await renderBundled(['repo-operations', 'updates'], {
-    ...answers,
-    ci_strategy: 'byom',
-    housekeeping: true,
+for (const old of ['hybrid', 'on-prem']) {
+  test(`update: an operations repo that answered ${old} ${old === 'hybrid' ? 'keeps its housekeeping, the answer for it set, and its commit names what changed' : 'gets no housekeeping, and what byom renders'}`, async () => {
+    fixture(`old-name-operations-${old}`);
+    const sweeps = old === 'hybrid';
+    const answers = {
+      tenant: 'acme',
+      ci_strategy: old,
+      pr_reviewers: 'alice',
+      ...(sweeps ? { alerts_email: 'ops@acme.example' } : {}),
+    };
+    const { result, error, out } = await takeFromReused('operations', ['repo-operations', 'updates'], answers, 'main');
+    assert.equal(error, undefined, out);
+    assert.deepEqual(result?.failed, [], out);
+    assert.deepEqual(result?.conflicted, [], out);
+    const marker = onVersion('acme-operations', CURRENT, 'PLEXUS.md');
+    assert.match(marker, new RegExp(`^ci_strategy: ${old}$`, 'm'));
+    assert.match(marker, new RegExp(`^housekeeping: ${sweeps}$`, 'm'), 'the new answer, set from the old one');
+    assert.equal(/^alerts_email: ops@acme\.example$/m.test(marker), sweeps);
+    const fresh = await renderBundled(['repo-operations', 'updates'], {
+      ...answers,
+      ci_strategy: 'byom',
+      housekeeping: sweeps,
+    });
+    assert.deepEqual(fresh.errors, []);
+    assert.equal(fresh.files.has('.github/workflows/housekeeping.yml'), sweeps);
+    sameButMarker('acme-operations', fresh);
+    if (!sweeps)
+      assert.throws(() => onVersion('acme-operations', CURRENT, '.github/workflows/housekeeping.yml'), 'no sweep');
+    assert.match(
+      git(remote('acme-operations'), 'log', '-1', '--format=%B', `plexus/${CURRENT}`),
+      new RegExp(`^- PLEXUS\\.md: housekeeping: ${sweeps}$`, 'm'),
+      'the commit names the answer it set',
+    );
   });
-  assert.deepEqual(fresh.errors, []);
-  for (const path of pathsOf(fresh).filter((p) => p.startsWith('.github/workflows/')))
-    assert.equal(onVersion('acme-operations', CURRENT, path), textOf(fresh, path).trim(), path);
-  assert.match(
-    git(remote('acme-operations'), 'log', '-1', '--format=%B', `plexus/${CURRENT}`),
-    /^- PLEXUS\.md: housekeeping: true$/m,
-    'the commit names the answer it set',
-  );
-});
+}
 
 test('update: a repo that still tracks an answers file is refused, pointing to the crossover runbook', async () => {
   fixture('update-uncrossed', 'uncrossed');

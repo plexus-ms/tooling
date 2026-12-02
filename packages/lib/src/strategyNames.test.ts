@@ -78,3 +78,21 @@ test('an operations repo that answered hybrid keeps its housekeeping, with the a
   const declined = await operations({ ci_strategy: 'hybrid', housekeeping: false });
   assert.ok(!declined.files.has(HOUSEKEEPING), 'an answer given outranks the default');
 });
+
+test('alerts_email is asked of an operations repo exactly where it mounts the sweep, whatever it answers for the strategy', async () => {
+  for (const ci_strategy of ['github', 'byom', 'on-prem', 'hybrid']) {
+    assert.ok('alerts_email' in (await operations({ ci_strategy, housekeeping: true })).answers, `${ci_strategy} on`);
+    assert.ok(
+      !('alerts_email' in (await operations({ ci_strategy, housekeeping: false })).answers),
+      `${ci_strategy} off`,
+    );
+  }
+});
+
+test('an operations repo pins plx-ci where it mounts the sweep, and nowhere else', async () => {
+  for (const ci_strategy of ['github', 'byom', 'on-prem', 'hybrid'])
+    for (const housekeeping of [true, false]) {
+      const mise = textOf(await operations({ ci_strategy, housekeeping }), 'mise.toml');
+      assert.equal(mise.includes('"npm:@plexus-ms/cli-ci"'), housekeeping, `${ci_strategy} ${housekeeping}`);
+    }
+});
