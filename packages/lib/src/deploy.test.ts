@@ -893,3 +893,43 @@ test('a checkout without apps/ is a usage error', async () => {
   const { ctx } = fleet({ repo: {}, ops: inventory(TWO) }, {});
   await assert.rejects(deployEnvironment(ctx, REPO), UsageError);
 });
+
+test('inside a block -vv is held at -v: no subprocess output goes to the terminal or is echoed', async () => {
+  const { ctx } = fleet(
+    fleetTree(TWO),
+    { 'ssh://deploy@a': host('ghcr.io/acme/web:old'), 'ssh://deploy@b': host('ghcr.io/acme/api:old') },
+    { verbose: 2 },
+  );
+  const exec = ctx.io.exec;
+  const options: { inherit?: boolean; echo?: boolean }[] = [];
+  ctx.io.exec = (command, args, o) => {
+    if (command === 'ssh') options.push({ inherit: o?.inherit, echo: o?.echo });
+    return exec(command, args, o);
+  };
+  await deployEnvironment(ctx, { ...REPO, commit: SHA });
+  assert.ok(options.length > 0);
+  assert.deepEqual(
+    options.filter((o) => o.inherit || o.echo),
+    [],
+  );
+});
+
+test('only the directories under apps/ are apps', async () => {
+  const tree = fleetTree({ 'a.yml': record('ssh://deploy@a', 'web') });
+  (tree.repo as Tree).apps = { ...((tree.repo as Tree).apps as Tree), 'README.md': 'not an app' };
+  const { ctx } = fleet(tree, { 'ssh://deploy@a': host('ghcr.io/acme/web:old') });
+  const result = await deployEnvironment(ctx, { ...REPO, commit: SHA });
+  assert.deepEqual(result.without, ['api', 'docs']);
+  assert.deepEqual(
+    result.apps.map((a) => a.app),
+    ['web'],
+  );
+});
+
+test('the number of looks reaches each app’s deploy', async () => {
+  const { ctx, sent } = fleet(fleetTree({ 'a.yml': record('ssh://deploy@a', 'web') }), {
+    'ssh://deploy@a': host('ghcr.io/acme/web:old'),
+  });
+  await deployEnvironment(ctx, { ...REPO, commit: SHA, retries: 7 });
+  assert.ok(sent.some((c) => c.includes('seq 1 7')));
+});
