@@ -47,9 +47,10 @@
     "publish": {
       "dependsOn": ["build"],
       "cache": false,
-      // Where the images go, and the npmrc of private packages for an image built from a pruned context. The forge's,
-      // Docker's, BuildKit's and Next's variables, the server-actions key among them, pass by Turbo's own list.
-      "passThroughEnv": ["IMAGE_PREFIX", "NPM_CONFIG_USERCONFIG"]
+      // Where the images go, the registry's login, and for an image built from a pruned context the npmrc of private
+      // packages and the server-actions key. Turbo's own list passes the forge's, Docker's, BuildKit's and Next's
+      // variables too, but its documentation does not name it, so what publish needs is named here.
+      "passThroughEnv": ["IMAGE_PREFIX", "DOCKER_CONFIG", "NPM_CONFIG_USERCONFIG", "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY"]
     },
     {%- endif %}
     "dev": {
