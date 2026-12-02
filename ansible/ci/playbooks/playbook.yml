@@ -46,8 +46,9 @@
 #
 # The one secret is OP_SERVICE_ACCOUNT_TOKEN in the run's environment, a
 # service account's token that reads the host's vault, <ci_owner>-ci-host,
-# with the vault's CLI, `op`, which the host has on its PATH. The playbook
-# reads every other secret from there itself (vars/vault.yml names the items
+# with the vault's CLI, `op`, which the second play installs from the
+# vendor's repository where the host has none (plexus.ci.actions_runners,
+# vault_cli). The playbook reads every other secret from there itself (vars/vault.yml names the items
 # and fields), and none is passed in. A runner host sends no mail: no mail
 # relay is mounted, and a failed unit shows in the journal alone.
 #
@@ -162,6 +163,13 @@
   pre_tasks:
     - name: Gather facts
       ansible.builtin.setup:
+      tags: [always]
+
+    # After the jobs' user (the first play), since the package takes a group id.
+    - name: The vault's CLI
+      ansible.builtin.import_role:
+        name: plexus.ci.actions_runners
+        tasks_from: vault_cli
       tags: [always]
 
     - name: Read the secrets from the vault {{ ci_owner }}-ci-host

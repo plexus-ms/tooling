@@ -280,6 +280,15 @@ describe('a runner host from one playbook run on itself', () => {
       .filter(([, secret]) => secret && ran.output.includes(secret))
       .map(([name]) => name);
     assert.deepEqual(shown, []);
+    // The host has the vault's CLI (the stand-in): the run installs none.
+    assert.equal(
+      (
+        await shellOnHost(
+          'test -e /etc/apt/sources.list.d/1password.sources || test -e /usr/share/keyrings/1password-archive-keyring.asc',
+        )
+      ).ok,
+      false,
+    );
   });
 
   test('one unit per slot, registered under the host’s name with the one label of its kind', async () => {
