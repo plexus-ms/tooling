@@ -38,13 +38,22 @@ function fixture(): string {
   return root;
 }
 
+/** What the last `plx` wrote, whether it ended or threw. */
+const wrote = { out: '', err: '' };
+
 /** Run `plx <args>` with the environment given; what it wrote to stderr. */
 async function plx(args: string[], env: Record<string, string> = {}): Promise<string> {
-  let err = '';
-  const write = process.stderr.write;
+  wrote.out = '';
+  wrote.err = '';
+  const { write: writeOut } = process.stdout;
+  const { write: writeErr } = process.stderr;
   const saved = { ...process.env };
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    wrote.out += chunk;
+    return true;
+  }) as typeof process.stdout.write;
   process.stderr.write = ((chunk: string | Uint8Array) => {
-    err += chunk;
+    wrote.err += chunk;
     return true;
   }) as typeof process.stderr.write;
   for (const name of ['IMAGE_PREFIX', 'GITHUB_REPOSITORY', 'GITHUB_EVENT_NAME', 'GITHUB_REF_NAME'])
@@ -53,11 +62,12 @@ async function plx(args: string[], env: Record<string, string> = {}): Promise<st
   try {
     await buildProgram().parseAsync(args, { from: 'user' });
   } finally {
-    process.stderr.write = write;
+    process.stdout.write = writeOut;
+    process.stderr.write = writeErr;
     for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
     Object.assign(process.env, saved);
   }
-  return err;
+  return wrote.err;
 }
 
 test('plx deploy --environment deploys every app of the checkout that has a record, the commit’s image, one block each', async () => {
@@ -110,12 +120,66 @@ test('the image prefix is IMAGE_PREFIX, else ghcr.io/<owner>; with neither the v
   await assert.rejects(plx(args, { IMAGE_PREFIX: '' }), UsageError);
 });
 
-test('a host without an app, an app without a host, or a repo form with an image is a usage error', async () => {
+/** The arguments of a repo-form run in the fixture, with more. */
+const everyApp = (root: string, ...more: string[]) => [
+  '-n',
+  'deploy',
+  '-e',
+  'staging',
+  '--inventory',
+  join(root, 'inv'),
+  '-C',
+  join(root, 'repo'),
+  ...more,
+];
+const refuses = (run: Promise<string>, message: RegExp) =>
+  assert.rejects(run, (e: unknown) => e instanceof UsageError && message.test(e.message));
+
+test('a host without an app is a usage error that says both or neither, where the app exists', async () => {
   const root = fixture();
-  const inv = join(root, 'inv');
-  await assert.rejects(plx(['-n', 'deploy', 'deploy@h', '-e', 'staging', '--inventory', inv]), UsageError);
-  await assert.rejects(plx(['-n', 'deploy', '-e', 'staging', '--image', 'x']), UsageError);
-  await assert.rejects(plx(['-n', 'deploy', '-e', 'staging']), UsageError);
+  await refuses(
+    plx(['-n', 'deploy', 'deploy@h', '-e', 'staging', '--inventory', join(root, 'inv'), '-C', join(root, 'repo')]),
+    /both the host and the app, or neither/,
+  );
+});
+
+test('every app needs an inventory', async () => {
+  const root = fixture();
+  await refuses(plx(['-n', 'deploy', '-e', 'staging', '-C', join(root, 'repo')]), /needs --inventory/);
+});
+
+test('a flag of the one-app form given to the repo form is refused by the name it was typed with; an empty value is absent', async () => {
+  const root = fixture();
+  for (const flag of ['--image', '--display-version', '--commit-sha', '--app-dir', '--source']) {
+    await refuses(plx(everyApp(root, flag, 'x')), new RegExp(`takes no ${flag}\\b`));
+    assert.equal(wrote.err, '', 'nothing was deployed');
+  }
+  await plx(everyApp(root, '--image', '', '--commit', SHA));
+  assert.match(wrote.err, /^── web → /m);
+});
+
+test('a --commit that is not a full hash is one usage error naming it, before any app is deployed', async () => {
+  const root = fixture();
+  await refuses(plx(everyApp(root, '--commit', 'abc1234')), /--commit.*full/);
+  assert.equal(wrote.err, '');
+  await plx(everyApp(root, '--commit', SHA));
+  assert.match(wrote.err, /^── web → /m);
+});
+
+test('--inventory and --commit belong to the form for a whole repo, and the form for one app refuses them', async () => {
+  const root = fixture();
+  const one = ['-n', 'deploy', 'deploy@h', 'web', '--image', 'ghcr.io/acme/web:x', '-C', join(root, 'repo')];
+  await refuses(plx([...one, '--inventory', join(root, 'inv')]), /--inventory.*whole repo/);
+  await refuses(plx([...one, '--commit', SHA]), /--commit.*whole repo/);
+  assert.equal(wrote.err, '');
+});
+
+test('in the human mode the repo form prints nothing on stdout, and with --json the result', async () => {
+  const root = fixture();
+  await plx(everyApp(root, '--commit', SHA));
+  assert.equal(wrote.out, '');
+  await plx(['--json', ...everyApp(root, '--commit', SHA)]);
+  assert.equal((JSON.parse(wrote.out) as { commit: string }).commit, SHA);
 });
 
 test('the form for one app, host and app and image, behaves as before', async () => {
