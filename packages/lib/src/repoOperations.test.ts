@@ -394,12 +394,19 @@ test('no rendered text cites the maintainers’ planning documents', async () =>
   }
 });
 
-test('no file of a render holds another tenant’s name or a token-shaped literal, whatever the file', async () => {
-  const result = await render({ ci_strategy: 'byom', infrastructure: true });
-  for (const path of pathsOf(result)) {
-    const text = textOf(result, path);
-    assert.doesNotMatch(text, /damage|planklar|arthroguess|optrace|vernier/i, path);
-    assert.doesNotMatch(text, /[A-Za-z0-9_+/=-]{64}/, `${path} holds a 64-character literal`);
+test('no file of a render holds a name that is no answer, or a token-shaped literal, whatever the file', async () => {
+  const answers = { ci_strategy: 'byom', infrastructure: true };
+  const [first, second] = [await render(answers), await render({ ...answers, tenant: 'zeta' })];
+  assert.deepEqual(pathsOf(second), pathsOf(first));
+  for (const path of pathsOf(first)) {
+    // Another tenant makes the same file with its own name where the first had its own, and nowhere else.
+    assert.equal(
+      textOf(second, path),
+      textOf(first, path).replaceAll('acme', 'zeta'),
+      `${path} holds a name of its own`,
+    );
+    assert.doesNotMatch(textOf(first, path), /initech|globex|hooli/i, `${path} names a tenant that is no answer`);
+    assert.doesNotMatch(textOf(first, path), /[A-Za-z0-9_+/=-]{64}/, `${path} holds a 64-character literal`);
   }
 });
 
