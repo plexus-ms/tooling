@@ -319,7 +319,10 @@ test('a suite whose package.json gained a dependency of its own gets the check s
   assert.equal(outcome('package.json'), 'conflicted');
   const merged = text('package.json');
   // The scripts merge: check beside e2e, outside any conflict.
-  assert.match(merged, /"scripts": \{\n {4}"check": "tsc --noEmit",\n {4}"e2e": "playwright test"\n {2}\},/);
+  assert.match(
+    merged,
+    /"scripts": \{\n {4}"check": "tsc --noEmit",\n {4}"e2e": "playwright install chromium && playwright test"\n {2}\},/,
+  );
   const hunks = [...merged.matchAll(/^<<<<<<< current\n([\s\S]*?)^>>>>>>> new render\n/gm)];
   assert.equal(hunks.length, 1, merged);
   assert.match(hunks[0]?.[1] ?? '', /"@types\/pg": "\^8"[\s\S]*"@types\/node": "\^24"/);
