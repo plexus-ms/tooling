@@ -68,7 +68,7 @@ turbo run build ${dir:+--filter="{./$dir}"}
 
 [tasks.check]
 depends = ["lint", "check-ops", "check-terraform", "check-requirements", "check-doctor"]
-description = "Run every static check, none of them a test of the code under test (check-ops runs a script against a stub): lint, the packages' types, the workflows, the collection, the citations, the repo contract"
+description = "Run every static check, none of them a test of the code under test (check-ops runs a script against a stub): lint, terraform fmt and validate of the modules, the packages' types, the workflows, the collection, the citations, the repo contract"
 usage = 'arg "[name]" help="Package to check, by its directory name under packages/ (e.g. lib, defaults to all)"'
 # The repo-wide checks cannot be scoped; the name scopes the types of the packages.
 run = 'mise run check-js ${usage_name:+"$usage_name"}'

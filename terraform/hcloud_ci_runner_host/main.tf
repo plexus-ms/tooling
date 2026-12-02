@@ -15,14 +15,23 @@
 # which keeps it out of the plan's text, not out of the files.
 #
 # What the module creates: the machine, and a firewall attached to it at
-# creation. The firewall admits no inbound traffic at all, since the runner
-# polls the forge and a host is administered over the overlay where it joins
-# one; ssh_source_ips opens TCP port 22 to the networks named, for a host that
-# has none. Hetzner's firewall is stateful and denies inbound traffic no rule
-# names; with no outbound rule, which the module does not give, all outbound
-# traffic is allowed (docs.hetzner.com/cloud/firewalls/faq). The host's own
-# firewall and its rule on the provider's metadata addresses are the
-# playbook's.
+# creation. A runner host needs nothing inbound at the provider: the slots
+# poll the forge, and the cache servers listen on loopback and, with
+# turbo_cache_overlay, on the overlay. So the firewall admits no inbound
+# traffic at all, and how to reach the host follows from what the caller sets:
+#
+#   - a host with a delivery slot, or with turbo_cache_overlay, joins the
+#     overlay and is administered over it;
+#   - a host with only repo slots, no overlay and no ssh_source_ips has no way
+#     in but the provider's console;
+#   - ssh_source_ips opens TCP port 22 to the networks named. The host's own
+#     firewall (plexus.host) opens 22 to everyone, so the provider's firewall
+#     is then the only filter on who may reach sshd.
+#
+# Hetzner's firewall is stateful and denies inbound traffic no rule names;
+# with no outbound rule, which the module does not give, all outbound traffic
+# is allowed (docs.hetzner.com/cloud/firewalls/faq). The host's rule on the
+# provider's metadata addresses is the playbook's.
 #
 # It creates no DNS record, no vault item and no overlay policy. The Plexus
 # version is a variable and the module's own source ref the caller's, so

@@ -42,7 +42,7 @@ variable "op_service_account_token" {
 }
 
 variable "server_type" {
-  description = "The Hetzner Cloud server type. The default is a guess at 8 vCPU and 16 GB, not read from Hetzner's list: size it from the slots."
+  description = "The Hetzner Cloud server type. The default, cpx42, is 8 vCPU (AMD, shared), 16 GB of memory and 320 GB of disk (Hetzner's price list). Size it from the slots: the sum of each kind's count times memory, plus BuildKit's cap (4 GB by default), must fit in the machine's memory."
   type        = string
   default     = "cpx42"
 }
@@ -54,7 +54,7 @@ variable "location" {
 }
 
 variable "ssh_source_ips" {
-  description = "The networks, as CIDRs, that may reach the host's SSH port from outside. Empty, the default, admits no inbound traffic at all, for a host that is administered over the overlay."
+  description = "The networks, as CIDRs, that may reach the host's SSH port from outside. Empty, the default, admits no inbound traffic at all, for a host that is administered over the overlay or, with none, through the provider's console."
   type        = list(string)
   default     = []
 
@@ -65,7 +65,11 @@ variable "ssh_source_ips" {
 }
 
 variable "ssh_keys" {
-  description = "Names or IDs of SSH keys of the Hetzner project to inject for root at the machine's creation. None, the default, makes Hetzner mail a root password; the roles close root logins on the first run, so the admins are the way in either way. Changing them replaces nothing."
+  description = "Names or IDs of SSH keys of the Hetzner project, injected for root at the machine's creation. They are the way in until the playbook has made the admins; the playbook closes root's SSH login on its first run, and the keys then do nothing. At least one: without a key Hetzner mails a root password, which stays a working login at the provider's console for the host's life. Changing them replaces nothing."
   type        = list(string)
-  default     = []
+
+  validation {
+    condition     = length(var.ssh_keys) > 0
+    error_message = "ssh_keys needs at least one key: without one Hetzner mails a root password that stays valid at the console."
+  }
 }

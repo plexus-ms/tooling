@@ -15,3 +15,16 @@ module "host" {
 output "all" {
   value = module.host
 }
+
+terraform {
+  required_providers {
+    hcloud = {
+      source = "hetznercloud/hcloud"
+    }
+  }
+}
+
+# The test mocks it; validation only wants a token of the right length.
+provider "hcloud" {
+  token = format("%064d", 0)
+}
