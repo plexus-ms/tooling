@@ -29,7 +29,7 @@ test('the running version is rendered from the bundled templates by this plx, an
     scratch: scratch.fresh('work'),
     fetch: async () => assert.fail('nothing is fetched for the running version'),
   });
-  assert.deepEqual(templates, { root: bundled, version: '0.2.0' });
+  assert.deepEqual(templates, { root: bundled });
 });
 
 test('another version is fetched once and rendered by its own plx-template, the render read with its policies', async () => {
@@ -207,11 +207,12 @@ test("from the registry: a version it lacks fails with npm's error lines, not on
   });
 });
 
-// What it runs is this workspace's plx-template, which takes the `_` names of the answers JSON as variables; an
-// engine from before the variable, which lists such a name as an unused answer, is tried by hand, not here.
-test("another version's plx-template is given that version beside the answers, and this workspace's engine renders it", async () => {
+// What it runs is this workspace's plx-template, which reads the variables from the template directory; the
+// released one of an older version, which passes only answers, is tried by newborns/update-released.test.ts.
+test("another version's plx-template renders the variables its templates carry, and is given only the answers", async () => {
   const stamped = {
     manifest: 'name: stamp\n',
+    variables: { _plexus_version: '0.1.0' },
     files: { 'stamp.txt.jinja': 'at {{ _plexus_version }}\n', 'plain.txt': 'plain\n' },
   };
   const fetched = templatesAt(scratch.fresh('fetched'), { stamp: stamped });

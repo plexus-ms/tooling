@@ -30,10 +30,11 @@ export function tree(listing: Listing): Tree {
   );
 }
 
-/** A template: its manifest, and `files` below the files directory. */
-export function template(manifest: string, files: Listing = {}): Tree {
+/** A template: its manifest, and `files` below the files directory; `beside` are entries of the tree beside the manifest. */
+export function template(manifest: string, files: Listing = {}, beside: Listing = {}): Tree {
   return tree({
     [MANIFEST]: manifest,
+    ...beside,
     ...Object.fromEntries(Object.entries(files).map(([path, listed]) => [`${FILES}${path}`, listed])),
   });
 }

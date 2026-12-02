@@ -2,15 +2,20 @@
 // and handed to the engine. Not shipped (excluded in tsconfig).
 import { join } from 'node:path';
 import { type Answers, type RenderResult, readTree, render, type Tree } from '@plexus-ms/cli-template';
-import { versionVariables } from '../engine.ts';
 import { templatesRoot } from '../templatesRoot.ts';
+import { VARIABLES_FILE, variablesText } from '../templateVersion.ts';
 import { CURRENT } from './before.ts';
 
-/** The templates `trees`, rendered together with `answers`, at the Plexus `version` the engine is given, by default the one this workspace's packages are. */
+/** The templates `trees`, rendered together with `answers`, each carrying a variables file of the Plexus `version`, by default the one this workspace's packages are. */
 export const renderAt = (trees: readonly Tree[], answers: Answers, version = CURRENT): RenderResult =>
-  render(trees, answers, versionVariables(version));
+  render(
+    trees.map((tree) =>
+      new Map(tree).set(VARIABLES_FILE, { bytes: Buffer.from(variablesText(version)), mode: 0o100644 }),
+    ),
+    answers,
+  );
 
-/** The bundled templates `names`, rendered together with `answers`, at the Plexus `version` the engine is given. */
+/** The bundled templates `names`, rendered together with `answers`, at the Plexus `version` their variables file names. */
 export async function renderBundled(
   names: readonly string[],
   answers: Answers,

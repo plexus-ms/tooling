@@ -333,12 +333,9 @@ test('planSync takes an old side that arrived rendered, with its policies', asyn
     ]),
     answers: { fruit: 'apple', count: 3 },
   };
-  const plan = await planSync(
-    quietContext(),
-    repo,
-    { old: { root: templates, version: VERSION }, new: { root: templates, version: VERSION } },
-    [{ dir: '.', old: rendered, new: { templates: ['basket'], answers: { fruit: 'pear' } } }],
-  );
+  const plan = await planSync(quietContext(), repo, { old: { root: templates }, new: { root: templates } }, [
+    { dir: '.', old: rendered, new: { templates: ['basket'], answers: { fruit: 'pear' } } },
+  ]);
   assert.deepEqual(plan.sites[0]?.report, [
     { path: 'list.txt', outcome: 'clean' },
     { path: 'old.txt', outcome: 'deleted' },
@@ -721,15 +718,10 @@ test('apply says it works from the top of the repo when it was given a directory
 test('planSync renders the root first, whatever order the sites are given in', async () => {
   const { repo, templates } = fixture({ 'apps/x/PLEXUS.md': EMPTY });
   const none = { templates: [], answers: {} };
-  const plan = await planSync(
-    quietContext(),
-    repo,
-    { old: { root: templates, version: VERSION }, new: { root: templates, version: VERSION } },
-    [
-      { dir: 'apps/x', old: none, new: { templates: ['app'], answers: {} } },
-      { dir: '.', old: none, new: { templates: ['owner'], answers: {} } },
-    ],
-  );
+  const plan = await planSync(quietContext(), repo, { old: { root: templates }, new: { root: templates } }, [
+    { dir: 'apps/x', old: none, new: { templates: ['app'], answers: {} } },
+    { dir: '.', old: none, new: { templates: ['owner'], answers: {} } },
+  ]);
   assert.deepEqual(
     plan.sites.map((s) => s.dir),
     ['.', 'apps/x'],
@@ -763,12 +755,14 @@ test('apply refuses a root default for a key that a nested marker answers althou
   await assert.rejects(apply(quietContext(), options(repo, templates)), /apps\/x\/PLEXUS\.md answers it already/);
 });
 
-test('apply renders both sides at the version of the running plx, which is the version the root marker names', async () => {
+test('apply renders both sides with the variables its templates carry', async () => {
   const stamped = {
     manifest: ['name: stamped', 'questions:', '  fruit:', '    type: str', ''].join('\n'),
     files: { 'list.txt.jinja': '{{ fruit }}s at {{ _plexus_version }}\n' },
   };
-  const templates = templatesAt(scratch.fresh('templates'), { stamped });
+  const templates = templatesAt(scratch.fresh('templates'), {
+    stamped: { ...stamped, variables: { _plexus_version: VERSION } },
+  });
   const repo = repoWith(scratch.fresh('repo'), {
     'PLEXUS.md': marker(`version: ${VERSION}\ntemplates: [stamped]\nfruit: apple\n`),
     'list.txt': `apples at ${VERSION}\n`,

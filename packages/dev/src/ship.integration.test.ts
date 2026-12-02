@@ -292,9 +292,11 @@ let ASKED: (template: string, version: string) => { questions?: string[]; reads?
 /**
  * The templates of `version` below `root`: the web repo's root (`repo-turbo`),
  * its app (`app-nextjs`), and the operations repo (`repo-operations`). After
- * 0.1.0 the web root's template asks `lint`, with a default.
+ * 0.1.0 the web root's template asks `lint`, with a default. The templates
+ * of a version that was built carry their `variables.json` (`carry`), those of
+ * the checkout being cut do not.
  */
-function templatesFor(version: string, root: string): string {
+function templatesFor(version: string, root: string, carry = true): string {
   const files = (template: string) =>
     ({
       'files/template-owned.txt': `${owned(version)}\n`,
@@ -326,7 +328,9 @@ function templatesFor(version: string, root: string): string {
       '',
     ].join('\n');
     const extra = born ? { 'files/layout.txt': born['files/layout.txt'] } : {};
-    for (const [path, text] of Object.entries({ 'template.yml': manifest, ...files(template), ...extra }))
+    // What the build of a plx writes into the templates it packs: the version they are, which the checkout never holds.
+    const variables = carry ? { 'variables.json': `${JSON.stringify({ _plexus_version: version })}\n` } : {};
+    for (const [path, text] of Object.entries({ 'template.yml': manifest, ...files(template), ...extra, ...variables }))
       put(join(root, template, path), text);
   }
   return root;
@@ -395,7 +399,7 @@ function fixture(name: string, kind: 'engine' | 'uncrossed' = 'engine'): void {
   // The templates, as the checkout being cut holds them: the unreleased content. A literal pin of the
   // last version in a plain `.yml` and `.toml` of a template is one a cut must leave as it is.
   const templates = join(prim, 'templates');
-  templatesFor('0.2.0', templates);
+  templatesFor('0.2.0', templates, false);
   put(join(templates, 'repo-turbo/stray.yml'), `jobs:\n  changes:\n    uses: ${TOOLING_REF}changes.yml@0.1.0\n`);
   put(join(templates, 'repo-turbo/stray.toml'), miseToml('0.1.0'));
   put(
@@ -662,6 +666,10 @@ test('dry run previews both phases and the consumers in scratch clones, and chan
   for (const site of ['acme/web', 'acme/web/apps/site', 'acme/platform'])
     assert.ok(has(out, `✓ merged clean: ${site}`), `${site} merged clean`);
   assert.ok(has(out, '[dry-run] clean template-owned.txt'), 'preview shows the template-owned change');
+  assert.ok(
+    has(out, '[dry-run] clean mise.toml'),
+    'the unreleased templates render at the version being cut: the pin moves',
+  );
   assert.ok(has(out, '[dry-run] clean apps/site/template-owned.txt'), "and the app's");
   assert.ok(has(out, 'acme/platform: apps.yml workflow refs → @0.2.0'), 'preview lists the ref bumps');
   assert.ok(has(out, '(preview) acme/web: would commit, push plexus/0.2.0 and open a pull request against develop'));
