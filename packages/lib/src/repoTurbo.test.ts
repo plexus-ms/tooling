@@ -44,7 +44,7 @@ test('a package repo has changesets instead of apps and the commit workflows', a
   assert.deepEqual(pathsOf(result), [...COMMON, '.changeset/config.json'].sort());
 });
 
-test('no repo, in any shape, holds a housekeeping workflow, the ci_registry question, a registry command of plx-ci or a layer-cache flag', async () => {
+test('no repo, in any shape, holds a housekeeping workflow, the ci_registry question, a registry command of plx-ci, a test-<hash> tag or a layer-cache flag', async () => {
   for (const ci_strategy of ['github', 'byom'])
     for (const publishes_packages of [false, true]) {
       const result = await render({ ci_strategy, publishes_packages });

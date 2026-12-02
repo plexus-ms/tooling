@@ -25,8 +25,9 @@
 #               joined it. With actions_runners_connect, the Connect
 #               server's address and token (OP_CONNECT_HOST,
 #               OP_CONNECT_TOKEN), and so every secret of the vault the
-#               Connect server serves, in a repo slot as in a delivery slot. And what its job brings: the
-#               forge's token for the job and the secrets the job reads
+#               Connect server serves, in a repo slot as in a delivery slot.
+#               And what its job brings: the forge's token for the job and the
+#               secrets the job reads
 #   repo        runs a repo's own code, and besides: the caches the repo
 #               slots share, mounted read-write (actions_runners_cache_dir),
 #               and the addresses and tokens of the host's two cache servers
