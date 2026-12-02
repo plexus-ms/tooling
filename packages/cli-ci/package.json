@@ -1,6 +1,6 @@
 {
   "name": "@plexus-ms/cli-ci",
-  "version": "0.134.1",
+  "version": "0.135.0",
   "description": "plx-ci, the CI verbs of Plexus: the setup of a job and the publish of an app's image",
   "license": "GPL-3.0-or-later",
   "type": "module",
