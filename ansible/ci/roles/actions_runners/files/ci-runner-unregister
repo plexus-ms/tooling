@@ -1,0 +1,286 @@
+#!/bin/bash
+# Takes this host's runners off the forge, before the host is destroyed (the
+# operator runs it before removing the host's block from the Terraform root).
+# Managed by Ansible (actions_runners). Hand-run as root:
+#
+#   ci-runner-unregister          waits for the slots whose job is running
+#   ci-runner-unregister --now    stops them too, which fails their jobs
+#
+# Without it a destroyed host's runners stay listed, offline, for as long as
+# the forge keeps them, and a job in flight stays "in progress" until the
+# forge fails it, minutes later.
+#
+# In this order:
+#   1. One run at a time (a lock on /run/ci-runner-unregister.lock; a second
+#      says so and exits 1). A drop-in under /run/systemd/system/
+#      ci-runner@.service.d sets Restart=no for every slot, so that a slot
+#      whose job ends does not start the next container and register again.
+#   2. The tenant's GitHub App logs in, as ci-runner-jit does, and the command
+#      lists the runners of the scope in runner.env, every page. It logs in
+#      again before the installation token's hour is out, and once more where
+#      the forge answers 401. A listing that fails for any other reason is an
+#      error: the command says what failed and exits 1, stopping nothing
+#      because of it, so a job in flight runs on.
+#      A runner is this host's when its name is $HOST, a dash, a kind and a
+#      number (<HOST>-repo-1), as ci-runner-jit names them; no other is
+#      touched: not a runner of another host of the tenant, not one
+#      registered by hand under another name.
+#   3. A runner the forge lists as busy, whose slot's unit is running, is
+#      waited for: the command says which slots, looks again every POLL
+#      seconds (5), and removes the runner once its job has ended, or finds
+#      the forge has dropped it. Nothing ends the wait but the job, or an
+#      error of step 2 (Ctrl-C leaves the host as it is: the drop-in removed,
+#      slots that were stopped still down). With --now the slot is stopped
+#      first, then its runner removed.
+#   4. Every other runner of this host is removed first, and its slot stopped
+#      after: a runner that has taken a job since the look is spared only if
+#      the forge refuses to remove a busy runner, which its documentation
+#      does not say and which has not been tried on a real forge. A removal
+#      the forge refuses is looked at again, and where the runner is busy now
+#      and its slot is up, the slot is waited for. A slot unit still running
+#      with no runner listed (one that was registering) is stopped. A removal
+#      that fails says what was answered, and the command goes on: refused or
+#      no answer leaves the runner listed; not found is no failure, the runner
+#      is counted as gone. It tries each runner once, but for one refused and
+#      waited for, which it tries again when its job has ended.
+#   5. It looks again until a look finds nothing to do, and ends with
+#
+#        ci-runner-unregister: <host>: removed <n>, still listed <m>
+#
+#      <n> counts the removals this command made, not a registration the
+#      forge dropped itself; <m> is what the last look found. It exits 0
+#      only when <m> is 0, and a second run finds nothing and says so.
+#
+# The slots' units stay enabled and the host is not stopped or destroyed: a
+# restart of the slots, or the playbook run again, registers the host anew,
+# as does a reboot. The forge's documentation of the removal (204, or 422)
+# does not say what it does to a busy runner: after --now the forge may list
+# a killed job's runner as busy for minutes and refuse its removal, and a
+# later run removes it.
+#
+# A run killed with SIGKILL leaves the drop-in, and every slot then takes one
+# job and stays down until the next boot; the lock stays held as long as the
+# call in flight lasts (a curl try, a systemctl stop), then falls. The one
+# command that lifts the drop-in:
+#
+#   rm /run/systemd/system/ci-runner@.service.d/unregister.conf && systemctl daemon-reload
+#
+# (any later run of this command lifts it too, at its end).
+#
+# Needs what ci-runner-jit needs: /etc/ci-runner/{runner,app}.env and app.pem,
+# and the forge calls it shares (/usr/local/lib/ci-runner/forge); curl, jq,
+# openssl, flock, systemd.
+set -euo pipefail
+hard=false
+case "${1:-}" in
+  '') ;;
+  --now) hard=true ;;
+  *)
+    echo "usage: ci-runner-unregister [--now]" >&2
+    exit 2
+    ;;
+esac
+[ $# -le 1 ] || { echo "usage: ci-runner-unregister [--now]" >&2; exit 2; }
+[ "$(id -u)" = 0 ] || { echo "ci-runner-unregister: run as root" >&2; exit 1; }
+say() { echo "ci-runner-unregister: $*"; }
+# One run at a time: the drop-in below is shared by every slot, and a second
+# run's end would turn the restarts back on under the first.
+exec 9>/run/ci-runner-unregister.lock
+flock -n 9 || {
+  say "another ci-runner-unregister is running on this host" >&2
+  exit 1
+}
+# shellcheck source=/dev/null
+. /etc/ci-runner/runner.env
+# shellcheck source=/dev/null
+. /etc/ci-runner/app.env
+# shellcheck source=files/ci-runner-forge
+. /usr/local/lib/ci-runner/forge
+
+poll=${POLL:-5}
+
+dropin=/run/systemd/system/ci-runner@.service.d/unregister.conf
+unset_dropin() {
+  if [ -e "$dropin" ]; then
+    rm -f "$dropin"
+    rmdir "$(dirname "$dropin")" 2>/dev/null || true
+    systemctl daemon-reload
+  fi
+}
+rows=$(mktemp)
+recheck=$(mktemp)
+headers=$(mktemp)
+body=$(mktemp)
+trap 'rm -f "$rows" "$recheck" "$headers" "$body"; unset_dropin' EXIT
+mkdir -p "$(dirname "$dropin")"
+printf '[Service]\nRestart=no\n' >"$dropin"
+systemctl daemon-reload
+
+# Writes the runners of this host the forge lists, "<id> <name> <busy>" each,
+# from every page, to the file $1: the listing is paginated, and the Link
+# header names the next page. Returns 0, or 2 where the forge answered 401 (the
+# installation token has expired), or 1 with `failed` saying what failed. The
+# failure is returned and never swallowed: a listing that fails is not a
+# listing of no runners.
+list_runners() {
+  local url="$api_base/$base/actions/runners?per_page=100" code
+  : >"$1"
+  while [ -n "$url" ]; do
+    code=$(api_code -H "$auth" --retry 3 -D "$headers" -o "$body" "$url")
+    case "$code" in
+      200) ;;
+      401) return 2 ;;
+      000)
+        failed="no answer from the forge listing the runners"
+        return 1
+        ;;
+      *)
+        failed="the forge's listing answered HTTP $code"
+        return 1
+        ;;
+    esac
+    jq -r --arg h "$HOST" '.runners[] | select(.name | startswith($h + "-")) |
+      select(.name[($h | length) + 1:] | test("^(repo|delivery)-[0-9]+$")) | "\(.id) \(.name) \(.busy)"' "$body" >>"$1" || {
+      failed="the forge's listing is not what its documentation says"
+      return 1
+    }
+    url=$(tr -d '\r' <"$headers" | grep -i '^link:' | tr ',' '\n' |
+      sed -n 's/.*<\([^>]*\)>; *rel="next".*/\1/p' || true)
+    case "$url" in
+      "$api_base"/* | '') ;;
+      *)
+        failed="the forge's listing names a next page outside $api_base"
+        return 1
+        ;;
+    esac
+  done
+}
+
+# The installation token lasts an hour: a new login before it runs out, and
+# one more where the forge says it has.
+login() {
+  forge_login || {
+    say "logging in to the forge as the App failed" >&2
+    exit 1
+  }
+  logged_in=$SECONDS
+}
+# list_runners into the file $1, or the end of the command: a failed listing
+# stops nothing.
+look() {
+  local status=0
+  [ $((SECONDS - logged_in)) -lt 3000 ] || login
+  list_runners "$1" || status=$?
+  if [ "$status" = 2 ]; then
+    login
+    status=0
+    list_runners "$1" || status=$?
+  fi
+  [ "$status" = 0 ] || {
+    [ "$status" = 1 ] || failed="the forge answered 401 to a new login"
+    say "$failed; no slot was stopped because of it" >&2
+    exit 1
+  }
+}
+
+# Removes the runner $1 (named $2) from the forge, and says what it was
+# answered where it could not; fails where the runner may still be listed.
+remove_runner() {
+  local code
+  code=$(api_code -X DELETE -H "$auth" -o /dev/null "$api_base/$base/actions/runners/$1")
+  case "$code" in
+    204)
+      removed=$((removed + 1))
+      say "removed $2"
+      ;;
+    404) say "the forge has no runner $2 to remove (HTTP 404)" ;;
+    000)
+      say "no answer from the forge removing $2" >&2
+      return 1
+      ;;
+    *)
+      say "the forge refused to remove $2 (HTTP $code)" >&2
+      return 1
+      ;;
+  esac
+}
+
+running() { [ "$(systemctl is-active "ci-runner@$1.service" || true)" = active ]; }
+
+# Stops every slot unit that is up and is not one waited for ($1, each slot
+# in spaces); says whether it stopped any.
+stop_others() {
+  local unit slot
+  stopped=false
+  for unit in $(systemctl list-units --all --plain --no-legend 'ci-runner@*.service' | awk '{print $1}'); do
+    slot=${unit#ci-runner@}
+    slot=${slot%.service}
+    case "$1" in *" $slot "*) continue ;; esac
+    case "$(systemctl is-active "$unit" || true)" in
+      active | activating | deactivating)
+        systemctl stop "$unit"
+        say "stopped $slot"
+        stopped=true
+        ;;
+    esac
+  done
+}
+
+login
+removed=0
+tried=' '
+announced=
+first=true
+while :; do
+  look "$rows"
+  if $first && [ ! -s "$rows" ]; then say "the forge lists no runner of $HOST"; fi
+  first=false
+  waiting=' '
+  acted=false
+  while read -r id name busy <&3; do
+    [ -n "${id:-}" ] || continue
+    case "$tried" in *" $id "*) continue ;; esac
+    slot=${name#"$HOST-"}
+    if [ "$busy" = true ] && running "$slot"; then
+      if ! $hard; then
+        waiting="$waiting$slot "
+        continue
+      fi
+      say "stopped $slot with its job running"
+    fi
+    acted=true
+    if $hard; then
+      # Every job is to end: the slot first, then the runner.
+      tried="$tried$id "
+      systemctl stop "ci-runner@$slot.service"
+      remove_runner "$id" "$name" || true
+    elif remove_runner "$id" "$name"; then
+      # The runner is gone and gets no job; with the restarts off the slot
+      # cannot register another, so it is stopped after.
+      tried="$tried$id "
+      systemctl stop "ci-runner@$slot.service"
+    else
+      # A removal the forge refuses may be a runner that has taken a job since
+      # the look: if it is busy now, its slot is waited for, else it is given up.
+      look "$recheck"
+      if awk -v i="$id" '$1 == i && $3 == "true" { found = 1 } END { exit !found }' "$recheck" && running "$slot"; then
+        waiting="$waiting$slot "
+      else
+        tried="$tried$id "
+      fi
+    fi
+  done 3<"$rows"
+  stop_others "$waiting"
+  if [ "$waiting" != ' ' ]; then
+    if [ "$waiting" != "$announced" ]; then
+      say "waiting for the jobs of${waiting% }"
+      announced=$waiting
+    fi
+    sleep "$poll" 9>&-
+    continue
+  fi
+  if ! $acted && ! $stopped; then break; fi
+done
+remaining=$(grep -c . "$rows" || true)
+say "$HOST: removed $removed, still listed $remaining"
+[ "$remaining" -eq 0 ]
