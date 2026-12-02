@@ -242,23 +242,45 @@ for (const kind of ['app', 'operations'] as const) {
   });
 }
 
-test(`operations: a repo of ${RELEASED} that lists a host in the group ci keeps the group, the mount and the task ci, and the update says why`, async () => {
-  const repo = await repoAt(RELEASED, 'operations', ['-a', 'ci_strategy=on-prem']);
+/** The repo's group `ci`, as 0.134.1 renders it empty; with `host` listed in it, the tenant's own edit, committed and pushed. */
+async function listHost(repo: string, host: string): Promise<void> {
   const hosts = join(repo, 'inventory', 'hosts.yml');
-  writeFileSync(
-    hosts,
-    readFileSync(hosts, 'utf8').replace('ci:\n  hosts: {}', 'ci:\n  hosts:\n    runner-1.acme.example:'),
-  );
+  writeFileSync(hosts, readFileSync(hosts, 'utf8').replace('ci:\n  hosts: {}', `ci:\n  hosts:\n    ${host}:`));
   await git(repo, 'commit', '-q', '-am', 'a runner host in the group ci');
   await sh('git', ['push', '-q', 'origin', 'main'], repo, env);
+}
+
+for (const old of ['on-prem', 'hybrid'])
+  test(`operations: a repo of ${RELEASED} answering ${old} loses the mount and the task ci, the update names the file it deletes, and an empty group goes with them`, async () => {
+    const repo = await repoAt(RELEASED, 'operations', ['-a', `ci_strategy=${old}`]);
+    const taken = await take(FIRST, repo, FIRST);
+    assert.ok(taken.ok, taken.output);
+    assert.match(taken.output, /^deleted ci\.yml$/m);
+    assert.throws(() => taken.read('ci.yml'));
+    assert.doesNotMatch(taken.read('mise.toml'), /^\[tasks\.ci\]$/m);
+    assert.doesNotMatch(taken.read('mise.toml'), /ci\.yml/);
+    assert.doesNotMatch(taken.read('inventory/hosts.yml'), /^ci:/m);
+    assert.doesNotMatch(taken.output, /conflicted/);
+    // Its Terraform root is added beside, and no answer is set for the playbook that is gone.
+    assert.match(taken.read('ci/main.tf'), /for_each\s+= var\.hosts/);
+    assert.doesNotMatch(taken.read('PLEXUS.md'), /ci_playbook/);
+  });
+
+test(`operations: a repo of ${RELEASED} that lists a host in the group ci gets a conflict in the inventory that keeps the host's lines, and the doctor reports it`, async () => {
+  const repo = await repoAt(RELEASED, 'operations', ['-a', 'ci_strategy=on-prem']);
+  await listHost(repo, 'runner-1.acme.example');
   const taken = await take(FIRST, repo, FIRST);
-  assert.ok(taken.ok, taken.output);
-  assert.match(taken.read('inventory/hosts.yml'), /^ci:\n {2}hosts:\n {4}runner-1\.acme\.example:/m);
-  assert.match(taken.read('ci.yml'), /import_playbook: plexus\.ci\.playbook/);
-  assert.match(taken.read('mise.toml'), /^\[tasks\.ci\]$/m);
-  assert.match(taken.read('mise.toml'), /ansible-playbook --syntax-check ci\.yml/);
-  // The files that are new stand beside them, and the answer that keeps the old ones is named.
-  assert.match(taken.read('ci/main.tf'), /for_each\s+= var\.hosts/);
-  assert.match(taken.output, /the default of a question .* asks: ci_playbook: true/);
-  assert.match(taken.read('PLEXUS.md'), /^ci_playbook: true$/m);
+  assert.match(taken.output, /^deleted ci\.yml$/m);
+  assert.match(taken.output, /^conflicted inventory\/hosts\.yml$/m);
+  assert.throws(() => taken.read('ci.yml'));
+  assert.doesNotMatch(taken.read('mise.toml'), /^\[tasks\.ci\]$/m);
+  const hosts = taken.read('inventory/hosts.yml');
+  assert.match(hosts, /^<<<<<<< /m);
+  assert.match(hosts, /^>>>>>>> /m);
+  assert.match(hosts, /^ci:\n {2}hosts:\n {4}runner-1\.acme\.example:$/m, 'the host’s lines stand on one side');
+  // What the update can say of the files it deleted is its output; the conflict is in the pull request, and the doctor reports it.
+  const clone = join(here, 'clones', 'conflicted');
+  await sh('git', ['clone', '-q', '--branch', `plexus/${FIRST}`, originOf(repo), clone], here, env);
+  const doctor = await tryRun('node', [plxOf(FIRST), 'doctor'], clone, env);
+  assert.match(doctor.output, /`inventory\/hosts\.yml` holds a conflict marker/);
 });

@@ -45,27 +45,18 @@ test('an infrastructure layer adds its playbook', async () => {
   assert.match(textOf(result, 'inventory/hosts.yml'), /^proxmox:$/m);
 });
 
-test('runner hosts of the tenant’s own add the CI playbook only for a tenant that still runs one by playbook', async () => {
-  const byom = await render({ ci_strategy: 'byom' });
-  assert.deepEqual(byom.errors, []);
-  assert.ok(!pathsOf(byom).includes('ci.yml'));
-  const kept = await render({ ci_strategy: 'byom', ci_playbook: true });
-  assert.deepEqual(kept.errors, []);
-  assert.ok(pathsOf(kept).includes('ci.yml'));
-});
-
-test('the task ci, the group ci and the syntax check of ci.yml follow the same answer', async () => {
-  const had = (result: Awaited<ReturnType<typeof render>>) => ({
-    task: tasksOf(textOf(result, 'mise.toml')).includes('ci'),
-    group: /^ci:$/m.test(textOf(result, 'inventory/hosts.yml')),
-    syntax: textOf(result, 'mise.toml').includes('--syntax-check ci.yml'),
-    marker: textOf(result, 'PLEXUS.md').includes('`mise :ci`'),
-  });
-  const all = (on: boolean) => ({ task: on, group: on, syntax: on, marker: on });
-  assert.deepEqual(had(await render({ ci_strategy: 'byom' })), all(false));
-  assert.deepEqual(had(await render({ ci_strategy: 'byom', ci_playbook: true })), all(true));
-  assert.deepEqual(had(await render({ ci_strategy: 'hybrid' })), all(true), 'an old name keeps what it has');
-  assert.deepEqual(had(await render()), all(false));
+test('no repo is given the CI playbook, its task, its group or its syntax check: the runner hosts are the root ci/', async () => {
+  for (const answers of [{}, { ci_strategy: 'byom' }, { ci_strategy: 'on-prem' }, { ci_strategy: 'hybrid' }]) {
+    const result = await render(answers);
+    const shape = JSON.stringify(answers);
+    assert.deepEqual(result.errors, [], shape);
+    assert.ok(!pathsOf(result).includes('ci.yml'), shape);
+    assert.ok(!tasksOf(textOf(result, 'mise.toml')).includes('ci'), shape);
+    assert.doesNotMatch(textOf(result, 'inventory/hosts.yml'), /^ci:/m, shape);
+    assert.doesNotMatch(textOf(result, 'mise.toml'), /ci\.yml/, shape);
+    assert.doesNotMatch(textOf(result, 'PLEXUS.md'), /mise :ci\b/, shape);
+    assert.equal('ci_playbook' in result.answers, false, shape);
+  }
 });
 
 test('no file holds anything of the registry pair or its question', async () => {
@@ -213,20 +204,6 @@ test('the workflows call test, which runs check first, and only tasks the repo h
   }
 });
 
-// --- the runner hosts of the tenant: Terraform, and the playbook only for a tenant in transition (§ 7.14, § 10.4) ---
-
-test('ci_playbook is asked of a tenant with runner hosts of its own, off for a new one', async () => {
-  assert.equal('ci_playbook' in (await render()).answers, false, 'not asked where CI runs on the forge');
-  assert.equal((await render({ ci_strategy: 'byom' })).answers.ci_playbook, false);
-  assert.equal((await render({ ci_strategy: 'byom', ci_playbook: true })).answers.ci_playbook, true);
-});
-
-test('a tenant on an old name of byom is taken to still run its runner host by playbook', async () => {
-  for (const ci_strategy of ['on-prem', 'hybrid'])
-    assert.equal((await render({ ci_strategy })).answers.ci_playbook, true, ci_strategy);
-  assert.equal((await render({ ci_strategy: 'on-prem', ci_playbook: false })).answers.ci_playbook, false);
-});
-
 // --- the Terraform root ci/ -------------------------------------------------------------
 
 const CI_FILES = [
@@ -352,11 +329,10 @@ test('Terraform is pinned in mise.toml at the version tooling checks its modules
   assert.ok(!toolsOf(textOf(await render(), 'mise.toml')).includes('terraform'));
 });
 
-test('the task ci-hosts runs the wrapper, beside the task ci of a tenant in transition, and check holds the root to format and validation', async () => {
-  const mise = textOf(await render({ ci_strategy: 'byom', ci_playbook: true }), 'mise.toml');
+test('the task ci-hosts runs the wrapper, and check holds the root to format and validation', async () => {
+  const mise = textOf(await render({ ci_strategy: 'byom' }), 'mise.toml');
   assert.match(runOf(mise, 'ci-hosts'), /^run = 'ci\/terraformw'/);
   assert.match(taskOf(mise, 'ci-hosts'), /^description = .*\bplan\b/m);
-  assert.ok(tasksOf(mise).includes('ci'));
   const check = runOf(mise, 'check');
   assert.match(check, /'mise run check-ci-hosts'/);
   const hold = runOf(mise, 'check-ci-hosts');

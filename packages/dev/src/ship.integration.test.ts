@@ -2518,13 +2518,10 @@ for (const old of ['hybrid', 'on-prem']) {
     assert.match(marker, new RegExp(`^ci_strategy: ${old}$`, 'm'));
     assert.match(marker, new RegExp(`^housekeeping: ${sweeps}$`, 'm'), 'the new answer, set from the old one');
     assert.equal(/^alerts_email: ops@acme\.example$/m.test(marker), sweeps);
-    // An old name is taken to still run its runner host by playbook, which keeps the mount, the task and the group.
-    assert.match(marker, /^ci_playbook: true$/m, 'the new answer, set from the old name');
     const fresh = await renderBundled(['repo-operations', 'updates'], {
       ...answers,
       ci_strategy: 'byom',
       housekeeping: sweeps,
-      ci_playbook: true,
     });
     assert.deepEqual(fresh.errors, []);
     assert.equal(fresh.files.has('.github/workflows/housekeeping.yml'), sweeps);
@@ -2535,11 +2532,6 @@ for (const old of ['hybrid', 'on-prem']) {
       git(remote('acme-operations'), 'log', '-1', '--format=%B', `plexus/${CURRENT}`),
       new RegExp(`^- PLEXUS\\.md: housekeeping: ${sweeps}$`, 'm'),
       'the commit names the answer it set',
-    );
-    assert.match(
-      git(remote('acme-operations'), 'log', '-1', '--format=%B', `plexus/${CURRENT}`),
-      /^- PLEXUS\.md: ci_playbook: true$/m,
-      'and the one that keeps the playbook',
     );
   });
 }

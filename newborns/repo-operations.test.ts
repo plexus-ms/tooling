@@ -21,7 +21,6 @@ const SHAPES: [string, Record<string, string>][] = [
   ['github', {}],
   ['infrastructure', { infrastructure: 'true', ci_strategy: 'byom', pr_reviewers: 'reviewer-a,reviewer-b' }],
   ['byom', { ci_strategy: 'byom', ci_overlay: 'netbird' }],
-  ['byom in transition', { ci_strategy: 'byom', ci_playbook: 'true' }],
 ];
 
 /**
