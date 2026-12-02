@@ -39,13 +39,13 @@ export class Exo {
     return ['x', operation, ...rest, '--server', this.server, '--raw'];
   }
 
-  private async read(operation: string, rest: string[] = []): Promise<unknown> {
-    return JSON.parse(await this.ctx.read('exo', this.args(operation, rest)));
+  private async read(operation: string): Promise<unknown> {
+    return JSON.parse(await this.ctx.read('exo', this.args(operation)));
   }
 
   /** An effect with a result: the operation the API answers with, or undefined under --dry-run. */
-  private async effect(operation: string, rest: string[] = [], input?: string): Promise<Operation | undefined> {
-    const out = await this.ctx.effect(run('exo', this.args(operation, rest), input === undefined ? {} : { input }));
+  private async effect(operation: string, rest: string[] = []): Promise<Operation | undefined> {
+    const out = await this.ctx.effect(run('exo', this.args(operation, rest)));
     if (out === undefined) return undefined;
     const data = JSON.parse(out) as Operation;
     return { id: data.id, state: data.state };
