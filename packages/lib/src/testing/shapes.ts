@@ -29,8 +29,6 @@ export const CHOICES: Readonly<Record<'repo-turbo' | 'repo-operations', Choices>
     infrastructure: [false, true],
     ci_strategy: ['github', 'byom'],
     ci_overlay: ['none', 'netbird'],
-    housekeeping: [false, true],
-    alerts_email: ['', 'ops@acme.example'],
     pr_reviewers: ['', 'alice', 'alice, bob'],
     update_max_age: [7, 0],
   },
