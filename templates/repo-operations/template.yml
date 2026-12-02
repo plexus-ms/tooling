@@ -19,7 +19,7 @@ questions:
 
   ci_strategy:
     type: str
-    help: "Where the tenant's CI jobs run (§ 8 PLX-Delivery), the same answer as its app repos': github, the forge's runners; byom, the slots of runner hosts of the tenant's own, which adds ci.yml, the mount of plexus.ci.playbook for the runner host"
+    help: "Where the tenant's CI jobs run (§ 8 PLX-Delivery), the same answer as its app repos': github, the forge's runners; byom, the slots of runner hosts of the tenant's own, which adds the Terraform root ci/ and the task ci-hosts that creates and destroys them; leaving byom removes ci/main.tf but not the hosts, so destroy them first"
     default: github
     # on-prem and hybrid stay for one more version as old names of byom, which every file renders them as; the
     # issues labelled Contraction track their removal.
@@ -65,6 +65,9 @@ policies:
   # The marker is born once: its body is the repo's own prose, which an update would conflict with, and
   # its frontmatter is plx's.
   PLEXUS.md.jinja: born-once
+  # The state's place and the hosts are the tenant's facts: created once, never re-synced, never deleted.
+  "{% if ci_jobs_strategy == 'byom' %}ci{% endif %}/backend.tf": born-once
+  "{% if ci_jobs_strategy == 'byom' %}ci{% endif %}/hosts.auto.tfvars": born-once
 
 birth:
   - [git, init]

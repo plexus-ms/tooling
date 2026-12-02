@@ -1,0 +1,5 @@
+#!/bin/bash
+# Generated from plexus-ms/tooling, templates/repo-operations: edit the template, never this file.
+# Runs Terraform in ci/ with the op:// pointers of secrets.env resolved into its environment: ./ci/terraformw <terraform arguments>
+cd "$(dirname "$0")" || exit 1
+exec op run --env-file secrets.env -- terraform "$@"
