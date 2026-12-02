@@ -427,7 +427,7 @@ describe('a runner host takes its runners off the forge before it is destroyed',
     await onHost('sh', '-c', 'echo runner-a-repo-2 >/stand-in/refuse');
     const ran = await unregister();
     assert.equal(ran.ok, false, ran.output);
-    assert.match(ran.output, /^ci-runner-unregister: the forge refused to remove runner-a-repo-2$/m);
+    assert.match(ran.output, /^ci-runner-unregister: the forge refused to remove runner-a-repo-2 \(HTTP 422\)$/m);
     assert.equal(last(ran.output), 'ci-runner-unregister: runner-a: removed 2, still listed 1', ran.output);
     assert.deepEqual(names((await state()).runners[ORG]), names([...OTHERS, 'runner-a-repo-2']));
     assert.deepEqual(await running(), []);

@@ -11,11 +11,16 @@
 # forge fails it, minutes later.
 #
 # In this order:
-#   1. A drop-in under /run/systemd/system/ci-runner@.service.d sets
-#      Restart=no, so that a slot whose job ends does not start the next
-#      container and register again; with --now there is none to set.
-#   2. The tenant's GitHub App logs in, as ci-runner-jit does, and the
-#      command lists the runners of the scope in runner.env, every page.
+#   1. One run at a time (a lock on /run/ci-runner-unregister.lock; a second
+#      says so and exits 1). A drop-in under /run/systemd/system/
+#      ci-runner@.service.d sets Restart=no for every slot, so that a slot
+#      whose job ends does not start the next container and register again.
+#   2. The tenant's GitHub App logs in, as ci-runner-jit does, and the command
+#      lists the runners of the scope in runner.env, every page. It logs in
+#      again before the installation token's hour is out, and once more where
+#      the forge answers 401. A listing that fails for any other reason is an
+#      error: the command says what failed and exits 1, stopping nothing
+#      because of it, so a job in flight runs on.
 #      A runner is this host's when its name is $HOST, a dash, a kind and a
 #      number (<HOST>-repo-1), as ci-runner-jit names them; no other is
 #      touched: not a runner of another host of the tenant, not one
@@ -23,13 +28,17 @@
 #   3. A runner the forge lists as busy, whose slot's unit is running, is
 #      waited for: the command says which slots, looks again every POLL
 #      seconds (5), and removes the runner once its job has ended, or finds
-#      the forge has dropped it. Nothing ends the wait but the job (Ctrl-C
-#      leaves the host as it is, the drop-in removed, slots that were
-#      stopped still down). With --now the slot is stopped first.
-#   4. Every other runner of this host is removed after its slot's unit is
-#      stopped, and any slot unit still running with no runner listed (one
-#      that was registering) is stopped. A removal the forge refuses is
-#      said, and the command goes on; it tries each runner once.
+#      the forge has dropped it. Nothing ends the wait but the job, or an
+#      error of step 2 (Ctrl-C leaves the host as it is: the drop-in removed,
+#      slots that were stopped still down). With --now the slot is stopped
+#      first, then its runner removed.
+#   4. Every other runner of this host is removed first, and its slot stopped
+#      after, so that a runner that took a job since the look gets none the
+#      forge could hand it: a removal the forge refuses is looked at again,
+#      and where the runner is busy now its slot is waited for. A slot unit
+#      still running with no runner listed (one that was registering) is
+#      stopped. A removal that fails says what was answered (refused, not
+#      found, no answer), and the command goes on; it tries each runner once.
 #   5. It looks again until a look finds nothing to do, and ends with
 #
 #        ci-runner-unregister: <host>: removed <n>, still listed <m>
@@ -40,15 +49,21 @@
 #
 # The slots' units stay enabled and the host is not stopped or destroyed: a
 # restart of the slots, or the playbook run again, registers the host anew,
-# as does a reboot. A runner that takes a job between the command's look and
-# its stop of the slot has that job failed with the rest. The forge's
-# documentation of the removal (204, or 422) does not say what it does to a
-# busy runner: after --now the forge may list a killed job's runner as busy
-# for minutes and refuse its removal, and a later run removes it.
+# as does a reboot. The forge's documentation of the removal (204, or 422)
+# does not say what it does to a busy runner: after --now the forge may list
+# a killed job's runner as busy for minutes and refuse its removal, and a
+# later run removes it.
+#
+# A run killed with SIGKILL leaves the drop-in, and every slot then takes one
+# job and stays down until the next boot. The one command that lifts it:
+#
+#   rm /run/systemd/system/ci-runner@.service.d/unregister.conf && systemctl daemon-reload
+#
+# (any later run of this command lifts it too, at its end).
 #
 # Needs what ci-runner-jit needs: /etc/ci-runner/{runner,app}.env and app.pem,
 # and the forge calls it shares (/usr/local/lib/ci-runner/forge); curl, jq,
-# openssl, systemd.
+# openssl, flock, systemd.
 set -euo pipefail
 hard=false
 case "${1:-}" in
@@ -156,15 +171,26 @@ look() {
   }
 }
 
-# Removes the runner $1 (named $2) from the forge; fails where it could not.
+# Removes the runner $1 (named $2) from the forge, and says what it was
+# answered where it could not; fails where the runner may still be listed.
 remove_runner() {
-  if api -X DELETE -H "$auth" "$api_base/$base/actions/runners/$1"; then
-    removed=$((removed + 1))
-    say "removed $2"
-  else
-    say "the forge refused to remove $2" >&2
-    return 1
-  fi
+  local code
+  code=$(api_code -X DELETE -H "$auth" -o /dev/null "$api_base/$base/actions/runners/$1")
+  case "$code" in
+    204)
+      removed=$((removed + 1))
+      say "removed $2"
+      ;;
+    404) say "the forge has no runner $2 to remove (HTTP 404)" ;;
+    000)
+      say "no answer from the forge removing $2" >&2
+      return 1
+      ;;
+    *)
+      say "the forge refused to remove $2 (HTTP $code)" >&2
+      return 1
+      ;;
+  esac
 }
 
 running() { [ "$(systemctl is-active "ci-runner@$1.service" || true)" = active ]; }
