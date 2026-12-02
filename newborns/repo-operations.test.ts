@@ -362,4 +362,19 @@ test('the check sets the root up again where what is on disk is no longer what t
   assert.equal(broken.ok, false);
   assert.match(broken.output, /undeclared_by_the_test/);
   assert.doesNotMatch(broken.output, /Initializing|registry\.terraform\.io.*(connect|refus)|could not connect/i);
+  // A real error whose text holds the words that make the check init: validate's own message is shown before the init, offline.
+  const [main] = [join(dir, 'ci', 'main.tf')];
+  writeFileSync(
+    main,
+    readFileSync(main, 'utf8').replace(
+      /output "broken" \{[\s\S]*?\n\}\n/,
+      'locals {\n  see = file("terraform init.txt")\n}\n',
+    ),
+  );
+  const worded = await check(offline);
+  assert.equal(worded.ok, false);
+  assert.match(
+    flat(worded.output),
+    /terraform init\.txt[\s\S]*no file exists|no file exists[\s\S]*terraform init\.txt/,
+  );
 });
