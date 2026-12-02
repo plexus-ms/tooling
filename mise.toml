@@ -103,6 +103,11 @@ env = { NEWBORN_TARBALLS = "{{config_root}}/node_modules/.cache/newborn-tarballs
 # run's own on disk, which it removes (newborns/scratch.ts).
 run = ["node newborns/pack.ts", "node newborns/scratch.ts node --test newborns/*.test.ts"]
 
+[tasks.publish]
+description = "No-op: the packages are published by the release of a version, which `mise ship` cuts; a name is accepted and ignored"
+usage = 'arg "[name]" hide=#true'
+run = 'echo "publish: nothing to publish from a checkout of tooling"'
+
 # The upstream's verb (§ 1.5 PLX)
 
 [tasks.ship]

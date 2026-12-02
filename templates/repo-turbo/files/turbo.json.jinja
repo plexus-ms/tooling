@@ -15,12 +15,18 @@
       ],
       "outputs": [{% if not publishes_packages %}".next/**", "!.next/cache/**", {% endif %}"dist/**"]
     },
+    // Only a package repo builds its packages, and so only there a check or a test waits for a build. An app repo's
+    // packages export their source, so these two read no build and the shared cache holds no build output.
     "check": {
+      {%- if publishes_packages %}
       "dependsOn": ["^build"],
+      {%- endif %}
       "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!docs/**", "!docker/compose*.yaml"]
     },
     "test": {
+      {%- if publishes_packages %}
       "dependsOn": ["^build"],
+      {%- endif %}
       "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!docs/**"],
       {%- if postgres %}
       "env": ["PLX_POSTGRES_MAJOR"],
@@ -36,6 +42,13 @@
       {%- endif %}
       "passThroughEnv": ["CI", "PLAYWRIGHT_BROWSERS_PATH"]
     },
+    {%- if not publishes_packages %}
+    // Puts the artifact of an app into a registry: after the build of the same project, and never replayed.
+    "publish": {
+      "dependsOn": ["build"],
+      "cache": false
+    },
+    {%- endif %}
     "dev": {
       "cache": false,
       "persistent": true
