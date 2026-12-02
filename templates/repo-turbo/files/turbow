@@ -94,9 +94,10 @@ fi
 if [ -n "$reason" ]; then
   echo "turbow: without a remote cache: $reason" >&2
   # Told to Turbo too: a login and a linked repo would otherwise send the artifacts there.
-  export TURBO_API='' TURBO_TEAM='' TURBO_TOKEN='' TURBO_CACHE="$without"
+  export TURBO_API='' TURBO_TEAM='' TURBO_TEAMID='' TURBO_TOKEN='' TURBO_CACHE="$without"
 else
   echo "turbow: the $from remote cache at $server, team $team" >&2
-  export TURBO_API="$server" TURBO_TEAM="$team" TURBO_TOKEN="$token" TURBO_CACHE="$with"
+  # No team id: a linked repo's (.turbo/config.json) would otherwise reach the server beside the team.
+  export TURBO_API="$server" TURBO_TEAM="$team" TURBO_TEAMID='' TURBO_TOKEN="$token" TURBO_CACHE="$with"
 fi
 exec turbo "$@"
