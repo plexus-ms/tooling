@@ -104,6 +104,11 @@ before(async () => {
   writeFileSync(second, readFileSync(second, 'utf8').replace('"@acme/web-e2e"', '"@acme/web-e2e2"'));
   await born(join(repo, 'apps', 'site'), ['app-nextjs'], { name: '@acme/site', profile: 'stateless' });
   await relock(repo);
+  // Chromium where the runner's image would carry it: no step of the job installs it.
+  await sh('mise', ['exec', '--', 'pnpm', 'install', '--frozen-lockfile'], repo);
+  await sh('mise', ['exec', '--', 'pnpm', 'exec', 'playwright', 'install', 'chromium'], join(repo, 'e2e', 'web'), {
+    PLAYWRIGHT_BROWSERS_PATH: BROWSERS,
+  });
   await gitOk(repo, 'add', '-A');
   await gitOk(repo, 'commit', '--no-verify', '-q', '-m', 'born');
   origin = join(here, 'origin.git');
@@ -173,8 +178,9 @@ let jobs = 0;
  * as the forge would run it. A failed step skips the steps after it, except those whose condition holds.
  */
 async function repoJob(sha: string): Promise<{ job: string; done: Done[]; ok: boolean }> {
-  const job = join(here, 'jobs', String(jobs++));
-  const temp = join(job, '.runner');
+  const job = join(here, 'jobs', String(jobs));
+  // The runner's own directory, outside the checkout, as the forge's is.
+  const temp = join(here, 'runner', String(jobs++));
   const files = { GITHUB_OUTPUT: join(temp, 'output'), GITHUB_ENV: join(temp, 'env') };
   /** The job's environment: the world's, the forge's, and what setup handed on. */
   let jobEnv: Record<string, string> = { ...env, GITHUB_SHA: sha, RUNNER_TEMP: temp };
@@ -210,7 +216,7 @@ async function repoJob(sha: string): Promise<{ job: string; done: Done[]; ok: bo
   await gitOk(job, 'checkout', '-q', sha);
   // The team of the caches is owner-repo, from origin's URL (turbow).
   await gitOk(job, 'remote', 'set-url', 'origin', 'https://github.com/acme/web.git');
-  mkdirSync(temp);
+  mkdirSync(temp, { recursive: true });
   const workflow = parse(readFileSync(join(job, '.github', 'workflows', 'on_push.yml'), 'utf8'));
   const steps: Step[] = workflow.jobs.repo.steps;
   assert.match(steps[0]?.uses ?? '', /^actions\/checkout@/);
