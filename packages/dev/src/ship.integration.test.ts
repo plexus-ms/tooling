@@ -2453,6 +2453,57 @@ test('update: an app repo with the answers display_versions and major loses both
   }
 });
 
+// ── a strategy that leaves tooling ─────────────────────────────────────────
+// A repo of 0.134.1 that answered `on-prem` or `hybrid` takes this version
+// through `plx update` with its marker as it is: both are old names of `byom`
+// for one version, and the update does not rewrite the answer.
+
+/** A repo of the templates `templates` of 0.134.1 answering `answers`, born on develop with an origin, and the update that takes it to this version. */
+async function takeFromReused(repo: string, templates: string[], answers: Record<string, unknown>) {
+  const dir = join(WS, 'acme', repo);
+  await newSite(new Context({ yes: true }, { ...realIo(), stderr: new PassThrough() }), {
+    dir,
+    templates,
+    answers,
+    plxVersion: BEFORE_MOVE,
+    root: templatesBefore(mkdtempSync(join(WS, 'before-')), CURRENT, REUSED),
+  });
+  git(dir, 'checkout', '--quiet', '-B', 'develop');
+  commit(dir, 'born');
+  withOrigin(dir, `acme-${repo}`);
+  const fetchReused: FetchVersion = async (_ctx, version, into) => {
+    FETCHED.push(version);
+    mkdirSync(into, { recursive: true });
+    return { plxTemplate: PLX_TEMPLATE, templates: templatesBefore(into, CURRENT, REUSED) };
+  };
+  return runUpdate(
+    { yes: true },
+    { repo: dir, plxVersion: CURRENT, templates: templatesRoot(), fetch: fetchReused, to: CURRENT },
+  );
+}
+
+for (const old of ['on-prem', 'hybrid']) {
+  test(`update: an app repo that answered ci_strategy ${old} takes the version, keeps the answer, and gets what byom renders`, async () => {
+    fixture(`old-name-${old}`);
+    const answers = { tenant: 'acme', ci_overlay: 'netbird', pr_reviewers: 'alice' };
+    const { result, error, out } = await takeFromReused('shop', ['repo-turbo', 'updates'], {
+      ...answers,
+      ci_strategy: old,
+      ...(old === 'hybrid' ? { alerts_email: 'ops@acme.example' } : {}),
+    });
+    assert.equal(error, undefined, out);
+    assert.deepEqual(result?.failed, [], out);
+    assert.deepEqual(result?.conflicted, [], out);
+    const fresh = await renderBundled(['repo-turbo', 'updates'], { ...answers, ci_strategy: 'byom' });
+    assert.deepEqual(fresh.errors, []);
+    for (const path of pathsOf(fresh).filter((p) => p.startsWith('.github/workflows/')))
+      assert.equal(onVersion('acme-shop', CURRENT, path), textOf(fresh, path).trim(), path);
+    const marker = onVersion('acme-shop', CURRENT, 'PLEXUS.md');
+    assert.match(marker, new RegExp(`^ci_strategy: ${old}$`, 'm'), 'the answer is the human’s to edit');
+    assert.doesNotMatch(marker, /^alerts_email:/m, 'a question no template asks any more');
+  });
+}
+
 test('update: a repo that still tracks an answers file is refused, pointing to the crossover runbook', async () => {
   fixture('update-uncrossed', 'uncrossed');
   versionCut('0.2.0');

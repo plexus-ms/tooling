@@ -1517,6 +1517,30 @@ test('a repo-turbo marker passes with and without turbo_cache_host, and a URL th
   ]);
 });
 
+test('a marker answering on-prem or hybrid is reported in one line that names byom, and one answering byom is not', async () => {
+  const names = ['repo-turbo', 'repo-operations'];
+  const real: Bundled = {
+    trees: new Map(await Promise.all(names.map(async (n) => [n, await readTree(join(templatesRoot(), n))] as const))),
+    render,
+  };
+  for (const name of names) {
+    const marker = (ci_strategy: string) =>
+      findings(
+        crossed([site('.', { version: '0.131.0', templates: [name], answers: { tenant: 'acme', ci_strategy } })], {
+          templates: real,
+        }),
+      );
+    assert.deepEqual(marker('byom'), [], name);
+    assert.deepEqual(marker('github'), [], name);
+    for (const old of ['on-prem', 'hybrid'])
+      assert.deepEqual(
+        marker(old),
+        [{ problem: `PLEXUS.md: \`ci_strategy\` is \`${old}\`, an old name of \`byom\`; answer \`byom\`` }],
+        `${name} ${old}`,
+      );
+  }
+});
+
 test('a marker that still holds ci_registry, a question no template asks any more, is an unknown key', async () => {
   const names = ['repo-turbo', 'repo-operations'];
   const real: Bundled = {
