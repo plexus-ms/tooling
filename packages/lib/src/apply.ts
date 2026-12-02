@@ -173,17 +173,13 @@ async function sitesToTake(
   now: readonly MarkerSite[],
   before: readonly MarkerSite[],
   templates: () => string,
-  version: string,
 ): Promise<SiteSides[]> {
   const configOf = (sites: readonly MarkerSite[], dir: string) => sites.find((s) => s.dir === dir)?.config;
   const [oldRoot, newRoot] = [sourceAt(before, '.', AT_HEAD), sourceAt(now, '.', IN_TREE)];
   // Equal root sources resolve to equal answers, so the templates are looked for only once the root changed.
   const rootChanged = isDeepStrictEqual(oldRoot, newRoot)
     ? []
-    : changedKeys(
-        await resolvedAnswers(templates(), oldRoot, version),
-        await resolvedAnswers(templates(), newRoot, version),
-      );
+    : changedKeys(await resolvedAnswers(templates(), oldRoot), await resolvedAnswers(templates(), newRoot));
   const sides: SiteSides[] = [];
   for (const dir of new Set([...now, ...before].map((s) => s.dir))) {
     const [old, next] = [sourceAt(before, dir, AT_HEAD), sourceAt(now, dir, IN_TREE)];
@@ -227,13 +223,12 @@ export async function apply(ctx: Context, options: ApplyOptions): Promise<Applie
     if (refusal !== undefined) throw new Error(refusal);
   }
   const templates = () => options.templates ?? templatesRoot();
-  const sides = await sitesToTake(now, before, templates, plxVersion);
+  const sides = await sitesToTake(now, before, templates);
   if (sides.length === 0) return { sites: [], conflicted: 0, applied: false, declined: false };
   const siblings = now
     .filter((s) => s.dir !== '.')
     .map((s) => ({ dir: s.dir, templates: s.config?.templates ?? [], answers: s.config?.answers ?? {} }));
-  const rendered = { root: templates(), version: plxVersion };
-  const plan = await planSync(ctx, repo, { old: rendered, new: rendered }, sides, {
+  const plan = await planSync(ctx, repo, templates(), sides, {
     labels: { old: 'the markers at HEAD', new: 'the markers in the working tree' },
     siblings,
   });

@@ -3,9 +3,10 @@
 // construction (§ 1.5 PLX). Pure functions from a file's text to its new text;
 // `ship` reads, transforms and plans a write for each one that changed. The
 // workflow refs are moved by the same transform a repo taking the version runs,
-// `bumpWorkflowRefs` of @plexus-ms/lib. The templates are no part of it: they
-// read the Plexus version from the engine when they are rendered (versionTemplates.ts
-// of @plexus-ms/lib), so no file below `templates/` is ever written.
+// `bumpWorkflowRefs` of @plexus-ms/lib. The templates are no part of it: the
+// build of `@plexus-ms/cli` writes the Plexus version into the templates it packs
+// (templateVersion.ts of @plexus-ms/lib), so no file below `templates/` is ever
+// written.
 //
 // One writer per pin (§ 1 PLX-Updates): the pins below are the version's and
 // nobody else's; the update bot is told to leave them alone.

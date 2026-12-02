@@ -48,10 +48,11 @@ export interface Rendered {
   readonly owner: Template;
 }
 
-/** A template, and the context its files render in. */
+/** A template, the context its files render in, and the names its files' text and paths use, which the render adds to. */
 export interface Rendering {
   readonly template: Template;
   readonly context: Context;
+  readonly used: Set<string>;
 }
 
 const SUFFIX = '.jinja';
@@ -101,11 +102,7 @@ function join(parent: string, part: string): string | undefined {
 type Location = { readonly path: string } | 'skipped' | 'failed';
 
 /** The entries the templates of `renderings` render together, by rendered path; their problems go to `errors`. */
-export function renderFiles(
-  renderings: readonly Rendering[],
-  errors: RenderError[],
-  used: Set<string>,
-): Map<string, Rendered> {
+export function renderFiles(renderings: readonly Rendering[], errors: RenderError[]): Map<string, Rendered> {
   const rendered = new Map<string, Rendered>();
   // Two entries that cannot both be written: an error naming both sources, and
   // their templates where they differ, the first one's in `template`.
@@ -132,7 +129,7 @@ export function renderFiles(
   // The directories that may land empty, by rendered path: directories at one
   // path are one, named by the first source of the template whose name sorts first.
   const directories = new Map<string, Rendered>();
-  for (const { template, context } of renderings) {
+  for (const { template, context, used } of renderings) {
     for (const [path, source] of renderTemplate(template, context, put, errors, used)) {
       const first = directories.get(path);
       if (first === undefined || template.manifest.name < first.owner.manifest.name)

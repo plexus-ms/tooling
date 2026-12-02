@@ -42,7 +42,7 @@
 // are one error naming them all by name, and none of them is resolved.
 //
 // Nor does the order given change the rest of the result, but for the birth
-// commands: `tree` and `files` come in path order, `answers`, `unused` and `unusedVariables` in
+// commands: `tree` and `files` come in path order, `answers` and `unused` in
 // name order, and `errors` by template name, each template's in the order its
 // passes found them (its reads and questions in its manifest's order, its
 // files in its tree's). An error between two templates in one role, a
@@ -64,13 +64,12 @@
 // forbids for questions and reads. `_templates` is the names of the templates
 // rendered together, sorted by name so that it does not depend on the order
 // given, for a file that is written only when another template is present
-// (`{% if 'shelf' in _templates %}`). The others are the caller's: values
-// passed beside the answers, which every template sees and none owns, so that
-// they are in no answer and no manifest. The engine knows no name among them.
-// A variable nobody passes is undefined, an error that names it wherever it
-// is used; one that a file's text or name uses and whose value is not a
-// non-empty string is an error naming it; one that no file's text or name
-// uses is listed in `unusedVariables`, which is how a mistyped name shows.
+// (`{% if 'shelf' in _templates %}`). The others are the template's own: the
+// values of its `variables.json` (manifest.ts), which only that template sees
+// and which are in no answer and no manifest. The engine knows no name among
+// them. A variable the template's file lacks is undefined, an error that names
+// it wherever it is used; one that a file's text or name of the template uses
+// and whose value is not a non-empty string is an error naming it.
 //
 // One cause, one error. A template whose read or question fails renders no
 // files, since every file that uses the failed variable would add an error of
@@ -93,23 +92,23 @@
 // unused and is no error: a caller may pass more than one render needs.
 import { renderFiles } from './files.ts';
 import type { Context } from './jinja.ts';
-import { MANIFEST, readTemplate, type Template } from './manifest.ts';
+import { MANIFEST, readTemplate, type Template, VARIABLES } from './manifest.ts';
 import { type Resolution, resolveAnswers, unusedAnswers } from './questions.ts';
 import type { Answers, BirthCommand, Entry, Origin, RenderError, RenderResult, Tree } from './types.ts';
 
-/** The tree `templates` render with the `given` answers and the caller's `variables`, and what it is made of. */
-export function render(templates: readonly Tree[], given: Answers, variables: Answers = {}): RenderResult {
+/** The tree `templates` render with the `given` answers, and what it is made of. */
+export function render(templates: readonly Tree[], given: Answers): RenderResult {
   const errors: RenderError[] = [];
   // In the order given for the birth commands, and by name for everything else.
   const listed = readAll(templates, errors);
   const read = listed.toSorted((a, b) => compare(a.manifest.name, b.manifest.name));
   const owners = ownersOf(read, errors);
-  const engine: Context = { ...variables, _templates: read.map(({ manifest }) => manifest.name) };
+  const names = read.map(({ manifest }) => manifest.name);
   const resolved = new Map<Template, Resolved>();
   for (const template of resolutionOrder(read, owners, errors)) {
     const own: RenderError[] = [];
     const reads = readsOf(template, owners, resolved, listed.length < templates.length, given, own);
-    const scope = { ...engine, ...reads.values };
+    const scope = { ...template.variables, _templates: names, ...reads.values };
     const resolution = resolveAnswers(template.manifest, given, scope, own);
     errors.push(...own);
     const unresolved = new Set(own.flatMap(({ question }) => question ?? []));
@@ -120,16 +119,19 @@ export function render(templates: readonly Tree[], given: Answers, variables: An
     const done = resolved.get(template);
     return done === undefined || done.failed
       ? []
-      : [{ template, context: { ...done.scope, ...done.resolution.context } }];
+      : [{ template, context: { ...done.scope, ...done.resolution.context }, used: new Set<string>() }];
   });
   const tree = new Map<string, Entry>();
   const files = new Map<string, Origin>();
-  const used = new Set<string>();
-  const rendered = [...renderFiles(renderings, errors, used)].sort(([a], [b]) => compare(a, b));
-  const asked = Object.entries(variables).filter(([name]) => name !== '_templates');
-  for (const [name, value] of asked)
-    if (used.has(name) && (typeof value !== 'string' || value === ''))
-      errors.push({ message: `the variable \`${name}\` is used by a template and is not a non-empty string` });
+  const rendered = [...renderFiles(renderings, errors)].sort(([a], [b]) => compare(a, b));
+  for (const { template, used } of renderings)
+    for (const [name, value] of Object.entries(template.variables))
+      if (used.has(name) && (typeof value !== 'string' || value === ''))
+        errors.push({
+          template: template.manifest.name,
+          path: VARIABLES,
+          message: `the variable \`${name}\` is used by a template and is not a non-empty string`,
+        });
   for (const [path, { entry, source, owner }] of rendered) {
     tree.set(path, entry);
     files.set(path, { template: owner.manifest.name, policy: owner.manifest.policies.get(source) ?? 'merge' });
@@ -147,15 +149,10 @@ export function render(templates: readonly Tree[], given: Answers, variables: An
     read.map(({ manifest }) => manifest),
     given,
   ).sort(compare);
-  const unusedVariables = asked
-    .map(([name]) => name)
-    .filter((name) => !used.has(name))
-    .sort(compare);
   // By template, and within one in the order the passes found them.
   errors.sort((a, b) => compare(a.template ?? '', b.template ?? ''));
-  if (errors.length > 0)
-    return { tree: new Map(), answers, unused, unusedVariables, files: new Map(), birth: [], errors };
-  return { tree, answers, unused, unusedVariables, files, birth, errors };
+  if (errors.length > 0) return { tree: new Map(), answers, unused, files: new Map(), birth: [], errors };
+  return { tree, answers, unused, files, birth, errors };
 }
 
 /** The order of two names or paths, by code unit, as JavaScript sorts strings. */

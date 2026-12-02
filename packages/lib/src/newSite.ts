@@ -23,9 +23,6 @@
 //      stand in two markers. Every template that cannot be read is reported
 //      together, and that stops the run; only when all are read are the
 //      render errors, all of them, reported together.
-//      The templates are rendered at the version of the running plx: they
-//      read it as the engine's variable `_plexus_version` (engine.ts), which
-//      is in no marker.
 //   4. Write the tree, then the marker's frontmatter into the file the render
 //      produced (`PLEXUS.md`; a render without one is refused, as the marker
 //      is where the answers go). The frontmatter is `version`, for a repo
@@ -55,7 +52,7 @@ import { versionRefusal } from './apply.ts';
 import { readTemplate } from './bundled.ts';
 import type { Context } from './context.ts';
 import { describe, run } from './effects.ts';
-import { engine, versionVariables } from './engine.ts';
+import { engine } from './engine.ts';
 import { MARKER_FILE, type MarkerConfig, parseMarkerConfig, setMarkerKeys } from './marker.ts';
 import { describeError, resolvedAnswers } from './sync.ts';
 import { templatesRoot } from './templatesRoot.ts';
@@ -154,12 +151,7 @@ export async function newSite(ctx: Context, options: NewOptions): Promise<Create
   }
   // A nested site's answers are the root's resolved ones, the defaults of its templates included.
   const inherited =
-    rootConfig &&
-    (await resolvedAnswers(
-      root,
-      { templates: rootConfig.templates ?? [], answers: rootConfig.answers },
-      options.plxVersion,
-    ));
+    rootConfig && (await resolvedAnswers(root, { templates: rootConfig.templates ?? [], answers: rootConfig.answers }));
   const kind = inherited === undefined ? 'repo' : 'app';
   const given = Object.keys(options.answers);
   const doubled = given.filter((key) => inherited && Object.hasOwn(inherited, key));
@@ -181,7 +173,7 @@ export async function newSite(ctx: Context, options: NewOptions): Promise<Create
       unreadable.push((error as Error).message);
     }
   if (unreadable.length > 0) throw new Error(unreadable.join('\n'));
-  const result = render(trees, { ...inherited, ...options.answers }, versionVariables(options.plxVersion));
+  const result = render(trees, { ...inherited, ...options.answers });
   if (result.errors.length > 0) throw new Error(result.errors.map((e) => describeError(dir, e)).join('\n'));
   const own = Object.keys(result.answers).filter((key) => inherited && Object.hasOwn(inherited, key));
   if (own.length > 0)

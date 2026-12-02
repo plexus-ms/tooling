@@ -34,10 +34,11 @@
 // checks nothing about the step, but refuses a version below the latest
 // (version.ts).
 //
-// No template is bookkeeping: a template names the Plexus version through the
-// engine's variable, which whoever renders it fills with the version it renders
-// at (versionTemplates.ts of @plexus-ms/lib), so cutting a version writes no
-// file below `templates/`.
+// No template is bookkeeping: a template names the Plexus version through a
+// variable, and the build of `@plexus-ms/cli` writes it into the templates it
+// packs with the version of the package (templateVersion.ts of @plexus-ms/lib),
+// which this commit stamps, so cutting a version writes no file below
+// `templates/`.
 //
 // The wait is what lets phase two pin the Plexus version: the compendium's
 // commit hook installs plx at that pin. Substance commits stay human; ship
