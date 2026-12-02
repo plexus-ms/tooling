@@ -16,9 +16,9 @@
 // the stand-in's keys. With the trusted server, `build` and `e2e` write the
 // trusted bucket and the shared server sees no request; `check` and `test` find
 // no shared server in that job and run without one. With both servers in one
-// checkout, a build after a test reads nothing of the local cache the test
-// filled. Where the tenant has no bucket the verbs run without a remote cache;
-// without the step `build` fails. Every case sets or unsets GITHUB_ACTIONS
+// checkout, a build after a test replays nothing, and the test built nothing.
+// Where the tenant has no bucket the verbs run without a remote cache; without
+// the step `build` fails. Every case sets or unsets GITHUB_ACTIONS
 // itself.
 // Jobs of one runner host share its loopback: eight that run the whole step from its action.yml at the same instant, the pinned action's own code starting each server, each get a server of their own.
 // It takes the job's token and refuses every other job's.
@@ -257,12 +257,12 @@ describe('a newborn app repo with the two remote caches', () => {
     assert.equal(requests(sharedLog).length, before, 'the shared server saw no request from the job');
   });
 
-  test('in a job with both servers, a build after a test in one checkout reads nothing the test left in the local cache', async () => {
+  test('in a job with both servers, a build after a test in one checkout replays nothing, and the test built nothing', async () => {
     // A repo of its own name, so that neither bucket holds its tasks yet.
     const job = await clone(origin, 'one-checkout', 'https://github.com/acme/one-checkout');
     const env = { GITHUB_ACTIONS: 'true', CI: 'true', ...(await jobServer('shared')), ...(await jobServer('trusted')) };
     const tested = await verb(job, 'test', env);
-    assert.match(tested, missed('lib:build'), 'the test built lib, into the local cache');
+    assert.doesNotMatch(tested, /lib:build/, 'in an app repo the test waits for no build');
     const built = await verb(job, 'build', env);
     assert.doesNotMatch(built, /cache hit/, 'nothing replayed');
     assert.match(built, missed('lib:build'));
