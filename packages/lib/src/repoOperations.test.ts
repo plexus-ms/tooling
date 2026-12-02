@@ -43,17 +43,19 @@ test('an infrastructure layer adds its playbook', async () => {
   assert.match(textOf(result, 'inventory/hosts.yml'), /^proxmox:$/m);
 });
 
-test('runners of the tenant’s own add the CI playbook, and a hybrid strategy its instance sweep', async () => {
-  const onPrem = await render({ ci_strategy: 'on-prem' });
-  assert.deepEqual(onPrem.errors, []);
-  assert.deepEqual(pathsOf(onPrem), [...COMMON, 'ci.yml'].sort());
-  const hybrid = await render({ ci_strategy: 'hybrid' });
-  assert.deepEqual(hybrid.errors, []);
-  assert.deepEqual(pathsOf(hybrid), [...COMMON, '.github/workflows/housekeeping.yml', 'ci.yml'].sort());
+test('runners of the tenant’s own add the CI playbook', async () => {
+  const byom = await render({ ci_strategy: 'byom' });
+  assert.deepEqual(byom.errors, []);
+  assert.deepEqual(pathsOf(byom), [...COMMON, 'ci.yml'].sort());
 });
 
-test('the housekeeping mount sweeps instances and holds nothing of the registry pair or its question', async () => {
-  for (const ci_strategy of ['github', 'on-prem', 'hybrid'] as const) {
+test('where the jobs run is github or byom alone', async () => {
+  for (const ci_strategy of ['on-prem', 'hybrid'])
+    assert.match(JSON.stringify((await render({ ci_strategy })).errors), /is not one of github, byom/, ci_strategy);
+});
+
+test('no file holds anything of the registry pair or its question', async () => {
+  for (const ci_strategy of ['github', 'byom'] as const) {
     const result = await render({ ci_strategy, alerts_email: 'ops@acme.example' });
     for (const path of pathsOf(result))
       assert.doesNotMatch(
@@ -62,9 +64,6 @@ test('the housekeeping mount sweeps instances and holds nothing of the registry 
         `${path} ${ci_strategy}`,
       );
   }
-  const text = textOf(await render({ ci_strategy: 'hybrid' }), '.github/workflows/housekeeping.yml');
-  assert.doesNotMatch(text, /registry:/);
-  assert.match(text, /alerts-email: /);
 });
 
 test('the answers are the questions’ defaults, and the org follows the tenant', async () => {
@@ -75,9 +74,8 @@ test('the answers are the questions’ defaults, and the org follows the tenant'
     ci_strategy: 'github',
     ci_overlay: 'none',
   });
-  const hybrid = await render({ ci_strategy: 'hybrid', github_org: 'acme-gh', alerts_email: 'ops@acme.example' });
-  assert.equal(hybrid.answers.github_org, 'acme-gh');
-  assert.equal(hybrid.answers.alerts_email, 'ops@acme.example');
+  const byom = await render({ ci_strategy: 'byom', github_org: 'acme-gh' });
+  assert.equal(byom.answers.github_org, 'acme-gh');
 });
 
 test('the tenant is required, and the error carries its help', async () => {
@@ -138,7 +136,7 @@ test('the marker says the version is its own, and the pin follows it', async () 
 });
 
 test('a generated file says its template lives in tooling', async () => {
-  const lines = generatedFrom(await render({ infrastructure: true, ci_strategy: 'hybrid' }));
+  const lines = generatedFrom(await render({ infrastructure: true, ci_strategy: 'byom' }));
   assert.ok(lines.length > 0);
   for (const [path, line] of lines)
     assert.match(
@@ -150,7 +148,7 @@ test('a generated file says its template lives in tooling', async () => {
 
 // --- the six verbs and the hooks (as repo-turbo has them) --------------------------------
 
-const SHAPES = [{}, { infrastructure: true, ci_strategy: 'hybrid' }, { ci_strategy: 'on-prem', ci_overlay: 'netbird' }];
+const SHAPES = [{}, { infrastructure: true, ci_strategy: 'byom' }, { ci_strategy: 'byom', ci_overlay: 'netbird' }];
 
 test('a repo has the six verbs as root tasks, each taking an optional name, and no verify', async () => {
   for (const answers of SHAPES) {

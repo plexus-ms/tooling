@@ -62,11 +62,8 @@ test('it reads the CI strategy, which it needs from the repo template', async ()
     ['ci_strategy'],
   );
   assert.deepEqual((await renderBundled(['updates'], { ci_strategy: 'github' })).errors, []);
-  const hybrid = await beside('repo-turbo', { ci_strategy: 'hybrid', alerts_email: 'ops@acme.example' });
-  assert.match(
-    textOf(hybrid, '.github/workflows/plx-update.yml'),
-    /strategy: \$\{\{ vars\.CI_STRATEGY \|\| 'hybrid' \}\}/,
-  );
+  const byom = await beside('repo-turbo', { ci_strategy: 'byom' });
+  assert.match(textOf(byom, '.github/workflows/plx-update.yml'), /strategy: \$\{\{ vars\.CI_STRATEGY \|\| 'byom' \}\}/);
 });
 
 test('what a repo publishes is read where a template asks it, and is nothing where none does', async () => {
@@ -129,7 +126,7 @@ test('each repo template renders without updates in every answer shape, and no f
     const alone = [await readTree(join(templatesRoot(), repo))];
     const both = [...alone, await readTree(join(templatesRoot(), 'updates'))];
     const shapes = distinct(CHOICES[repo], (answers: Answers) => render(alone, answers));
-    assert.ok(shapes.length > 30, `${repo}: ${shapes.length} shapes`);
+    assert.ok(shapes.length > 10, `${repo}: ${shapes.length} shapes`);
     for (const { answers, result } of shapes) {
       const shape = `${repo} ${JSON.stringify(answers)}`;
       assert.deepEqual(result.errors, [], shape);
