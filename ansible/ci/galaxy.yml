@@ -9,9 +9,14 @@ authors:
 description: >-
   The tenant's own CI capacity (§ 8 PLX-Delivery): actions_runners, the container slots of a
   runner host, turbo_cache, its two Turbo remote cache servers, and the playbook
-  plexus.ci.playbook that mounts it with the host baseline on the inventory group ci.
+  plexus.ci.playbook that mounts them with the host baseline, run on the runner host itself.
 license:
   - GPL-3.0-or-later
 repository: https://github.com/plexus-ms/tooling
 tags: [infrastructure, ci]
-dependencies: {}
+# What the playbook's roles of plexus.host use: ansible.posix in iam,
+# community.general in base. plexus.host itself is installed beside this
+# collection from the same tag, as for the other collections' playbooks.
+dependencies:
+  community.general: ">=9.0.0"
+  ansible.posix: ">=1.5.0"
