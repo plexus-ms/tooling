@@ -212,6 +212,9 @@ const OTHERS = [
   'runner-a-repo-repo-1',
   'runner-a-laptop',
   'runner-a',
+  // the sizes of the released role, and a kind of no standard
+  'runner-a-small-1',
+  'runner-a-build-1',
 ];
 const ORG = 'orgs/acme';
 const REPO = 'repos/acme/shop';
@@ -385,6 +388,8 @@ describe('a runner host takes its runners off the forge before it is destroyed',
     await new Promise((resolve) => setTimeout(resolve, 7000));
     assert.deepEqual(await running(), []);
     assert.equal((await state()).registered.length, registered);
+    // The units stay enabled, so that a reboot registers the host anew.
+    for (const slot of SLOTS) assert.equal((await onHost('systemctl', 'is-enabled', unit(slot))).trim(), 'enabled');
   });
 
   test('a second run finds nothing, says so, and exits 0', async () => {
@@ -565,33 +570,19 @@ describe('a runner host takes its runners off the forge before it is destroyed',
       if (keeps) await onHost('touch', '/stand-in/keep');
       await jobOnRepo1();
       const registered = (await state()).registered.length;
-      await onHost('rm', '-f', '/tmp/unregister.out', '/tmp/unregister.rc');
-      await tryRun(
-        'docker',
-        [
-          'exec',
-          '-d',
-          host,
-          'sh',
-          '-c',
-          'POLL=1 ci-runner-unregister >/tmp/unregister.out 2>&1; echo $? >/tmp/unregister.rc',
-        ],
-        here,
-      );
-      const output = async () => (await shellOnHost('cat /tmp/unregister.out')).output;
-      await until(
-        'the command to say what it waits for',
-        async () => /waiting for the jobs of repo-1/.test(await output()),
-        30_000,
-      );
+      // A look comes every eight seconds, longer than the five the unit waits to restart: a slot whose job
+      // has ended is seen as it is, not as the look after a restart finds it.
+      await startInBackground(8);
+      await waitsFor('repo-1');
+      assert.equal((await onHost('systemctl', 'show', '-p', 'Restart', unit('repo-1'))).trim(), 'Restart=no');
       // The idle slots are gone, the busy one runs with its runner listed, and the command has not ended.
       assert.deepEqual(await running(), ['repo-1']);
       assert.deepEqual(names((await state()).runners[ORG]), names([...OTHERS, `${NAME}-repo-1`]));
-      assert.equal((await shellOnHost('test -e /tmp/unregister.rc')).ok, false);
+      assert.equal(await exited(), false);
       await onHost('rm', `/stand-in/jobs/${NAME}-repo-1`);
-      await until('the command to end', async () => (await shellOnHost('test -e /tmp/unregister.rc')).ok, 60_000);
-      assert.equal((await onHost('cat', '/tmp/unregister.rc')).trim(), '0', await output());
-      assert.equal(last(await output()), `ci-runner-unregister: runner-a: removed ${keeps ? 3 : 2}, still listed 0`);
+      await until('the command to end', exited, 60_000);
+      assert.equal(await exitCode(), '0', await printed());
+      assert.equal(last(await printed()), `ci-runner-unregister: runner-a: removed ${keeps ? 3 : 2}, still listed 0`);
       assert.deepEqual(names((await state()).runners[ORG]), names(OTHERS));
       assert.deepEqual(await running(), []);
       await new Promise((resolve) => setTimeout(resolve, 7000));
@@ -611,6 +602,30 @@ describe('a runner host takes its runners off the forge before it is destroyed',
     assert.equal(last(ran.output), 'ci-runner-unregister: runner-a: removed 3, still listed 0', ran.output);
     assert.deepEqual(names((await state()).runners[ORG]), names(OTHERS));
     assert.deepEqual(await running(), []);
+  });
+
+  test('a slot that is up with no runner listed (the forge dropped it) is stopped all the same', async () => {
+    await fresh();
+    await forge('/__ended', { name: `${NAME}-repo-2` });
+    const ran = await unregister();
+    assert.equal(ran.ok, true, ran.output);
+    assert.match(ran.output, /^ci-runner-unregister: stopped repo-2$/m);
+    assert.equal(last(ran.output), 'ci-runner-unregister: runner-a: removed 2, still listed 0', ran.output);
+    assert.deepEqual(await running(), []);
+  });
+
+  test('it is refused to anyone but root, and with an argument it does not know, and in both cases touches nothing', async () => {
+    await fresh();
+    const user = await tryRun('docker', ['exec', '-u', 'nobody', host, '/usr/local/sbin/ci-runner-unregister'], here);
+    assert.equal(user.ok, false);
+    assert.match(user.output, /^ci-runner-unregister: run as root$/m);
+    for (const args of [['--bogus'], ['--now', 'extra']]) {
+      const ran = await unregister(...args);
+      assert.equal(ran.ok, false, ran.output);
+      assert.match(ran.output, /^usage: ci-runner-unregister \[--now\]$/m);
+    }
+    assert.deepEqual((await running()).sort(), [...SLOTS].sort());
+    assert.deepEqual(names((await state()).deleted), []);
   });
 
   test('after the command a restart of the slots registers the host anew', async () => {
