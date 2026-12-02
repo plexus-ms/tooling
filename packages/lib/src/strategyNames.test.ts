@@ -1,8 +1,7 @@
 // `on-prem` and `hybrid`, the old names of `byom` that both repo templates
 // accept for one more version, so that `plx update` takes a marker answering
 // them to this version: a marker that answers one renders what `byom` renders,
-// and the housekeeping of an operations repo that answered `hybrid` is kept as
-// an answer of its own.
+// and an operations repo asks no housekeeping or alerts_email.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Answers, RenderResult } from '@plexus-ms/cli-template';

@@ -2489,7 +2489,7 @@ for (const old of ['on-prem', 'hybrid']) {
     sameButMarker('acme-shop', fresh);
     const marker = onVersion('acme-shop', CURRENT, 'PLEXUS.md');
     assert.match(marker, new RegExp(`^ci_strategy: ${old}$`, 'm'), 'the answer is the human’s to edit');
-    // No template asks alerts_email any more, so the update takes it out of the marker and names it.
+    // No template asks alerts_email, so the update takes it out of the marker and names it.
     assert.doesNotMatch(marker, /^alerts_email:/m);
     if (old === 'hybrid')
       assert.match(
