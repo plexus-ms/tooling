@@ -239,19 +239,75 @@ test('the image already live, started from another commit, restarts nothing and 
   assert.ok(first.commands.some((c) => c.endsWith('up -d --remove-orphans')));
 });
 
-test('a compose file that still pins the retired version placeholder fails with one line that names it, before any host is reached', async () => {
-  const old = COMPOSE + '    environment:\n      PLEXUS_DISPLAY_VERSION: ${PLEXUS_DISPLAY_VERSION:-}\n' + HEALTHCHECK;
-  const tree: Tree = { repo: { apps: { web: { docker: { 'compose.yaml': old } } } } };
-  const { ctx, commands } = harness(tree, host('ghcr.io/x/web:old'));
-  await assert.rejects(
-    deploy(ctx, { host: 'deploy@h', app: 'web', image: 'ghcr.io/x/web:new', dir: '/repo' }),
-    (error: Error) =>
-      error instanceof UsageError &&
-      !error.message.includes('\n') &&
-      error.message.includes('apps/web/docker/compose.yaml') &&
-      error.message.includes('${PLEXUS_DISPLAY_VERSION}'),
+/** A compose file for `web` with this line added to its environment. */
+const withEnvLine = (line: string) => COMPOSE + `    environment:\n      ${line}\n` + HEALTHCHECK;
+
+test('a compose file that interpolates the old version placeholder fails with one line that names it, before any host is reached', async () => {
+  for (const line of [
+    'PLEXUS_DISPLAY_VERSION: ${PLEXUS_DISPLAY_VERSION:-}',
+    'V: "${PLEXUS_DISPLAY_VERSION}"',
+    'V: ${PLEXUS_DISPLAY_VERSION?set}',
+    'V: $PLEXUS_DISPLAY_VERSION',
+  ]) {
+    const tree: Tree = { repo: { apps: { web: { docker: { 'compose.yaml': withEnvLine(line) } } } } };
+    const { ctx, commands } = harness(tree, host('ghcr.io/x/web:old'));
+    await assert.rejects(
+      deploy(ctx, { host: 'deploy@h', app: 'web', image: 'ghcr.io/x/web:new', dir: '/repo' }),
+      (error: Error) =>
+        error instanceof UsageError &&
+        !error.message.includes('\n') &&
+        error.message.includes('apps/web/docker/compose.yaml') &&
+        error.message.includes('PLEXUS_DISPLAY_VERSION') &&
+        /does not pin/.test(error.message),
+      line,
+    );
+    assert.deepEqual(commands, [], line);
+  }
+});
+
+test('a compose file that only mentions the name, or escapes the dollar, deploys', async () => {
+  for (const text of [
+    `# PLEXUS_DISPLAY_VERSION was dropped\n${withEnvLine('A: b')}`,
+    withEnvLine('PLEXUS_DISPLAY_VERSION: "1.0"'),
+    withEnvLine('V: $$PLEXUS_DISPLAY_VERSION'),
+    withEnvLine('V: $PLEXUS_DISPLAY_VERSION_X'),
+  ]) {
+    const tree: Tree = { repo: { apps: { web: { docker: { 'compose.yaml': text } } } } };
+    const result = await deploy(harness(tree, host('ghcr.io/x/web:old')).ctx, {
+      host: 'deploy@h',
+      app: 'web',
+      image: 'ghcr.io/x/web:new',
+      dir: '/repo',
+    });
+    assert.equal(result.healthy, true, text);
+  }
+});
+
+test('in the whole-repo form the app with the old placeholder fails with that line, the others deploy, and the run fails', async () => {
+  const api = host('ghcr.io/acme/api:old');
+  const web = host('ghcr.io/acme/web:old');
+  const { ctx, sent, err } = fleet(fleetTree(TWO, '    environment:\n      V: ${PLEXUS_DISPLAY_VERSION:-}\n'), {
+    'ssh://deploy@a': web,
+    'ssh://deploy@b': api,
+  });
+  const result = await deployEnvironment(ctx, { ...REPO, commit: SHA });
+  assert.equal(result.ok, false);
+  assert.deepEqual(
+    result.apps.map(({ app, ok }) => [app, ok]),
+    [
+      ['api', true],
+      ['web', false],
+    ],
   );
-  assert.deepEqual(commands, []);
+  assert.match(err(), /^✗ web: .*PLEXUS_DISPLAY_VERSION.*does not pin/m);
+  assert.ok(
+    sent.every((c) => !c.startsWith('ssh://deploy@a ')),
+    'web reached no host',
+  );
+  assert.ok(
+    sent.some((c) => c.startsWith('ssh://deploy@b ')),
+    'api deployed',
+  );
 });
 
 test('no migrate service and a third-party file: fewer steps, nothing rendered', async () => {
