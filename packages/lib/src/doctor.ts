@@ -414,9 +414,9 @@ export const CHECKS: Readonly<Record<string, RepoCheck | AppCheck | UnitCheck>> 
  * What the markers as configuration must meet (sites.ts): the root's `version`
  * is the `plx` pin's, no other marker has one, and no key is answered in two
  * markers, and none answers `ci_strategy` with an old name of `byom`
- * (`oldStrategyNames`). A marker that cannot be read as configuration is named, except the
- * root one when PLX-Repo/Marker reports it already. Each line is a finding of
- * no requirement.
+ * (`oldStrategyNames`). A marker that cannot be read as configuration is
+ * named, except the root one when PLX-Repo/Marker reports it already. Each
+ * line is a finding of no requirement.
  */
 function markerConfig(repo: RepoFacts): string[] {
   if (!crossedOver(repo.tracked)) return [];

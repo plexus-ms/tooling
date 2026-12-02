@@ -1564,6 +1564,27 @@ test('the Plexus version a template reads is no answer: a marker that names it i
   }
 });
 
+test('a marker holding ci_jobs_strategy that differs from what ci_strategy gives is reported, and one that agrees, or none, is not', async () => {
+  const names = ['repo-turbo', 'repo-operations'];
+  const real: Bundled = {
+    trees: new Map(await Promise.all(names.map(async (n) => [n, await readTree(join(templatesRoot(), n))] as const))),
+    render,
+  };
+  for (const name of names) {
+    const marker = (answers: Record<string, unknown>) =>
+      findings(
+        crossed([site('.', { version: '0.131.0', templates: [name], answers: { tenant: 'acme', ...answers } })], {
+          templates: real,
+        }),
+      );
+    assert.deepEqual(marker({ ci_strategy: 'byom' }), [], name);
+    assert.deepEqual(marker({ ci_strategy: 'byom', ci_jobs_strategy: 'byom' }), [], name);
+    assert.deepEqual(marker({ ci_strategy: 'byom', ci_jobs_strategy: 'github' }), [
+      { problem: `PLEXUS.md: \`ci_jobs_strategy\` of ${name}: follows ci_strategy and is never answered` },
+    ]);
+  }
+});
+
 test('a marker that still holds ci_registry, a question no template asks any more, is an unknown key', async () => {
   const names = ['repo-turbo', 'repo-operations'];
   const real: Bundled = {

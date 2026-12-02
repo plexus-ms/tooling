@@ -109,3 +109,25 @@ test('the strategy the jobs run under is read by the files and the update workfl
       assert.ok(!result.unused.includes('ci_jobs_strategy'));
     }
 });
+
+test('the strategy the jobs run under follows ci_strategy, and a render given another value is refused in one line naming it', async () => {
+  const message = 'follows ci_strategy and is never answered';
+  for (const template of ['repo-turbo', 'repo-operations']) {
+    const render = (answers: Answers) => renderBundled([template], { tenant: 'acme', ...answers });
+    const refused = await render({ ci_strategy: 'byom', ci_jobs_strategy: 'github' });
+    assert.deepEqual(
+      refused.errors.map((e) => [e.question, e.message]),
+      [['ci_jobs_strategy', message]],
+      template,
+    );
+    assert.deepEqual((await render({ ci_strategy: 'github', ci_jobs_strategy: 'byom' })).errors.length, 1, template);
+    for (const [ci_strategy, ci_jobs_strategy] of [
+      ['byom', 'byom'],
+      ['hybrid', 'byom'],
+      ['on-prem', 'byom'],
+      ['github', 'github'],
+    ])
+      assert.deepEqual((await render({ ci_strategy, ci_jobs_strategy })).errors, [], `${template} ${ci_strategy}`);
+    assert.deepEqual((await render({ ci_strategy: 'byom' })).errors, [], template);
+  }
+});
