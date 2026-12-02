@@ -381,7 +381,8 @@ test('the hosts file and the root say which edit of defaults replaces a host, wh
       /slots, turbo_cache_overlay, overlay_management_url or iam_admins[^\n]*or location[^\n]*replaces every host that does not set it itself/,
       path,
     );
-    assert.match(text, /server_type[^\n]*(resized|changed) in place/, path);
+    assert.match(text, /server_type[^\n]*resized in place, which powers the host off: power it on afterwards/, path);
+    assert.match(text, /the two lines of main\.tf that name it/, path);
     assert.match(text, /ssh_source_ips[^\n]*in place/, path);
     assert.match(text, /ssh_keys[^\n]*(ignored|nothing)/, path);
     assert.match(text, /must be replaced/, path);
@@ -406,6 +407,8 @@ test('no rendered text cites the maintainers’ planning documents', async () =>
   }
 });
 
+// Catches the rendered tenant's name where another tenant's render would not hold it, the placeholder names of this test,
+// and a 64-character literal; it cannot catch a real name that it does not know.
 test('no file of a render holds a name that is no answer, or a token-shaped literal, whatever the file', async () => {
   const answers = { ci_strategy: 'byom', infrastructure: true };
   const [first, second] = [await render(answers), await render({ ...answers, tenant: 'zeta' })];
