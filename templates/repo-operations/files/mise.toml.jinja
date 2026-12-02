@@ -55,13 +55,6 @@ run = [
 ]
 
 {% endif -%}
-{% if ci_playbook -%}
-[tasks.ci]
-depends = ["collections"]
-description = "The tenant's CI capacity (§ 8 PLX-Delivery): the runner host and its slots; --tags for a part"
-run = './ansible-playbookw ci.yml'
-
-{% endif -%}
 [tasks.dev]
 description = "No-op: an operations repo has no development environment to start"
 usage = 'arg "[name]" hide=#true'
@@ -109,9 +102,6 @@ run = [
     'ansible-playbook --syntax-check platform.yml',
 {%- if infrastructure %}
     'ansible-playbook --syntax-check infrastructure.yml',
-{%- endif %}
-{%- if ci_playbook %}
-    'ansible-playbook --syntax-check ci.yml',
 {%- endif %}
 ]
 

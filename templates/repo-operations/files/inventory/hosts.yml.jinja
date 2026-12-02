@@ -3,11 +3,6 @@
 platform:
   hosts:
     host01.{{ tenant }}.example:
-{%- if ci_playbook %}
-
-ci:
-  hosts: {}
-{%- endif %}
 {%- if infrastructure %}
 
 proxmox:
