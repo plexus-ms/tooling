@@ -282,3 +282,15 @@ run "refuses_a_token_that_would_break_a_shell_line" {
 
   expect_failures = [var.op_service_account_token]
 }
+
+# The vault's CLI package takes the first free group id of the host, which on
+# the stock image is 1001, the jobs' uid and gid the playbook needs free and
+# refuses to run without. A system group created before the package leaves it.
+run "creates_the_vault_cli_group_as_a_system_group_before_its_package" {
+  command = plan
+
+  assert {
+    condition     = contains([for c in yamldecode(output.user_data).bootcmd : join(" ", c)], "cloud-init-per once onepassword-cli-group groupadd --system onepassword-cli")
+    error_message = "A system group onepassword-cli must exist before the vault's CLI is installed, so that it does not take gid 1001."
+  }
+}
