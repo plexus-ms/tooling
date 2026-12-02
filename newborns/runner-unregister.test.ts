@@ -519,6 +519,28 @@ describe('a runner host takes its runners off the forge before it is destroyed',
     assert.equal((await shellOnHost(`test -e /stand-in/busy/${NAME}-repo-1`)).ok, false);
   });
 
+  test('two runs at once: the second says one is running and exits non-zero, the first keeps the restarts off; a run after a killed one lifts what it left', async () => {
+    await fresh();
+    await jobOnRepo1();
+    await startInBackground();
+    await waitsFor('repo-1');
+    const second = await unregister();
+    assert.equal(second.ok, false, second.output);
+    assert.match(second.output, /^ci-runner-unregister: another ci-runner-unregister is running on this host$/m);
+    assert.equal((await onHost('systemctl', 'show', '-p', 'Restart', unit('repo-1'))).trim(), 'Restart=no');
+    assert.deepEqual(await running(), ['repo-1']);
+    // Killed with SIGKILL, the first leaves its drop-in, as its header says.
+    await onHost('pkill', '-9', '-f', '^/bin/bash /usr/local/sbin/ci-runner-unregister');
+    assert.equal((await onHost('systemctl', 'show', '-p', 'Restart', unit('repo-1'))).trim(), 'Restart=no');
+    await onHost('rm', `/stand-in/jobs/${NAME}-repo-1`);
+    await until('the slot to end with its job', async () => (await running()).length === 0, 30_000);
+    const third = await unregister();
+    assert.equal(third.ok, true, third.output);
+    assert.equal(last(third.output), 'ci-runner-unregister: runner-a: removed 0, still listed 0');
+    assert.equal((await onHost('systemctl', 'show', '-p', 'Restart', unit('repo-1'))).trim(), 'Restart=always');
+    assert.equal((await shellOnHost('ls /run/systemd/system/ci-runner@.service.d')).ok, false);
+  });
+
   for (const [keeps, what] of [
     [false, 'the forge drops it as the job ends'],
     [true, 'it stays listed as the job ends'],
