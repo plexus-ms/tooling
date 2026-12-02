@@ -1,9 +1,8 @@
 // A newborn repo of the Turborepo template, born as a repo is with updates
 // beside its template, passes its own five verdicts (`check`, `test`, `build`,
 // `e2e`, `publish`) in each shape that changes what is generated: an app repo,
-// a package repo, each also with the tenant's private packages, an app repo
-// also with display versions, and one repo with the answer `postgres`, which
-// installs the binary and shows its version. `check`, `build` and `test` scope
+// a package repo, each also with the tenant's private packages, and one repo
+// with the answer `postgres`, which installs the binary and shows its version. `check`, `build` and `test` scope
 // to an app or a package by name with what it depends on, `e2e` with what
 // depends on it, and each refuses an unknown name; `publish` runs an app's
 // publish script after its own build and no other verb. Editing a test file
@@ -74,10 +73,9 @@ describe('an app repo', () => {
     dir = await newborn('app');
   });
 
-  test('passes its own verbs, and has no display versions unasked', async () => {
+  test('passes its own verbs, and its push workflow writes no tag', async () => {
     await passesItsVerbs(dir, 'app');
-    assert.doesNotMatch(read(dir, '.github/workflows/on_push.yml'), /display-versions|contents: write/);
-    assert.doesNotMatch(read(dir, 'PLEXUS.md'), /^major:/m);
+    assert.doesNotMatch(read(dir, '.github/workflows/on_push.yml'), /contents: write/);
   });
 
   test('scopes a verb to a project by name: with what it depends on, e2e with what depends on it, and refuses an unknown name', async () => {
@@ -287,12 +285,6 @@ test('a private app repo with reviewers passes its own verbs', async () => {
     await newborn('private-app', { private_packages_scope: '@acme', pr_reviewers: 'reviewer-a,reviewer-b' }),
     'private-app',
   );
-});
-
-test('an app repo with display versions states its major', async () => {
-  const dir = await newborn('versioned-app', { display_versions: 'true' });
-  await passesItsVerbs(dir, 'versioned-app');
-  assert.match(read(dir, 'PLEXUS.md'), /^major: 1$/m);
 });
 
 for (const [name, answers] of [

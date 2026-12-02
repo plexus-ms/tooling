@@ -59,19 +59,6 @@ questions:
     default: ""
     when: "{{ not publishes_packages and ci_strategy == 'hybrid' }}"
 
-  display_versions:
-    type: bool
-    help: "Do the apps show a display version (PLX-Releases)? A production release that changes an app then cuts a version tag, MAJOR.MINOR, with a GitHub Release, and every deploy hands the app its display version; the repo's PLEXUS.md states the major"
-    default: false
-    when: "{{ not publishes_packages }}"
-
-  major:
-    type: int
-    help: "The major of the display version the next production release cuts (PLX-Releases), MAJOR.MINOR; the minor counts up by itself, and a human raises the major in the pull request that warrants it"
-    default: 1
-    validator: "{% if major < 1 %}A major, 1 or higher{% endif %}"
-    when: "{{ display_versions and not publishes_packages }}"
-
   postgres:
     type: str
     help: "The PostgreSQL the repo's tests run against, as an exact version with major and minor, as in 18.6 (empty: none): mise installs that binary from conda-forge, and its major is an input of test and e2e"

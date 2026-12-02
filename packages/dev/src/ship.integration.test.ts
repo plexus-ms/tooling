@@ -2357,6 +2357,64 @@ test('update: an app repo born on the reusable workflows takes the workflows in 
   assert.match(onVersion('acme-shop', CURRENT, 'mise.toml'), /^\[tasks\.mine\]\nrun = "echo mine"$/m, 'the edit kept');
 });
 
+test('update: an app repo with the answers display_versions and major loses both, names them, and keeps the rest of its marker', async () => {
+  fixture('retired-answers');
+  const answers = {
+    tenant: 'acme',
+    ci_strategy: 'github',
+    ci_overlay: 'netbird',
+    pr_reviewers: 'alice',
+    display_versions: true,
+    major: 3,
+  };
+  const dir = join(WS, 'acme', 'shop');
+  await newSite(new Context({ yes: true }, { ...realIo(), stderr: new PassThrough() }), {
+    dir,
+    templates: ['repo-turbo', 'updates'],
+    answers,
+    plxVersion: BEFORE_MOVE,
+    root: templatesBefore(mkdtempSync(join(WS, 'before-')), CURRENT, REUSED),
+  });
+  assert.match(read(join(dir, 'PLEXUS.md')), /^display_versions: true\nmajor: 3$/m, 'born with both');
+  put(
+    join(dir, 'PLEXUS.md'),
+    read(join(dir, 'PLEXUS.md')).replace('\n---\n', '\nowner_note: mine\n---\n') + '- A line of the body, ours.\n',
+  );
+  git(dir, 'checkout', '--quiet', '-B', 'develop');
+  commit(dir, 'born');
+  withOrigin(dir, 'acme-shop');
+
+  const fetchReused: FetchVersion = async (_ctx, version, into) => {
+    FETCHED.push(version);
+    mkdirSync(into, { recursive: true });
+    return { plxTemplate: PLX_TEMPLATE, templates: templatesBefore(into, CURRENT, REUSED) };
+  };
+  const { error, out } = await runUpdate(
+    { yes: true },
+    { repo: dir, plxVersion: CURRENT, templates: templatesRoot(), fetch: fetchReused, to: CURRENT },
+  );
+  assert.equal(error, undefined, out);
+  const marker = onVersion('acme-shop', CURRENT, 'PLEXUS.md');
+  assert.doesNotMatch(marker, /^(display_versions|major):/m);
+  for (const kept of [
+    'owner_note: mine',
+    'tenant: acme',
+    'ci_strategy: github',
+    'ci_overlay: netbird',
+    'pr_reviewers: alice',
+  ])
+    assert.match(marker, new RegExp(`^${kept}$`, 'm'), kept);
+  assert.match(marker, /^- A line of the body, ours\.$/m);
+  for (const key of ['display_versions', 'major']) {
+    assert.ok(has(out, `removed from PLEXUS.md, since no template asks or reads it at ${CURRENT}: ${key}`), out);
+    assert.match(pull('acme-shop', CURRENT, '.body'), new RegExp(`^- \`${key}\` from \`PLEXUS\\.md\`\\.$`, 'm'));
+    assert.match(
+      git(remote('acme-shop'), 'log', '-1', '--format=%B', `plexus/${CURRENT}`),
+      new RegExp(`^- PLEXUS\\.md: ${key}$`, 'm'),
+    );
+  }
+});
+
 test('update: a repo that still tracks an answers file is refused, pointing to the crossover runbook', async () => {
   fixture('update-uncrossed', 'uncrossed');
   versionCut('0.2.0');

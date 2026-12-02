@@ -1718,17 +1718,6 @@ const turboMarker = (answers: string) =>
 const problemsOf = async (tree: Tree) =>
   (await doctorOver(tree, '/ws/web', ALL_TASKS, CROSSED, {}, '0.130.0')).units[0]?.findings.map((f) => f.problem);
 
-test("repo-turbo's major is a question of a repo with display versions, and a number", async () => {
-  assert.deepEqual(await problemsOf(turboMarker('display_versions: true\nmajor: 1\n')), []);
-  assert.deepEqual(await problemsOf(turboMarker('display_versions: true\nmajor: one\n')), [
-    'PLEXUS.md: `major` of repo-turbo: "one" is no int',
-  ]);
-  for (const major of [0, -1])
-    assert.deepEqual(await problemsOf(turboMarker(`display_versions: true\nmajor: ${major}\n`)), [
-      'PLEXUS.md: `major` of repo-turbo: A major, 1 or higher',
-    ]);
-});
-
 test('the reviewers and the interval are answers of updates: beside repo-turbo alone each is a finding', async () => {
   const answers = 'pr_reviewers: alice\nupdate_max_age: 3\n';
   assert.deepEqual(await problemsOf(turboMarker(answers)), [
