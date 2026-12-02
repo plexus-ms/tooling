@@ -68,7 +68,6 @@ test('the answers of a plain app repo are the questions’ defaults', async () =
     ci_strategy: 'github',
     ci_overlay: 'none',
     ci_service_account: true,
-    display_versions: false,
     postgres: '',
     turbo_cache_host: '',
   });
@@ -110,7 +109,6 @@ test('an app repo is asked whether its jobs are handed the service account token
 test('a package repo is asked where it publishes', async () => {
   const result = await render({ publishes_packages: true });
   assert.equal(result.answers.package_registry, 'npm');
-  assert.ok(!('display_versions' in result.answers));
   const github = await render({ publishes_packages: true, package_registry: 'github' });
   assert.match(textOf(github, 'PLEXUS.md'), /the forge's package registry, private to the tenant,/);
 });
@@ -138,15 +136,6 @@ test('a scope with a trailing newline is refused', async () => {
   assert.equal(errors[0]?.question, 'private_packages_scope');
 });
 
-test('the major of a display version is 1 or higher', async () => {
-  for (const major of [1, 3]) assert.deepEqual((await render({ display_versions: true, major })).errors, []);
-  for (const major of [0, -1]) {
-    const { errors } = await render({ display_versions: true, major });
-    assert.equal(errors[0]?.question, 'major', `${major}`);
-    assert.match(errors[0]?.message ?? '', /A major, 1 or higher/);
-  }
-});
-
 test('only a choice of the question is an answer', async () => {
   for (const answers of [{ ci_strategy: 'cloud' }, { ci_overlay: 'wireguard' }]) {
     assert.equal((await render(answers)).errors.length, 1);
@@ -154,11 +143,10 @@ test('only a choice of the question is an answer', async () => {
 });
 
 test('the marker is written once, and without frontmatter, which plx writes', async () => {
-  const result = await render({ display_versions: true });
+  const result = await render();
   assert.equal(result.files.get('PLEXUS.md')?.policy, 'born-once');
   assert.ok(!textOf(result, 'PLEXUS.md').startsWith('---'));
   assert.match(textOf(result, 'PLEXUS.md'), /^- An app repo of `acme`/);
-  assert.match(textOf(result, 'PLEXUS.md'), /Display versions \(PLX-Releases\)/);
   for (const [path, origin] of result.files) if (path !== 'PLEXUS.md') assert.equal(origin.policy, 'merge', path);
 });
 

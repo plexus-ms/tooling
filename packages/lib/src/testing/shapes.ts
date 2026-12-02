@@ -20,8 +20,6 @@ export const CHOICES: Readonly<Record<'repo-turbo' | 'repo-operations', Choices>
     ci_service_account: [true, false],
     turbo_cache_host: ['', 'ci-cache.example.internal'],
     alerts_email: ['', 'ops@acme.example'],
-    display_versions: [false, true],
-    major: [1, 3],
     pr_reviewers: ['', 'alice', 'alice, bob'],
     update_max_age: [7, 0],
     postgres: ['', '18.6'],

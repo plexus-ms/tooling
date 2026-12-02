@@ -31,7 +31,7 @@
 //   3. Say how the vault was read.
 //   4. repo: log the job in to the forge's image registry with its own token
 //      (GITHUB_TOKEN as GITHUB_ACTOR), in a Docker config of the job's own
-//      under RUNNER_TEMP, which crane and buildx read; with
+//      under RUNNER_TEMP, which buildx reads; with
 //      `--private-packages`, to the forge's package registry too, in a
 //      user-level npmrc there. Each file is 0600 in a directory 0700.
 //      deploy: start an SSH agent on a socket under RUNNER_TEMP and add the
