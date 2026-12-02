@@ -58,8 +58,7 @@
 //   plx-ci setup deploy --overlay netbird
 import type { Command } from 'commander';
 import { Argument, Option } from 'commander';
-import { JOBS, type Job, setup } from '../core/setup.ts';
-import { OVERLAYS, type Overlay } from '../core/strategy.ts';
+import { JOBS, type Job, OVERLAYS, type Overlay, setup } from '../core/setup.ts';
 import { contextOf } from '../program.ts';
 
 export function register(program: Command): void {

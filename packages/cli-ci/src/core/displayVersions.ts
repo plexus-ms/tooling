@@ -43,8 +43,8 @@
 // first push and not at its first production release. The tag itself, with
 // its GitHub Release, is made by `tagDisplayVersion` once every deploy of the
 // release is green.
-import { type Context, MARKER_FILE, splitFrontmatter, UsageError } from '@plexus-ms/lib';
-import { craneDigest, imageName } from './registry.ts';
+import { type Context, imageRef, MARKER_FILE, splitFrontmatter, UsageError } from '@plexus-ms/lib';
+import { craneDigest } from './registry.ts';
 
 /** The environment whose releases cut versions. */
 export const PRODUCTION = 'production';
@@ -147,10 +147,10 @@ export async function displayVersions(ctx: Context, options: DisplayVersionsOpti
 
   const changed: string[] = [];
   for (const app of apps) {
-    const image = imageName(prefix, app);
-    const current = await craneDigest(ctx, `${image}:${sha}`);
-    if (current === undefined && !ctx.dryRun) throw new Error(`${image}:${sha} is not published; publish runs first`);
-    const before = lastCommit ? await craneDigest(ctx, `${image}:${lastCommit}`) : undefined;
+    const ref = imageRef(prefix, app, sha);
+    const current = await craneDigest(ctx, ref);
+    if (current === undefined && !ctx.dryRun) throw new Error(`${ref} is not published; publish runs first`);
+    const before = lastCommit ? await craneDigest(ctx, imageRef(prefix, app, lastCommit)) : undefined;
     const same = before !== undefined && before === current;
     ctx.say(`${app}: ${same ? `unchanged since ${last?.tag}` : 'changed since the last version'}`);
     if (!same) changed.push(app);

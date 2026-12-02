@@ -29,7 +29,6 @@ import type { Command } from 'commander';
 import { createInstances, DEFAULTS, type InstanceLeg, type LaunchOptions } from '../core/createInstances.ts';
 import { destroyInstances } from '../core/destroyInstances.ts';
 import { smtpFromEnv } from '../core/mail.ts';
-import type { Leg } from '../core/plan.ts';
 import { sweepInstances } from '../core/sweepInstances.ts';
 import { contextOf, version } from '../program.ts';
 import { exoOf, githubOf, need, runIdentity, zoneOf } from './shared.ts';
@@ -62,7 +61,7 @@ export function launchOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): Omit
 
 /** The instances a plan's matrix asks for: one per leg, labelled as the leg's runner. */
 export function instanceLegs(matrix: string): InstanceLeg[] {
-  return (JSON.parse(matrix) as Leg[]).map((l) => ({ label: l.runner, app: l.app }));
+  return (JSON.parse(matrix) as { runner: string; app: string }[]).map((l) => ({ label: l.runner, app: l.app }));
 }
 
 export function register(program: Command): void {

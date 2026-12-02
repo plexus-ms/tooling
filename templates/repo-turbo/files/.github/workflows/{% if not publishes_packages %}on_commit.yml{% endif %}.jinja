@@ -1,7 +1,7 @@
 {% raw %}name: on_commit
 
-# Generated from plexus-ms/tooling, templates/repo-turbo: edit the template, never this file.
-# An app repo's mount for a push to any other branch, the test job alone (§ 2 PLX-Delivery).
+# Generated from templates/repo-turbo of @plexus-ms/cli: edit the template, never this file.
+# On a push to any branch but main and develop: the job repo runs test, which runs check first; a newer push cancels it.
 
 on:
   push:
@@ -17,11 +17,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    uses: plexus-ms/tooling/.github/workflows/_check.yml@0.134.1
-    with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}{% endraw %}{% if private_packages_scope %}
-      private-packages: true{% endif %}{% raw %}
-    secrets:
-      op-service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-{% endraw %}
+  repo:
+    runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-repo' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: ${{ runner.environment == 'github-hosted' }}
+      - id: setup
+        env:
+          GITHUB_TOKEN: ${{ github.token }}{% endraw %}{% if ci_service_account %}{% raw %}
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}{% endraw %}{% endif %}
+        run: plx-ci setup repo --overlay {{ ci_overlay }}{% if private_packages_scope %} --private-packages{% endif %}
+      - run: mise run test
+{%- if ci_overlay == 'netbird' and turbo_cache_host %}{% raw %}
+      - if: ${{ always() && steps.setup.outputs.joined == 'true' }}
+        run: sudo netbird down || true{% endraw %}
+{%- endif %}

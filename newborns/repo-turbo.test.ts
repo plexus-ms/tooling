@@ -289,10 +289,9 @@ test('a private app repo with reviewers passes its own verbs', async () => {
   );
 });
 
-test('an app repo with display versions asks for them and states its major', async () => {
+test('an app repo with display versions states its major', async () => {
   const dir = await newborn('versioned-app', { display_versions: 'true' });
   await passesItsVerbs(dir, 'versioned-app');
-  assert.match(read(dir, '.github/workflows/on_push.yml'), /display-versions: true/);
   assert.match(read(dir, 'PLEXUS.md'), /^major: 1$/m);
 });
 

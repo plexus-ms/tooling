@@ -2,11 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Context, ExecError } from '@plexus-ms/lib';
 import { fakeIo, notThere } from '../testing/fakeIo.ts';
-import { craneDigest, imageName } from './registry.ts';
-
-test('an image name is the prefix, lower-cased, and the app', () => {
-  assert.equal(imageName('ghcr.io/Plexus-MS-Tenant/', 'website'), 'ghcr.io/plexus-ms-tenant/website');
-});
+import { craneDigest } from './registry.ts';
 
 test('craneDigest answers the digest, or undefined where the registry holds no such manifest', async () => {
   const io = fakeIo({}, undefined, {

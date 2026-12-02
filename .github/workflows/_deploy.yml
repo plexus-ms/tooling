@@ -1,13 +1,11 @@
 name: _deploy
 
-# Mounts the deploy verb (§ 6 PLX-Delivery): launch a released artifact into
-# an execution environment. Logic lives in `plx deploy` (@plexus-ms/cli,
+# Mounts the deploy verb (§ 6 PLX-Delivery) for one third-party app of the
+# operations repo: its deploy.yml calls it per app under apps/, whose
+# compose.yaml pins its own image. Logic lives in `plx deploy` (@plexus-ms/cli,
 # pinned in the caller's mise.toml), never here; the caller supplies the host
-# and the environment. The caller is the app's SOURCE repo, because the verb
-# reads apps/<app>/docker/compose.yaml from the checkout and renders it onto
-# the host with the image ref pinned: an app repo's _publish-deploy.yml after
-# the publish, or the platform repo's deploy.yml for a third-party app, whose
-# compose.yaml pins its own image (no image-ref).
+# and the environment, and the verb reads apps/<app>/docker/compose.yaml from
+# the checkout and renders it onto the host.
 #
 # The keys come from the vault `<owner>-ci` (§ 3 PLX-Secrets), read with its
 # service account token: `deploy-ssh/private key`, and `netbird/setup-key`
@@ -26,20 +24,13 @@ on:
       strategy:
         description: >-
           Where the job runs (§ 8 PLX-Delivery): `github`, the forge's runners;
-          `on-prem` or `hybrid`, a small slot of the tenant's runner host.
+          `byom`, a delivery slot of the tenant's runner hosts.
         required: false
         type: string
         default: github
       app:
         required: true
         type: string
-      image-ref:
-        description: >-
-          Full image ref to deploy (name:tag), the release's output. Empty for
-          a third-party app whose compose.yaml pins its own image.
-        required: false
-        type: string
-        default: ''
       host:
         description: SSH target, e.g. deploy@1.2.3.4 or ssh://deploy@vm.example.internal.
         required: true
@@ -69,28 +60,6 @@ on:
         required: false
         type: boolean
         default: false
-      display-version:
-        description: >-
-          The string the app shows as its version, pinned where its
-          compose.yaml uses ${PLEXUS_DISPLAY_VERSION}; empty for none, and the
-          verb is then called as without it.
-        required: false
-        type: string
-        default: ''
-      commit-sha:
-        description: >-
-          The commit the deployment is started from, a full hash, pinned where
-          the app's compose.yaml uses ${PLEXUS_COMMIT_SHA}. An app repo's
-          release passes its own commit; empty for none, as for a third-party
-          app, whose commit in the operations repo is not the software's.
-        required: false
-        type: string
-        default: ''
-      tooling-ref:
-        description: A trial of unreleased tooling, plx built from this ref instead of the caller's pin; empty for the pin.
-        required: false
-        type: string
-        default: ''
     secrets:
       op-service-account-token:
         description: The vault's service account token, reading the vault `<owner>-ci`.
@@ -104,7 +73,7 @@ env:
 
 jobs:
   deploy:
-    runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || 'ci-small' }}
+    runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || 'ci-delivery' }}
     # Serialize deploys per app and environment: at most one running and one
     # pending run per group, and GitHub replaces the pending run with the
     # newest — so the newest commit always deploys last. Never cancels a
@@ -128,8 +97,7 @@ jobs:
             echo "OP_SERVICE_ACCOUNT_TOKEN=$TOKEN" >> "$GITHUB_ENV"
             echo "With the service account."
           fi
-      # The caller's repo (the app's source repo) — cwd for the verb, which
-      # reads apps/<app>/ relative here. Same SHA the image was built from.
+      # The caller's repo, the cwd of the verb, which reads apps/<app>/ there.
       - uses: actions/checkout@v7
       # The caller's tools, plx among them, and its [env] for the later steps:
       # on the forge's runners from mise-action; in the environment image of a
@@ -141,18 +109,6 @@ jobs:
         env:
           MISE_GITHUB_TOKEN: ${{ github.token }}
         run: ci-mise-install
-      - uses: actions/checkout@v7
-        if: ${{ inputs.tooling-ref != '' }}
-        with:
-          repository: plexus-ms/tooling
-          ref: ${{ inputs.tooling-ref }}
-          path: .plx-ci
-      - name: plx from the unreleased tooling
-        if: ${{ inputs.tooling-ref != '' }}
-        run: |
-          cd .plx-ci && corepack enable && pnpm install --frozen-lockfile --ignore-scripts >/dev/null
-          pnpm --filter @plexus-ms/cli... run build >/dev/null
-          mkdir -p bin && ln -sf "$PWD/packages/cli/dist/plx.js" bin/plx && echo "$PWD/bin" >> "$GITHUB_PATH"
       - name: Load the deploy key from the vault
         uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5.0.1
         with:
@@ -209,15 +165,8 @@ jobs:
       - name: Reach the host
         if: ${{ inputs.dry-run }}
         run: ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new '${{ inputs.host }}' -- 'echo "reached $(hostname) as $(id -un)"'
-      # An empty option value is the same as an absent one to the verb, so
-      # both flags are always passed; --display-version and --commit-sha only
-      # where there is one, so that a caller without them runs the verb as
-      # before.
       - name: Deploy
-        env:
-          DISPLAY_VERSION: ${{ inputs.display-version }}
-          COMMIT_SHA: ${{ inputs.commit-sha }}
-        run: plx ${{ inputs.dry-run && '-n' || '' }} deploy '${{ inputs.host }}' '${{ inputs.app }}' --environment '${{ inputs.environment }}' --image '${{ inputs.image-ref }}' ${DISPLAY_VERSION:+--display-version "$DISPLAY_VERSION"} ${COMMIT_SHA:+--commit-sha "$COMMIT_SHA"}
+        run: plx ${{ inputs.dry-run && '-n' || '' }} deploy '${{ inputs.host }}' '${{ inputs.app }}' --environment '${{ inputs.environment }}'
       # A GitHub-hosted runner dies with the agent; a persistent one would keep
       # it running, deploy key loaded, for every later job on the machine. The
       # same for the overlay: the peer leaves, and the management server drops

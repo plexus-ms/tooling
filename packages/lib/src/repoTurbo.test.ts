@@ -45,7 +45,7 @@ test('a package repo has changesets instead of apps and the commit workflows', a
 });
 
 test('no repo, in any shape, holds a housekeeping workflow or anything of the registry pair and its question', async () => {
-  for (const ci_strategy of ['github', 'on-prem', 'hybrid'])
+  for (const ci_strategy of ['github', 'byom'])
     for (const publishes_packages of [false, true]) {
       const result = await render({ ci_strategy, publishes_packages });
       const shape = `${ci_strategy} ${publishes_packages}`;
@@ -193,15 +193,28 @@ test('the marker says the version is its own, and the pin follows it', async () 
   assert.doesNotMatch(marker, /is its `plx` pin/);
 });
 
-test('a generated file says its template lives in tooling', async () => {
-  const lines = generatedFrom(await render({ ci_strategy: 'hybrid' }));
-  assert.ok(lines.length > 0);
-  for (const [path, line] of lines)
-    assert.match(
-      line,
-      /^# Generated from plexus-ms\/tooling, templates\/repo-turbo(\.|: edit the template, never this file\.)$/,
-      path,
-    );
+test('a generated file says its template lives in tooling, and an app repo’s workflow names the package that carries it', async () => {
+  for (const publishes_packages of [false, true]) {
+    const lines = generatedFrom(await render({ ci_strategy: 'byom', publishes_packages }));
+    assert.ok(lines.length > 0);
+    for (const [path, line] of lines)
+      if (!publishes_packages && path.startsWith('.github/workflows/'))
+        assert.equal(
+          line,
+          '# Generated from templates/repo-turbo of @plexus-ms/cli: edit the template, never this file.',
+        );
+      else
+        assert.match(
+          line,
+          /^# Generated from plexus-ms\/tooling, templates\/repo-turbo(\.|: edit the template, never this file\.)$/,
+          path,
+        );
+  }
+});
+
+test('where the jobs run is github or byom alone', async () => {
+  for (const ci_strategy of ['on-prem', 'hybrid'])
+    assert.match(JSON.stringify((await render({ ci_strategy })).errors), /is not one of github, byom/, ci_strategy);
 });
 
 test('no turbo input names an answers file', async () => {
@@ -305,6 +318,19 @@ test('publish is never cached and waits for the build of its own project only, i
     undefined,
     'a package repo has no Turbo publish',
   );
+});
+
+test('publish is handed where the images go, the registry’s login, the npmrc and the key by name, and hashes nothing', async () => {
+  // IMAGE_PREFIX and NPM_CONFIG_USERCONFIG Turbo would hide. DOCKER_CONFIG and the key pass by Turbo's own list
+  // today, which its documentation does not name, so the task names them too.
+  const { publish } = turboOf(await render());
+  assert.deepEqual(publish?.passThroughEnv, [
+    'IMAGE_PREFIX',
+    'DOCKER_CONFIG',
+    'NPM_CONFIG_USERCONFIG',
+    'NEXT_SERVER_ACTIONS_ENCRYPTION_KEY',
+  ]);
+  assert.equal(publish?.env, undefined);
 });
 
 test('test files are no input of build, and are an input of check and test', async () => {
@@ -414,12 +440,16 @@ test('pre-commit fixes lint on the staged files, then checks; pre-push tests', a
   assert.doesNotMatch(push, /mise :check/);
 });
 
-test('a workflow asks _check.yml only for tasks the repo has', async () => {
+test('a workflow runs and asks _check.yml only for tasks the repo has', async () => {
   for (const answers of SHAPES) {
     const result = await render(answers);
     const tasks = tasksOf(textOf(result, 'mise.toml'));
-    for (const path of pathsOf(result).filter((p) => p.startsWith('.github/workflows/')))
-      for (const [, asked] of textOf(result, path).matchAll(/^ +tasks: (.+)$/gm))
+    for (const path of pathsOf(result).filter((p) => p.startsWith('.github/workflows/'))) {
+      const text = textOf(result, path);
+      for (const [, asked] of text.matchAll(/^ +tasks: (.+)$/gm))
         for (const task of (asked ?? '').split(' ')) assert.ok(tasks.includes(task), `${path} asks for ${task}`);
+      for (const [, task = ''] of text.matchAll(/run: mise run ([\w-]+)$/gm))
+        assert.ok(tasks.includes(task), `${path} runs ${task}`);
+    }
   }
 });

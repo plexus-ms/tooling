@@ -47,7 +47,7 @@ on:
       strategy:
         description: >-
           Where the job runs (§ 8 PLX-Delivery): `github`, the forge's runners;
-          `on-prem` or `hybrid`, a small slot of the tenant's runner host.
+          `byom`, a repo slot of the tenant's runner hosts.
         required: false
         type: string
         default: github
@@ -82,7 +82,7 @@ env:
 
 jobs:
   update:
-    runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || 'ci-small' }}
+    runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || 'ci-repo' }}
     steps:
       # The App's credentials, from the forge or from the vault, and red when
       # neither is there. The vault is read as every job reads it (§ 8

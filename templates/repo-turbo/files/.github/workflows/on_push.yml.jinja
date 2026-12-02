@@ -32,8 +32,6 @@ jobs:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
       tasks: test{% endraw %}{% if private_packages_scope %}
       private-packages: true{% endif %}{% raw %}
-    secrets:
-      op-service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
 
   publish:
     needs: test
@@ -44,8 +42,8 @@ jobs:
       snapshot: ${{ inputs.snapshot }}
 {% endraw %}{% else %}{% raw %}name: on_push
 
-# Generated from plexus-ms/tooling, templates/repo-turbo: edit the template, never this file.
-# An app repo's environment-branch mount: the test job, the e2e job per app, then publish and deploy into the branch's environment (§§ 2 and 3 PLX-Delivery).
+# Generated from templates/repo-turbo of @plexus-ms/cli: edit the template, never this file.
+# On a push to main or develop: the job repo runs test, build, e2e and publish, then the job deploy deploys every app.
 
 on:
   # No paths filter: a branch created at a known commit pushes no files and would start nothing.
@@ -55,57 +53,72 @@ on:
 
 permissions:
   contents: read
-  packages: write
-  actions: read
 
 jobs:
-  # A newer push cancels the test and e2e jobs of an older one, never its publish or deploy.
-  test:
+  repo:
+    runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-repo' }}
     concurrency:
-      group: on_push-test-${{ github.ref }}
+      group: on_push-repo-${{ github.ref }}
       cancel-in-progress: true
-    uses: plexus-ms/tooling/.github/workflows/_check.yml@0.134.1
-    with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}{% endraw %}{% if private_packages_scope %}
-      private-packages: true{% endif %}{% raw %}
-    secrets:
-      op-service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-
-  e2e:
-    needs: test
-    concurrency:
-      group: on_push-test-${{ github.ref }}
-      cancel-in-progress: true
-    uses: plexus-ms/tooling/.github/workflows/_e2e.yml@0.134.1
-    with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
-      deploy: true
-      alerts-email: '{% endraw %}{{ alerts_email }}{% raw %}'{% endraw %}{% if private_packages_scope %}
-      private-packages: true{% endif %}{% raw %}
-    secrets:
-      op-service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-
-  # Only after the test job and every e2e job of the run: that is what makes a published image a tested one.
-  publish-deploy:
-    needs: [test, e2e]{% endraw %}{% if display_versions %}{% raw %}
-    # Display versions (PLX-Releases): serialized per branch and never cancelled, so that two pushes to main
-    # never take the same number, and allowed to write the tag and the GitHub Release of the version it cuts.
-    concurrency:
-      group: on_push-publish-${{ github.ref }}
-      cancel-in-progress: false
     permissions:
-      contents: write
+      contents: read
       packages: write
-      actions: read{% endraw %}{% endif %}{% raw %}
-    uses: plexus-ms/tooling/.github/workflows/_publish-deploy.yml@0.134.1
-    with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
-      overlay: {% endraw %}{{ ci_overlay }}{% raw %}
-      apps: ${{ needs.e2e.outputs.apps }}
-      deploys: ${{ needs.e2e.outputs.deploys }}
-      environment: ${{ needs.e2e.outputs.environment }}{% endraw %}{% if display_versions %}
-      display-versions: true{% endif %}{% if private_packages_scope %}
-      private-packages: true{% endif %}{% raw %}
-    secrets:
-      op-service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-{% endraw %}{% endif %}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: ${{ runner.environment == 'github-hosted' }}
+      - id: setup
+        env:
+          GITHUB_TOKEN: ${{ github.token }}{% endraw %}{% if ci_service_account %}{% raw %}
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}{% endraw %}{% endif %}
+        run: plx-ci setup repo --overlay {{ ci_overlay }}{% if private_packages_scope %} --private-packages{% endif %}{% raw %}
+      - run: mise run test
+      - env:
+          NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${{ steps.setup.outputs.server-actions-key }}
+        run: mise run build
+      - id: e2e
+        run: mise run e2e
+      # Each failed suite's test-results/, under the suite's directory name, readable by whoever can read the
+      # repository: as generated each failed test's error, its spec's source and the page's text.
+      - if: ${{ failure() && steps.e2e.conclusion == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-attempt-${{ github.run_attempt }}
+          path: e2e/*/test-results/
+          if-no-files-found: ignore
+          retention-days: 5
+      - env:
+          NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${{ steps.setup.outputs.server-actions-key }}
+        run: mise run publish{% endraw %}
+{%- if ci_overlay == 'netbird' and turbo_cache_host %}{% raw %}
+      - if: ${{ always() && steps.setup.outputs.joined == 'true' }}
+        run: sudo netbird down || true{% endraw %}
+{%- endif %}{% raw %}
+
+  deploy:
+    needs: repo
+    runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-delivery' }}
+    concurrency:
+      group: on_push-deploy-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: ${{ runner.environment == 'github-hosted' }}
+      - id: setup{% endraw %}{% if ci_service_account %}{% raw %}
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}{% endraw %}{% endif %}
+        run: plx-ci setup deploy --overlay {{ ci_overlay }}{% raw %}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/operations
+          token: ${{ steps.setup.outputs.operations-token }}
+          path: operations
+      - run: plx deploy --inventory operations/inventory{% endraw %}
+{%- if ci_overlay == 'netbird' %}{% raw %}
+      - if: ${{ always() && steps.setup.outputs.joined == 'true' }}
+        run: sudo netbird down || true{% endraw %}
+{%- endif %}
+{% endif %}
