@@ -172,6 +172,15 @@ test('with BUILDKIT_HOST the image is built by that BuildKit service, through a 
   assert.ok(!again.calls().some((c) => c.args[1] === 'create'));
 });
 
+test('a builder another app’s run made between the look and the create is used, as the apps of a repo publish at once', () => {
+  const { root } = checkout();
+  const fake = fakeDocker(root, { raced: true });
+  const env = { GITHUB_REPOSITORY: 'acme/web', BUILDKIT_HOST: 'tcp://127.0.0.1:4321' };
+  const ran = plxCi(join(root, 'apps', 'website'), ['image'], fake.bin, env);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.deepEqual(flagged(builds(fake.calls())[0]?.args ?? [], '--builder'), ['plexus-buildkit']);
+});
+
 test('an output without BUILD_ID is refused before the registry is asked', () => {
   const { root } = checkout(null);
   // Next's own BUILD_ID beside the output, which a build cached without it leaves stale, does not count.

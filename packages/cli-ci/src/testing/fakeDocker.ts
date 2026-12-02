@@ -53,6 +53,8 @@ if (verb === 'imagetools' && sub === 'inspect') {
 } else if (verb === 'create') {
   s.builders.push(value('--name'));
   save();
+  // Another process made it in between, as buildx answers then.
+  if (s.raced) fail('ERROR: existing instance for ' + JSON.stringify(value('--name')) + ' but no append mode, specify the node name to make changes for existing instances');
 } else if (verb === 'build') {
   if (!fs.existsSync(args[2])) fail('ERROR: no context ' + args[2]);
   args.forEach((a, i) => { if (args[i - 1] === '--tag') s.held[a] = 'sha256:built'; });
@@ -72,17 +74,25 @@ for (const sub of ['full', 'json']) fs.mkdirSync(path.join(out, sub), { recursiv
 fs.writeFileSync(path.join(out, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\\n');
 `;
 
-/** The fakes in `dir`, with a registry that holds `holds` (each under its own digest) and the builders `builders`. */
+/**
+ * The fakes in `dir`, with a registry that holds `holds` (each under its own digest) and the builders `builders`;
+ * `raced` has another process make the builder a create names just before that create, which then fails.
+ */
 export function fakeDocker(
   dir: string,
-  options: { holds?: string[]; builders?: string[]; refused?: boolean } = {},
+  options: { holds?: string[]; builders?: string[]; refused?: boolean; raced?: boolean } = {},
 ): FakeDocker {
   const bin = join(dir, 'bin');
   mkdirSync(bin, { recursive: true });
   const held = Object.fromEntries((options.holds ?? []).map((ref, i) => [ref, `sha256:held${i}`]));
   writeFileSync(
     join(bin, 'state.json'),
-    JSON.stringify({ held, builders: options.builders ?? [], refused: options.refused ?? false }),
+    JSON.stringify({
+      held,
+      builders: options.builders ?? [],
+      refused: options.refused ?? false,
+      raced: options.raced ?? false,
+    }),
   );
   for (const [name, script] of [
     ['docker', DOCKER],
