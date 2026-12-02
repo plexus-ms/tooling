@@ -592,6 +592,20 @@ describe('a runner host takes its runners off the forge before it is destroyed',
     assert.deepEqual((await running()).sort(), [...SLOTS].sort());
   });
 
+  test('a next page named outside the forge is an error, not the end of the listing', async () => {
+    const crowd = Array.from({ length: 120 }, (_, n) => `runner-c-repo-${n}`);
+    await fresh([...crowd, ...OTHERS]);
+    await onHost('touch', '/stand-in/foreign-link');
+    const ran = await unregister();
+    assert.equal(ran.ok, false, ran.output);
+    assert.match(
+      ran.output,
+      /^ci-runner-unregister: the forge's listing names a next page outside https:\/\/api\.github\.com; /m,
+    );
+    assert.doesNotMatch(ran.output, /still listed|stopped (repo|delivery)/);
+    assert.deepEqual((await running()).sort(), [...SLOTS].sort());
+  });
+
   test('a new login that fails during the wait is an error: nothing is stopped and the job runs on', async () => {
     await fresh();
     await jobOnRepo1();
