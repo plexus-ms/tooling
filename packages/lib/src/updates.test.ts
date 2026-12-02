@@ -55,13 +55,16 @@ test('the days before a minor version is taken are zero or more', async () => {
   }
 });
 
-test('it reads the CI strategy, which it needs from the repo template', async () => {
+test('it reads the CI strategy and the strategy the jobs run under, which it needs from the repo template', async () => {
   const alone = await renderBundled(['updates'], {});
   assert.deepEqual(
     alone.errors.map((e) => e.question),
-    ['ci_strategy'],
+    ['ci_strategy', 'ci_jobs_strategy'],
   );
-  assert.deepEqual((await renderBundled(['updates'], { ci_strategy: 'github' })).errors, []);
+  assert.deepEqual(
+    (await renderBundled(['updates'], { ci_strategy: 'github', ci_jobs_strategy: 'github' })).errors,
+    [],
+  );
   const byom = await beside('repo-turbo', { ci_strategy: 'byom' });
   assert.match(textOf(byom, '.github/workflows/plx-update.yml'), /strategy: \$\{\{ vars\.CI_STRATEGY \|\| 'byom' \}\}/);
 });

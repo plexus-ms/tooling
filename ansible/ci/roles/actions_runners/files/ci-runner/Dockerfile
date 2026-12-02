@@ -1,6 +1,5 @@
 # The environment image (§ 8 PLX-Delivery, actions_runners): the one machine
-# a CI job runs in, on a runner host's slots, on the hybrid strategy's
-# throwaway instances (plx-ci's user-data), and on an agent's Linux machine.
+# a CI job runs in, on a runner host's slots and on an agent's Linux machine.
 # One container runs one job and is removed after it; nothing here is a cache
 # or a secret, and the token for a tenant's private packages is the job's to
 # give. Built and pushed by runner-image.yml as ghcr.io/plexus-ms/ci-runner at
@@ -44,8 +43,8 @@
 # slots, which run a repo's own code, all three, so that two jobs
 # installing one version wait on mise's own lock, and corepack's and
 # Playwright's downloads and the pnpm store the same way. A delivery slot,
-# whose jobs hold the deploy key, and an instance, which runs
-# one job, share none of them, the pnpm store included: there the image's
+# whose jobs hold the deploy key, shares none of them, the pnpm store
+# included: there the image's
 # own tools run, and a pin or a package they lack installs into the container
 # and goes with it (actions_runners' ci-runner-slot).
 #

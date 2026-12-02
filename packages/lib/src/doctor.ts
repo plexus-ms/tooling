@@ -26,7 +26,10 @@
 // markers as configuration (sites.ts, `markerConfig` below). The root marker's
 // `version` equals the repo's `plx` pin (and is set where any marker lists
 // `templates`), no nested marker carries `version`, no key is answered in two
-// markers, and a marker that cannot be read as configuration is named. They
+// markers, a marker that answers `ci_strategy` with `on-prem` or `hybrid`, the
+// old names of `byom` that the repo templates accept for one more version, is
+// told in one line to answer `byom`, and a marker that cannot be read as
+// configuration is named. They
 // bind a repo that has crossed over from copier: one in which git tracks no
 // `.copier-answers.yml` at any depth (`crossedOver`), as the crossover deletes
 // every answers file. Until then they are skipped: a repo still on copier
@@ -410,9 +413,10 @@ export const CHECKS: Readonly<Record<string, RepoCheck | AppCheck | UnitCheck>> 
 /**
  * What the markers as configuration must meet (sites.ts): the root's `version`
  * is the `plx` pin's, no other marker has one, and no key is answered in two
- * markers. A marker that cannot be read as configuration is named, except the
- * root one when PLX-Repo/Marker reports it already. Each line is a finding of
- * no requirement.
+ * markers, and none answers `ci_strategy` with an old name of `byom`
+ * (`oldStrategyNames`). A marker that cannot be read as configuration is
+ * named, except the root one when PLX-Repo/Marker reports it already. Each
+ * line is a finding of no requirement.
  */
 function markerConfig(repo: RepoFacts): string[] {
   if (!crossedOver(repo.tracked)) return [];
@@ -434,8 +438,22 @@ function markerConfig(repo: RepoFacts): string[] {
   return [
     ...versionOfRoot(repo),
     ...problems,
+    ...oldStrategyNames(sites),
     ...(repo.templates ? templateFindings(sites, repo.templates, repo.rootAnswers) : []),
   ];
+}
+
+/** Stays for the transition, with the old names in the repo templates; the issues labelled Contraction track its removal. */
+const OLD_STRATEGY_NAMES = ['on-prem', 'hybrid'];
+
+/** A line for each marker that answers `ci_strategy` with an old name of `byom`. */
+function oldStrategyNames(sites: readonly MarkerSite[]): string[] {
+  return sites.flatMap(({ dir, config }) => {
+    const answer = config?.answers.ci_strategy;
+    return typeof answer === 'string' && OLD_STRATEGY_NAMES.includes(answer)
+      ? [`${join(dir, MARKER_FILE)}: \`ci_strategy\` is \`${answer}\`, an old name of \`byom\`; answer \`byom\``]
+      : [];
+  });
 }
 
 function versionOfRoot(repo: RepoFacts): string[] {

@@ -200,11 +200,6 @@ test('a generated file says its template lives in tooling, and an app repo’s w
   }
 });
 
-test('where the jobs run is github or byom alone', async () => {
-  for (const ci_strategy of ['on-prem', 'hybrid'])
-    assert.match(JSON.stringify((await render({ ci_strategy })).errors), /is not one of github, byom/, ci_strategy);
-});
-
 test('no turbo input names an answers file', async () => {
   assert.doesNotMatch(textOf(await render(), 'turbo.json'), /answers/);
 });

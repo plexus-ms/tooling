@@ -49,11 +49,6 @@ test('runners of the tenant’s own add the CI playbook', async () => {
   assert.deepEqual(pathsOf(byom), [...COMMON, 'ci.yml'].sort());
 });
 
-test('where the jobs run is github or byom alone', async () => {
-  for (const ci_strategy of ['on-prem', 'hybrid'])
-    assert.match(JSON.stringify((await render({ ci_strategy })).errors), /is not one of github, byom/, ci_strategy);
-});
-
 test('no file holds anything of the registry pair or its question', async () => {
   for (const ci_strategy of ['github', 'byom'] as const) {
     const result = await render({ ci_strategy, alerts_email: 'ops@acme.example' });
@@ -73,6 +68,7 @@ test('the answers are the questions’ defaults, and the org follows the tenant'
     infrastructure: false,
     ci_strategy: 'github',
     ci_overlay: 'none',
+    housekeeping: false,
   });
   const byom = await render({ ci_strategy: 'byom', github_org: 'acme-gh' });
   assert.equal(byom.answers.github_org, 'acme-gh');
