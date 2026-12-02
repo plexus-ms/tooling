@@ -3,8 +3,8 @@
 // the PATH (testing/job.ts).
 import assert from 'node:assert/strict';
 import { createVerify, generateKeyPairSync } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { runJob } from '../testing/job.ts';
 
@@ -104,8 +104,17 @@ test('a repo job is logged in to the forge’s image registry with its own token
 test('a repo job that installs private packages is logged in to the forge’s package registry too', () => {
   const job = runJob(['repo', '--private-packages'], { env: CONNECT, vault: VAULT });
   assert.equal(job.status, 0, job.log);
-  assert.equal(job.env.NPM_CONFIG_USERCONFIG, join(job.temp, 'npmrc'));
-  assert.equal(readFileSync(join(job.temp, 'npmrc'), 'utf8'), '//npm.pkg.github.com/:_authToken=ghs_job\n');
+  assert.equal(job.env.NPM_CONFIG_USERCONFIG, join(job.temp, 'npm', 'npmrc'));
+  assert.equal(readFileSync(join(job.temp, 'npm', 'npmrc'), 'utf8'), '//npm.pkg.github.com/:_authToken=ghs_job\n');
+});
+
+test('the logins are the job’s alone: each file 0600 in a directory 0700', () => {
+  const job = runJob(['repo', '--private-packages'], { env: CONNECT, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  const config = join(job.env.DOCKER_CONFIG ?? '', 'config.json');
+  const npmrc = job.env.NPM_CONFIG_USERCONFIG ?? '';
+  const modes = [dirname(config), config, dirname(npmrc), npmrc].map((path) => statSync(path).mode & 0o777);
+  assert.deepEqual(modes, [0o700, 0o600, 0o700, 0o600]);
 });
 
 test('under --dry-run the vault is read and masked, and nothing is handed or written', () => {
@@ -160,6 +169,27 @@ test('a key pasted into a one-line field gets its lines back before the agent re
   assert.equal(job.calls.find((c) => c.tool === 'ssh-add')?.input, `${SSH_KEY}\n`);
 });
 
+test('with -v, a key pasted into a one-line field shows no line that was not masked before it', () => {
+  const pasted = (key: string) => key.trim().replaceAll('\n', ' ');
+  const vault = {
+    ...DEPLOY_VAULT,
+    [SSH_REF]: pasted(SSH_KEY),
+    'op://acme-ci/github-app/private-key': pasted(APP.privateKey),
+  };
+  const job = runJob(['-v', 'deploy'], { env: CONNECT, vault });
+  assert.equal(job.status, 0, job.log);
+  const lines = job.log.split('\n');
+  for (const keyLine of [...SSH_KEY.split('\n'), ...APP.privateKey.trim().split('\n')]) {
+    const masked = lines.indexOf(`::add-mask::${keyLine}`);
+    const shown = lines.findIndex((l) => !l.startsWith('::add-mask::') && l.includes(keyLine));
+    assert.ok(masked >= 0 && (shown < 0 || masked < shown), `${keyLine} is masked before it is shown`);
+  }
+  assert.ok(
+    lines.some((l) => !l.startsWith('::add-mask::') && l.includes(SSH_KEY.split('\n')[1] ?? '')),
+    'the key’s input is shown with -v, which is what the masks are for',
+  );
+});
+
 /** The JWT a curl call authorized with, and the request's data. */
 const requestOf = (input = '') => ({
   url: /^url = "(.*)"$/m.exec(input)?.[1],
@@ -196,6 +226,43 @@ test('a deploy job is handed a token of the tenant’s App that may read the ope
     assert.equal(claims.iss, CLIENT_ID);
     assert.ok(claims.exp - claims.iat <= 600, 'no longer than GitHub allows');
   }
+});
+
+/** The lines of a job's log that are no mask and name `text`. */
+const linesNaming = (log: string, ...texts: string[]) =>
+  log.split('\n').filter((l) => !l.startsWith('::add-mask::') && texts.every((t) => l.includes(t)));
+
+test('an App not installed on the operations repo fails the job in one line that names the App and the repo', () => {
+  const job = runJob(['deploy'], { env: CONNECT, vault: DEPLOY_VAULT, apiStatus: 404 });
+  assert.equal(job.status, 1, job.log);
+  const [line, ...more] = linesNaming(job.log, CLIENT_ID, 'acme/operations');
+  assert.deepEqual(more, [], job.log);
+  assert.match(line ?? '', /not installed/);
+  assert.doesNotMatch(job.log, /curl -K - exited/);
+  const { jwt } = requestOf(job.calls.find((c) => c.tool === 'curl')?.input);
+  assert.deepEqual(linesNaming(job.log, jwt), [], 'the JWT is in no line but its mask');
+});
+
+test('a key or client ID GitHub refuses fails the job in one line that names the App and the repo, and tells it from the above', () => {
+  const job = runJob(['deploy'], { env: CONNECT, vault: DEPLOY_VAULT, apiStatus: 401 });
+  assert.equal(job.status, 1, job.log);
+  const [line, ...more] = linesNaming(job.log, CLIENT_ID, 'acme/operations');
+  assert.deepEqual(more, [], job.log);
+  assert.match(line ?? '', /refused/);
+  assert.doesNotMatch(line ?? '', /not installed/);
+  assert.doesNotMatch(job.log, /curl -K - exited/);
+  const { jwt } = requestOf(job.calls.find((c) => c.tool === 'curl')?.input);
+  assert.deepEqual(linesNaming(job.log, jwt), [], 'the JWT is in no line but its mask');
+});
+
+test('under --dry-run a deploy job reads and masks, and calls nothing: no API, no agent', () => {
+  const job = runJob(['--dry-run', 'deploy'], { env: CONNECT, vault: DEPLOY_VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(
+    job.calls.map((c) => c.tool),
+    ['op', 'op', 'op'],
+  );
+  assert.deepEqual([job.output, job.env], [{}, {}]);
 });
 
 test('the operations repo is the one the tenant names', () => {
@@ -237,7 +304,7 @@ test('on a forge runner, a repo job of a repo with a cache host on netbird joins
   for (const secret of [SETUP_KEY, 'shared-token-0123456789', 'trusted-token-0123456789'])
     assert.ok(masksFirst(job.log).includes(`::add-mask::${secret}`), secret);
   const up = job.calls.find((c) => c.tool === 'netbird' && c.args[0] === 'up');
-  assert.deepEqual([up?.args, up?.seen.NB_SETUP_KEY], [['up', '--hostname', 'ci-41'], SETUP_KEY]);
+  assert.deepEqual([up?.args, up?.seen.NB_SETUP_KEY], [['up', '--hostname', 'ci-41-repo'], SETUP_KEY]);
   assert.ok(
     job.calls.some((c) => c.tool === 'apt-get' && c.args.some((a) => /^netbird=\d+\.\d+\.\d+$/.test(a))),
     'the client at a pinned version',
@@ -305,4 +372,19 @@ test('a deploy job whose join fails fails', () => {
   });
   assert.equal(job.status, 1, job.log);
   assert.match(job.log, /refused the setup key/);
+});
+
+test('a deploy job waits for the network map, never for the cache host its repo names: the cache host is the repo job’s', () => {
+  const job = runJob(['deploy', '--overlay', 'netbird'], {
+    env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER, ...CACHE_HOST },
+    vault: { ...DEPLOY_VAULT, ...OVERLAY_VAULT },
+  });
+  assert.equal(job.status, 0, job.log);
+  assert.equal(job.output.joined, 'true');
+  assert.ok(!job.calls.some((c) => c.tool === 'getent'), 'no wait for the cache host');
+  assert.ok(
+    job.calls.filter((c) => c.tool === 'netbird' && c.args[0] === 'status').length >= 2,
+    'the map is asked for',
+  );
+  assert.ok(!opReads(job).some((ref) => /turbo-cache/.test(ref ?? '')), 'a deploy job reads no cache token');
 });

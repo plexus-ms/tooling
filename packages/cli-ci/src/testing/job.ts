@@ -7,8 +7,9 @@
 // tsconfig).
 //
 //   op        `op read <ref>` answers from `vault`, else fails as op does
-//   curl      the forge's API: a repository's installation, and a token for it;
-//             any other download, a key
+//   curl      the forge's API, as curl answers with the config's `fail-with-body`
+//             or `write-out`: a repository's installation, and a token for it,
+//             or for every call the status `apiStatus`; any other download, a key
 //   sudo      runs the rest of its arguments, its own options dropped
 //   netbird   `up` and `down` succeed unless `netbirdFails`; `status` is connected
 //   getent    every name resolves
@@ -55,10 +56,21 @@ switch (tool) {
       break;
     }
     const url = /^url = "(.*)"$/m.exec(input)[1];
-    if (url.endsWith('/installation')) process.stdout.write(JSON.stringify({ id: 42 }));
-    else if (url.endsWith('/app/installations/42/access_tokens'))
-      process.stdout.write(JSON.stringify({ token: 'ghs_operations', expires_at: '2026-12-02T05:00:00Z' }));
-    else fail('curl: (22) The requested URL returned error: 404');
+    const failed = process.env.FAKE_API_STATUS;
+    const [status, body] = failed
+      ? [Number(failed), { message: failed === '401' ? 'A JSON web token could not be decoded' : 'Not Found', status: failed }]
+      : url.endsWith('/installation')
+        ? [200, { id: 42 }]
+        : url.endsWith('/app/installations/42/access_tokens')
+          ? [201, { token: 'ghs_operations', expires_at: '2026-12-02T05:00:00Z' }]
+          : [404, { message: 'Not Found', status: '404' }];
+    process.stdout.write(JSON.stringify(body));
+    if (status >= 400 && /^fail-with-body$/m.test(input)) {
+      process.stderr.write('curl: (22) The requested URL returned error: ' + status + '\\n');
+      process.exit(22);
+    }
+    const writeOut = /^write-out = "(.*)"$/m.exec(input);
+    if (writeOut) process.stdout.write(writeOut[1].replaceAll('\\\\n', '\\n').replaceAll('%{http_code}', String(status)));
     break;
   }
   case 'sudo': {
@@ -116,7 +128,12 @@ function handed(path: string): Record<string, string> {
  */
 export function runJob(
   args: string[],
-  options: { env?: Record<string, string>; vault?: Record<string, string>; netbirdFails?: boolean } = {},
+  options: {
+    env?: Record<string, string>;
+    vault?: Record<string, string>;
+    netbirdFails?: boolean;
+    apiStatus?: number;
+  } = {},
 ): Job {
   const dir = mkdtempSync(join(tmpdir(), 'plx-ci-setup-'));
   const bin = join(dir, 'bin');
@@ -149,6 +166,7 @@ export function runJob(
       FAKE_LOG: join(dir, 'calls'),
       FAKE_VAULT: vault,
       ...(options.netbirdFails ? { FAKE_NETBIRD_FAILS: '1' } : {}),
+      ...(options.apiStatus ? { FAKE_API_STATUS: String(options.apiStatus) } : {}),
       ...options.env,
     },
   });
