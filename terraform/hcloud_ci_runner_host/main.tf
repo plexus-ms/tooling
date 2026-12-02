@@ -28,6 +28,9 @@
 #     firewall (plexus.host) opens 22 to everyone, so the provider's firewall
 #     is then the only filter on who may reach sshd.
 #
+# Before the block is removed, the operator runs `ci-runner-unregister` on the
+# host as root, by whatever way the host is reached, as above.
+#
 # Hetzner's firewall is stateful and denies inbound traffic no rule names;
 # with no outbound rule, which the module does not give, all outbound traffic
 # is allowed (docs.hetzner.com/cloud/firewalls/faq). The host's rule on the
