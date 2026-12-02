@@ -61,11 +61,18 @@ export async function previewConsumers(
   const consumers = await findRepos(ctx, await overview(ctx, workspace));
   if (consumers.length === 0) ctx.say(`• no repo generated from the templates found under ${workspace}`);
   const scratch = (await ctx.stage(run('mktemp', ['-d', join(tmpdir(), 'plx-preview.XXXXXX')])))?.trim() ?? '';
-  // The checkout's templates, copied and given the version being cut as the build of plx gives them the version it packs.
+  // The checkout's templates, copied once a consumer needs them and given the version being cut, as the build of plx gives the templates it packs.
   const unreleased = { root: join(scratch, 'unreleased') };
+  let copied = false;
+  const unreleasedTemplates = () => {
+    if (!copied) {
+      cpSync(join(workspace, UPSTREAM, TOOLING, 'templates'), unreleased.root, { recursive: true });
+      writeVersionFiles(unreleased.root, version);
+      copied = true;
+    }
+    return unreleased;
+  };
   try {
-    cpSync(join(workspace, UPSTREAM, TOOLING, 'templates'), unreleased.root, { recursive: true });
-    writeVersionFiles(unreleased.root, version);
     for (const consumer of consumers) {
       if (consumer.skipped || !consumer.origin) {
         const reason = consumer.skipped ?? 'no origin remote';
@@ -98,7 +105,7 @@ export async function previewConsumers(
                 scratch: versions,
                 ...(options.fetch ? { fetch: options.fetch } : {}),
               }),
-              new: unreleased,
+              new: unreleasedTemplates(),
             })),
         };
         outcomes.push({
