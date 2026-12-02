@@ -179,7 +179,9 @@ sed 's/^/    /' "$work/syn.out"
 
 # Every load of the ruleset, whoever starts it, while a unit of cloud-init's
 # reads in a loop: it never stops reading, and root on the host never reads.
-systemd-run --quiet --unit cloud-probe-loop -p StandardOutput=file:/run/plxmeta-loop.log \
+# The log is appended to, so that emptying it between two loads leaves no
+# hole the loop's next line would land behind.
+systemd-run --quiet --unit cloud-probe-loop -p StandardOutput=append:/run/plxmeta-loop.log \
   sh -c "while :; do curl -s -m 1 -o /dev/null -w '%{http_code}\n' $u4 || echo 000; sleep 0.05; done"
 sleep 2
 # shellcheck disable=SC2329 # called through try
