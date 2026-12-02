@@ -207,3 +207,100 @@ test('the App’s client ID is read as no secret and is not masked, as the port 
   assert.equal(job.status, 0, job.log);
   assert.ok(!job.log.includes(`::add-mask::${CLIENT_ID}\n`), job.log);
 });
+
+const FORGE_RUNNER = { RUNNER_ENVIRONMENT: 'github-hosted' };
+const SLOT = { RUNNER_ENVIRONMENT: 'self-hosted' };
+/** The repo names the tenant's cache host, as mise's environment hands it to every step. */
+const CACHE_HOST = { PLX_TURBO_CACHE_HOST: 'cache.acme.internal' };
+const SETUP_KEY = 'nb-setup-key-0123456789';
+const OVERLAY_VAULT = {
+  'op://acme-ci/netbird/setup-key': SETUP_KEY,
+  'op://acme-ci/turbo-cache/shared-token': 'shared-token-0123456789',
+  'op://acme-ci/turbo-cache/trusted-token': 'trusted-token-0123456789',
+};
+const opReads = (job: ReturnType<typeof runJob>) => job.calls.filter((c) => c.tool === 'op').map((c) => c.args[1]);
+
+test('on a forge runner, a repo job of a repo with a cache host on netbird joins the overlay and is handed both caches’ tokens', () => {
+  const job = runJob(['repo', '--overlay', 'netbird'], {
+    env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER, ...CACHE_HOST },
+    vault: { ...VAULT, ...OVERLAY_VAULT },
+  });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(job.env, {
+    DOCKER_CONFIG: join(job.temp, 'docker'),
+    PLX_TURBO_SHARED_TOKEN: 'shared-token-0123456789',
+    PLX_TURBO_TRUSTED_TOKEN: 'trusted-token-0123456789',
+  });
+  assert.equal(job.output.joined, 'true');
+  for (const secret of [SETUP_KEY, 'shared-token-0123456789', 'trusted-token-0123456789'])
+    assert.ok(masksFirst(job.log).includes(`::add-mask::${secret}`), secret);
+  const up = job.calls.find((c) => c.tool === 'netbird' && c.args[0] === 'up');
+  assert.deepEqual([up?.args, up?.seen.NB_SETUP_KEY], [['up', '--hostname', 'ci-41'], SETUP_KEY]);
+  assert.ok(
+    job.calls.some((c) => c.tool === 'apt-get' && c.args.some((a) => /^netbird=\d+\.\d+\.\d+$/.test(a))),
+    'the client at a pinned version',
+  );
+  assert.deepEqual(job.calls.find((c) => c.tool === 'getent')?.args, ['hosts', 'cache.acme.internal']);
+});
+
+test('on a slot a job joins nothing and reads no cache token: the slot is on the overlay and carries its host’s', () => {
+  for (const args of [
+    ['repo', '--overlay', 'netbird'],
+    ['deploy', '--overlay', 'netbird'],
+  ]) {
+    const job = runJob(args, {
+      env: { ...CONNECT, ...SLOT, ...CACHE_HOST },
+      vault: { ...VAULT, ...DEPLOY_VAULT, ...OVERLAY_VAULT },
+    });
+    assert.equal(job.status, 0, job.log);
+    assert.ok(!job.calls.some((c) => c.tool === 'netbird' || c.tool === 'sudo'), args[0]);
+    assert.ok(!opReads(job).some((ref) => /netbird|turbo-cache/.test(ref ?? '')), args[0]);
+    assert.ok(!('joined' in job.output), args[0]);
+  }
+});
+
+test('on a forge runner, a repo job joins nothing where the repo names no cache host or no overlay', () => {
+  for (const [args, env] of [
+    [['repo', '--overlay', 'netbird'], {}],
+    [['repo', '--overlay', 'none'], CACHE_HOST],
+    [['repo'], CACHE_HOST],
+  ] as const) {
+    const job = runJob([...args], { env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER, ...env }, vault: VAULT });
+    assert.equal(job.status, 0, job.log);
+    assert.ok(!job.calls.some((c) => c.tool === 'netbird'), args.join(' '));
+    assert.deepEqual(Object.keys(job.env), ['DOCKER_CONFIG'], args.join(' '));
+  }
+});
+
+test('on a forge runner, a deploy job on netbird joins the overlay and waits for its network map', () => {
+  const job = runJob(['deploy', '--overlay', 'netbird'], {
+    env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER },
+    vault: { ...DEPLOY_VAULT, ...OVERLAY_VAULT },
+  });
+  assert.equal(job.status, 0, job.log);
+  assert.equal(job.output.joined, 'true');
+  assert.ok(job.calls.some((c) => c.tool === 'netbird' && c.args[0] === 'status'));
+  assert.ok(!opReads(job).some((ref) => /turbo-cache/.test(ref ?? '')), 'a deploy job needs no cache');
+});
+
+test('a repo job whose join fails goes on without the remote cache, and says so on the run', () => {
+  const job = runJob(['repo', '--overlay', 'netbird'], {
+    env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER, ...CACHE_HOST },
+    vault: { ...VAULT, ...OVERLAY_VAULT },
+    netbirdFails: true,
+  });
+  assert.equal(job.status, 0, job.log);
+  assert.match(job.log, /^::warning::.*overlay/m);
+  assert.ok(!('joined' in job.output));
+  assert.equal(job.output['server-actions-key'], KEY);
+});
+
+test('a deploy job whose join fails fails', () => {
+  const job = runJob(['deploy', '--overlay', 'netbird'], {
+    env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER },
+    vault: { ...DEPLOY_VAULT, ...OVERLAY_VAULT },
+    netbirdFails: true,
+  });
+  assert.equal(job.status, 1, job.log);
+  assert.match(job.log, /refused the setup key/);
+});
