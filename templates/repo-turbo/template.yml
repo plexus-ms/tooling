@@ -48,6 +48,12 @@ questions:
     default: none
     when: "{{ not publishes_packages }}"
 
+  ci_service_account:
+    type: bool
+    help: "Do the workflows hand their jobs the service account token of the vault <tenant>-ci (§ 8 PLX-Delivery)? No for a repo whose jobs all run on slots of a runner host, which read the vault through its Connect server; the workflows then do not mention the token"
+    default: true
+    when: "{{ not publishes_packages }}"
+
   alerts_email:
     type: str
     help: "Hybrid strategy: the address mailed when an instance misses its boot and is kept (empty: no mail); a fact, so an answer here and never a vault item"

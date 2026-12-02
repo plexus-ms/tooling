@@ -67,6 +67,7 @@ test('the answers of a plain app repo are the questions’ defaults', async () =
     private_packages_scope: '',
     ci_strategy: 'github',
     ci_overlay: 'none',
+    ci_service_account: true,
     display_versions: false,
     postgres: '',
     turbo_cache_host: '',
@@ -99,6 +100,11 @@ test('a cache host is empty or a host name or address, never a URL or a port', a
     assert.equal(errors[0]?.question, 'turbo_cache_host', host);
     assert.match(errors[0]?.message ?? '', /A host name or IPv4 address, as in ci-cache\.example\.internal, or empty/);
   }
+});
+
+test('an app repo is asked whether its jobs are handed the service account token, a package repo is not', async () => {
+  assert.equal((await render({ ci_service_account: false })).answers.ci_service_account, false);
+  assert.ok(!('ci_service_account' in (await render({ publishes_packages: true })).answers));
 });
 
 test('a package repo is asked where it publishes', async () => {
