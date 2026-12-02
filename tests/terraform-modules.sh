@@ -50,11 +50,15 @@ for dir in "${TERRAFORM_MODULES_DIR:-terraform}"/*/; do
 done
 [ -n "$modules" ] || { echo "terraform-modules: no module under terraform/ has tests" >&2; exit 1; }
 
-# init needs the registry; a module that validates is set up already for its
-# providers, its lock file and its modules, and is left alone.
+# init needs the registry. A module is set up when init has left its modules
+# file and, where a lock file names providers, the providers: then init is
+# skipped, and a validation error shows as it is.
 setup() {
-  terraform -chdir="$1" validate -no-color >/dev/null 2>&1 ||
-    terraform -chdir="$1" init -backend=false -input=false >/dev/null
+  if [ -f "$1/.terraform/modules/modules.json" ] &&
+    { [ ! -f "$1/.terraform.lock.hcl" ] || [ -d "$1/.terraform/providers" ]; }; then
+    return
+  fi
+  terraform -chdir="$1" init -backend=false -input=false >/dev/null
 }
 
 for module in $modules; do
