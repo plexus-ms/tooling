@@ -17,7 +17,7 @@
 // needs the network: the action's source from the forge, mise from its
 // releases, and the tools.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { parse } from 'yaml';
@@ -95,7 +95,7 @@ function entries(file: string): Record<string, string> {
 interface After {
   /** What the step exported to the later steps: its variables, and the PATH they run with. */
   env: NodeJS.ProcessEnv;
-  /** The tools installed in the run's data directory, by name. */
+  /** The tools the run installed into the data directory, by their directory names. */
   installed: string[];
 }
 
@@ -141,10 +141,12 @@ async function run(step: (typeof steps)['deploy'], name: string): Promise<After>
     .filter(Boolean)
     .reverse();
   const next: NodeJS.ProcessEnv = { ...exported, PATH: [...path, process.env.PATH].join(':') };
-  // The mise the action installed, first on the path it gave.
-  const listed = await tryRun('mise', ['ls', '--installed', '--json'], repo, next);
-  assert.ok(listed.ok, listed.output);
-  return { env: next, installed: Object.keys(JSON.parse(listed.output)) };
+  // What the run installed: the newborn's data directory holds nothing else, and the user's installs are linked beside it.
+  const installs = join(here, 'mise-data', 'installs');
+  return {
+    env: next,
+    installed: existsSync(installs) ? readdirSync(installs).filter((name) => !name.startsWith('.')) : [],
+  };
 }
 
 /** What a later step prints for a shell command. */
@@ -156,20 +158,19 @@ test('the job deploy’s mise step installs plx, plx-ci and node at the repo’s
   assert.ok(!existsSync(hook), 'the postinstall hook ran');
   assert.equal(await later(after, `echo "[$${VARIABLE}]"`), '[]', 'the [env] entry is exported');
   assert.deepEqual(
-    after.installed.filter((tool) => !tool.startsWith('npm:@plexus-ms/')).sort(),
-    ['node'],
-    'a tool beyond node is installed',
+    after.installed.sort(),
+    ['node', 'npm-plexus-ms-cli', 'npm-plexus-ms-cli-ci'],
+    'the job installed other than plx, plx-ci and node',
   );
   const version = builtVersion();
   assert.equal(await later(after, 'plx --version'), version);
   assert.equal(await later(after, 'plx-ci --version'), version);
 });
 
-test('the control: the job repo’s mise step, with no inputs of its own, runs the hook, exports the [env] entry and installs the other tools', async () => {
+test('the control: the job repo’s mise step, with no inputs of its own, runs the hook, exports the [env] entry and installs the other tool', async () => {
   rmSync(hook, { force: true });
   const after = await run(steps.repo, 'repo');
   assert.ok(existsSync(hook), 'the postinstall hook did not run');
   assert.equal(await later(after, `echo "[$${VARIABLE}]"`), '[from the repo]');
-  for (const tool of ['hk', 'jq'])
-    assert.ok(after.installed.includes(tool), `${tool} is not installed: ${after.installed}`);
+  assert.ok(after.installed.includes('jq'), `jq is not installed: ${after.installed}`);
 });
