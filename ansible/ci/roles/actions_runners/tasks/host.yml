@@ -37,14 +37,15 @@
     that: actions_runners_slot_problems | default('', true) | trim | length == 0
     fail_msg: >-
       actions_runners_slots: {{ actions_runners_slot_problems | default('', true) | trim }} a kind takes count,
-      a whole number, and memory, a limit or empty for none, e.g. `repo: { count: 2, memory: 8g }`.
+      a whole number, 0 or more, and memory, a limit or empty for none, e.g. `repo: { count: 2, memory: 8g }`.
     quiet: true
   vars:
     actions_runners_slot_problems: >-
       {% for kind, slot in actions_runners_slots.items() %}
       {% for key in ['count', 'memory'] if key not in slot %}{{ kind }} has no {{ key }};{% endfor %}
       {% for key in slot if key not in ['count', 'memory'] %}{{ kind }}.{{ key }} is no key of a kind;{% endfor %}
-      {% if slot.count is defined and (slot.count is not integer or slot.count is boolean or slot.count < 0) %}{{ kind }}.count is no whole number;{% endif %}
+      {% if slot.count is defined and (slot.count is not integer or slot.count is boolean) %}{{ kind }}.count is no whole number;
+      {% elif slot.count is defined and slot.count < 0 %}{{ kind }}.count is below 0;{% endif %}
       {% if slot.memory is defined and slot.memory is not string %}{{ kind }}.memory is no limit;{% endif %}
       {% endfor %}
 

@@ -13,19 +13,29 @@
 #
 # systemd only adds and removes elements; the set must outlive every load of
 # the ruleset, since an emptied set is filled again by nothing but
-# `systemctl daemon-reload` (systemd.resource-control(5), NFTSet=):
+# `systemctl daemon-reload` (systemd.resource-control(5), NFTSet=). Should
+# the set fail to load, or be empty while the rule is loaded, the addresses
+# are closed to cloud-init's running units too until then, and open to no
+# one: the safe direction, on purpose. And no load may leave the addresses
+# open for a moment:
 #
 #   nft -f /etc/nftables.conf     what the firewall's tasks and
 #   systemctl reload nftables     ExecReload run: the fragment declares the
-#                                 table and the set, which keeps the set and
-#                                 its elements, and replaces the rules of its
-#                                 two chains, all in the one transaction
-#   systemctl restart nftables    ExecStop flushes the whole ruleset first:
-#   a boot                        before ExecStart loads it again, the
-#                                 drop-in's ExecStartPre makes the set and
-#                                 puts the running units of cloud-init into
-#                                 it (files/ci-metadata-set), so the rule
-#                                 never loads before the set is full
+#   systemctl restart nftables    table and the set, which keeps the set and
+#   a boot                        its elements, and replaces the rules of its
+#                                 two chains, all in the one transaction;
+#                                 the firewall's /etc/nftables.conf replaces
+#                                 only its own table. A restart is a stop
+#                                 and that load: the drop-in clears Debian's
+#                                 ExecStop=, whose `nft flush ruleset` left
+#                                 no table, so no rule, until the load
+#   systemctl stop nftables       leaves the ruleset in force; only
+#                                 `nft flush ruleset` by hand removes it
+#
+# The one exception: the host's own neighbour discovery to the IPv6 address,
+# which carries no data and only a packet sent on the link can carry with a
+# hop limit of 255. Without it the endpoint cannot reach the host to answer
+# anyone, cloud-init included.
 
 - name: Write the metadata rule
   ansible.builtin.include_role:
@@ -53,20 +63,12 @@
       {% if family == 'ip6' %}
       # The host's neighbour discovery to the address, which carries no data:
       # dropped, the endpoint could not reach the host to answer anyone.
-      add rule inet ci_metadata output ip6 daddr {{ address }} icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
+      add rule inet ci_metadata output ip6 daddr {{ address }} ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
       {% endif %}
       add rule inet ci_metadata output {{ family }} daddr {{ address }} socket cgroupv2 level 2 @cloud_init accept
       add rule inet ci_metadata output {{ family }} daddr {{ address }} drop
       add rule inet ci_metadata forward {{ family }} daddr {{ address }} drop
       {% endfor %}
-
-- name: Install what fills the set before a load
-  ansible.builtin.copy:
-    src: ci-metadata-set
-    dest: /usr/local/sbin/ci-metadata-set
-    owner: root
-    group: root
-    mode: "0755"
 
 - name: Create the drop-in directory of nftables
   ansible.builtin.file:
@@ -76,17 +78,19 @@
     group: root
     mode: "0755"
 
-- name: Fill the set before every start of nftables
+# The runner host's alone: only plexus.ci.playbook imports these tasks.
+- name: Keep the ruleset across a stop and a restart of nftables
   ansible.builtin.copy:
     dest: /etc/systemd/system/nftables.service.d/ci-metadata.conf
     owner: root
     group: root
     mode: "0644"
     content: |
-      # Written by plexus.ci.actions_runners: a restart flushes the ruleset,
-      # so the set is made and filled before the rules load again.
+      # Written by plexus.ci.actions_runners: Debian's ExecStop= flushes the
+      # whole ruleset, which opened the metadata addresses until the next
+      # load; cleared, a restart is a load and a stop leaves the rules.
       [Service]
-      ExecStartPre=-/usr/local/sbin/ci-metadata-set
+      ExecStop=
 
 # A prefix drop-in, which systemd applies to every unit named cloud-*.service.
 - name: Create the drop-in directory of cloud-init's units

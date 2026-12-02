@@ -50,16 +50,19 @@
 #
 # No sender on the host reaches the provider's metadata addresses, where the
 # user-data with the host's one secret is served, but cloud-init's own units
-# (tasks/metadata.yml): a table of nftables drops the traffic on its way out
-# of the host and through it, for the root processes a job can steer as
-# well, the BuildKit service fetching a build's ADD <url> and a build step
+# and the host's own neighbour discovery to the IPv6 address, which carries
+# no data (tasks/metadata.yml): a table of nftables drops the traffic on its
+# way out of the host and through it, for the root processes a job can steer
+# as well, the BuildKit service fetching a build's ADD <url> and a build step
 # forwarded from its bridge, and lets through only the sockets of the units
 # whose names begin with `cloud-`, whose cgroups systemd puts into a set as
 # they start (NFTSet=). The table is a fragment of the host firewall
 # (plexus.host.firewall), so that it loads at boot before cloud-init starts,
-# and every load of the ruleset keeps the set full. It is a netfilter rule:
-# a raw socket on the host's network passes no hook on its way out, which no
-# slot can open without CAP_NET_RAW.
+# and no load of the ruleset opens the addresses for a moment or empties the
+# set. On a runner host `systemctl stop nftables` leaves the ruleset in
+# force, firewall and Docker's tables included; only `nft flush ruleset`
+# removes it. It is a netfilter rule: a raw socket on the host's network
+# passes no hook on its way out, which no slot can open without CAP_NET_RAW.
 #
 # The host needs Docker before this role (docker), and the cache servers'
 # file a repo slot reads (turbo_cache). The role opens no port: the runner
