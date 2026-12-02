@@ -409,7 +409,8 @@ export function commitMessage(
       SET(version),
       Object.entries(set).flatMap(([dir, answers]) =>
         Object.entries(answers).map(
-          ([key, value]) => `${markerAt(dir)}: ${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`,
+          ([key, value]) =>
+            `${markerAt(dir)}: ${key}: ${typeof value === 'string' && value !== '' ? value : JSON.stringify(value)}`,
         ),
       ),
     ),
