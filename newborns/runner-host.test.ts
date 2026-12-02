@@ -132,6 +132,8 @@ before(async () => {
         'run',
         '-d',
         '--rm',
+        '--name',
+        `plx-newborn-${process.pid}-runner-host`,
         '--privileged',
         '--cgroupns=private',
         '--hostname',
