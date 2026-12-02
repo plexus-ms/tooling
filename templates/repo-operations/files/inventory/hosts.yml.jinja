@@ -3,7 +3,7 @@
 platform:
   hosts:
     host01.{{ tenant }}.example:
-{%- if ci_strategy != 'github' %}
+{%- if ci_playbook %}
 
 ci:
   hosts: {}

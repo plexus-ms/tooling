@@ -37,7 +37,7 @@ description = "The infrastructure layer under the hosts (PLX-Infrastructure): hy
 run = './ansible-playbookw infrastructure.yml'
 
 {% endif -%}
-{% if ci_strategy != 'github' -%}
+{% if ci_playbook -%}
 [tasks.ci]
 depends = ["collections"]
 description = "The tenant's CI capacity (§ 8 PLX-Delivery): the runner host and its slots; --tags for a part"
@@ -89,7 +89,7 @@ run = [
 {%- if infrastructure %}
     'ansible-playbook --syntax-check infrastructure.yml',
 {%- endif %}
-{%- if ci_strategy != 'github' %}
+{%- if ci_playbook %}
     'ansible-playbook --syntax-check ci.yml',
 {%- endif %}
 ]
