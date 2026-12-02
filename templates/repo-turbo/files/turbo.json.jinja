@@ -46,7 +46,10 @@
     // Puts the artifact of an app into a registry: after the build of the same project, and never replayed.
     "publish": {
       "dependsOn": ["build"],
-      "cache": false
+      "cache": false,
+      // Where the images go, and the npmrc of private packages for an image built from a pruned context. The forge's,
+      // Docker's, BuildKit's and Next's variables, the server-actions key among them, pass by Turbo's own list.
+      "passThroughEnv": ["IMAGE_PREFIX", "NPM_CONFIG_USERCONFIG"]
     },
     {%- endif %}
     "dev": {
