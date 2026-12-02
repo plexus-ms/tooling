@@ -22,9 +22,9 @@
 //   plx-ci plan --deploy --inventory operations/inventory
 import { appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { readDeployTargets, targetsIn } from '@plexus-ms/lib';
+import { environmentOf, readDeployTargets, targetsIn } from '@plexus-ms/lib';
 import type { Command } from 'commander';
-import { appsOf, environmentOf, outputsOf, plan, readHashes } from '../core/plan.ts';
+import { appsOf, outputsOf, plan, readHashes } from '../core/plan.ts';
 import { contextOf } from '../program.ts';
 import { imagePrefix, need, settings, withStrategy } from './shared.ts';
 
