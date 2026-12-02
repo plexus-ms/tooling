@@ -1,9 +1,8 @@
 ---
 - name: Restart the cache servers
   ansible.builtin.systemd_service:
-    name: ci-turbo-cache@{{ item.name }}.service
+    name: ci-turbo-cache@{{ item }}.service
     state: restarted
     daemon_reload: true
-  loop: "{{ turbo_cache_instances }}"
-  loop_control:
-    label: "{{ item.name }}"
+  # By name, as the tasks start them: an instance holds its keys and token.
+  loop: "{{ turbo_cache_instances | map(attribute='name') }}"

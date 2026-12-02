@@ -152,11 +152,11 @@
 - name: Flush handlers
   ansible.builtin.meta: flush_handlers
 
+# By name: Ansible prints an item it loops over at -v, whatever its label, and
+# an instance holds its keys and token.
 - name: Enable and start the cache servers
   ansible.builtin.systemd_service:
-    name: ci-turbo-cache@{{ item.name }}.service
+    name: ci-turbo-cache@{{ item }}.service
     enabled: true
     state: started
-  loop: "{{ turbo_cache_instances }}"
-  loop_control:
-    label: "{{ item.name }}"
+  loop: "{{ turbo_cache_instances | map(attribute='name') }}"
