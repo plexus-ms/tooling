@@ -60,7 +60,9 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
     }
     const token = need('GITHUB_TOKEN', env);
     const docker = join(temp, 'docker');
+    // The forge masks its token, not the token encoded.
     const auth = Buffer.from(`${need('GITHUB_ACTOR', env)}:${token}`).toString('base64');
+    mask(ctx, auth);
     plan.push(
       run('mkdir', ['-p', docker]),
       write(join(docker, 'config.json'), `${JSON.stringify({ auths: { [IMAGE_REGISTRY]: { auth } } })}\n`),

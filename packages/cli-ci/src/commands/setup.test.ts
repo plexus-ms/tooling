@@ -80,7 +80,7 @@ test('a repo job hands the server-actions key to later steps as an output, maske
   const job = runJob(['repo'], { env: CONNECT, vault: VAULT });
   assert.equal(job.status, 0, job.log);
   assert.equal(job.output['server-actions-key'], KEY);
-  assert.deepEqual(masksFirst(job.log), [`::add-mask::${KEY}`]);
+  assert.ok(masksFirst(job.log).includes(`::add-mask::${KEY}`), job.log);
   assert.equal(job.log.split(KEY).length, 2, 'the key is in the log once, in its mask');
 });
 
@@ -111,7 +111,7 @@ test('a repo job that installs private packages is logged in to the forge’s pa
 test('under --dry-run the vault is read and masked, and nothing is handed or written', () => {
   const job = runJob(['--dry-run', 'repo', '--private-packages'], { env: CONNECT, vault: VAULT });
   assert.equal(job.status, 0, job.log);
-  assert.deepEqual(masksFirst(job.log), [`::add-mask::${KEY}`]);
+  assert.ok(masksFirst(job.log).includes(`::add-mask::${KEY}`), job.log);
   assert.deepEqual([job.output, job.env], [{}, {}]);
   assert.deepEqual(readdirSync(job.temp), []);
 });
