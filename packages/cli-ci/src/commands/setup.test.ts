@@ -96,7 +96,9 @@ test('a repo job is logged in to the forge’s image registry with its own token
   assert.deepEqual(Object.keys(job.env), ['DOCKER_CONFIG']);
   assert.equal(job.env.DOCKER_CONFIG, join(job.temp, 'docker'));
   const config = JSON.parse(readFileSync(join(job.temp, 'docker', 'config.json'), 'utf8'));
-  assert.deepEqual(config, { auths: { 'ghcr.io': { auth: Buffer.from('octocat:ghs_job').toString('base64') } } });
+  const auth = Buffer.from('octocat:ghs_job').toString('base64');
+  assert.deepEqual(config, { auths: { 'ghcr.io': { auth } } });
+  assert.ok(masksFirst(job.log).includes(`::add-mask::${auth}`), 'the job’s token, encoded, is masked as the token is');
 });
 
 test('a repo job that installs private packages is logged in to the forge’s package registry too', () => {
