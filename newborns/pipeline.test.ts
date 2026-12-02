@@ -18,8 +18,9 @@
 // slot does, and builds through this machine's Docker, without a BuildKit
 // service. The servers are the binaries the role installs, against an S3
 // stand-in with the two buckets (caches.ts); the forge's registry is a registry
-// on loopback, and Playwright's Chromium comes from the workspace's shared
-// cache, as a runner image that carries it would give it.
+// on loopback. No step of the rendered job installs Playwright's Chromium, and
+// a job on a fresh runner has none, so the test installs it into the
+// workspace's shared cache itself.
 //
 // The repo has two apps from app-nextjs: `web`, with two E2E suites, and `site`,
 // without one. The first run passes every step and pushes each app's image
@@ -104,7 +105,7 @@ before(async () => {
   writeFileSync(second, readFileSync(second, 'utf8').replace('"@acme/web-e2e"', '"@acme/web-e2e2"'));
   await born(join(repo, 'apps', 'site'), ['app-nextjs'], { name: '@acme/site', profile: 'stateless' });
   await relock(repo);
-  // Chromium where the runner's image would carry it: no step of the job installs it.
+  // No step of the rendered job installs Chromium, and a fresh runner has none: the test installs it itself.
   await sh('mise', ['exec', '--', 'pnpm', 'install', '--frozen-lockfile'], repo);
   await sh('mise', ['exec', '--', 'pnpm', 'exec', 'playwright', 'install', 'chromium'], join(repo, 'e2e', 'web'), {
     PLAYWRIGHT_BROWSERS_PATH: BROWSERS,
