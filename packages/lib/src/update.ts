@@ -450,7 +450,19 @@ export async function renderSites(
       ctx.say(
         `    ${ctx.dryRun ? 'to be removed' : 'removed'} from ${join(at, MARKER_FILE)}, since no template asks or reads it at ${versions.to}: ${key}`,
       );
-  return { sites: results, ...(Object.keys(removed).length > 0 ? { removed } : {}) };
+  const set = Object.fromEntries(
+    plan.sites.filter((s) => Object.keys(s.defaults).length > 0).map((s) => [s.dir, s.defaults]),
+  );
+  for (const [at, answers] of Object.entries(set))
+    for (const [key, value] of Object.entries(answers))
+      ctx.say(
+        `    ${ctx.dryRun ? 'to be set' : 'set'} in ${join(at, MARKER_FILE)}, the default of a question ${versions.to} asks: ${key}: ${JSON.stringify(value)}`,
+      );
+  return {
+    sites: results,
+    ...(Object.keys(removed).length > 0 ? { removed } : {}),
+    ...(Object.keys(set).length > 0 ? { set } : {}),
+  };
 }
 
 /**

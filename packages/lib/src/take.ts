@@ -62,10 +62,14 @@ export interface SiteResult {
 /** The answers removed from the markers, by the directory of the marker (`.` for the root), each marker's in order. */
 export type Removed = Readonly<Record<string, readonly string[]>>;
 
-/** What the sites' step came to: every site, and the answers it removed from the markers, where it removed any. */
+/** The answers set in the markers, by the directory of the marker: the defaults of the questions the version asks. */
+export type SetAnswers = Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+
+/** What the sites' step came to: every site, and the answers it removed from and set in the markers, where it did. */
 export interface SitesTaken {
   sites: SiteResult[];
   removed?: Removed;
+  set?: SetAnswers;
 }
 
 /** What one consumer's taking of the version came to, as data: the caller folds it into a summary. */
@@ -75,6 +79,8 @@ export interface Taken {
   sites: SiteResult[];
   /** The answers the sites' step removed from the markers, where it removed any. */
   removed?: Removed;
+  /** The answers the sites' step set in the markers, where it set any. */
+  set?: SetAnswers;
   /** The lockfile refresh, where manifests moved; undefined when nothing needed one. */
   lockfile?: 'refreshed' | 'failed';
   /** Tracked files of the scratch checkout that hold a conflict marker once the sites are updated. */
@@ -124,13 +130,14 @@ export interface Take {
  */
 export async function takeVersion(ctx: Context, consumer: Consumer, dir: string, take: Take): Promise<Taken> {
   const base = (await ctx.read('git', ['rev-parse', 'HEAD'], { cwd: dir })).trim();
-  const { sites, removed } = await take.sites(ctx, consumer, dir);
+  const { sites, removed, set } = await take.sites(ctx, consumer, dir);
   const lockfile = await refreshLockfile(ctx, consumer, dir, base);
   await bumpConsumerRefs(ctx, consumer, dir, take.version);
   const taken: Taken = {
     rel: consumer.rel,
     sites,
     ...(removed && Object.keys(removed).length > 0 ? { removed } : {}),
+    ...(set && Object.keys(set).length > 0 ? { set } : {}),
     ...(lockfile ? { lockfile } : {}),
   };
   return { ...taken, ...(await openPull(ctx, consumer, dir, base, take, taken)) };
@@ -223,9 +230,13 @@ async function openPull(
       run('git', ['add', '-A'], { cwd: dir }),
       // One commit on the branch, any scratch ones folded in: a later run tells it from a human's by the count.
       run('git', ['reset', '--quiet', '--soft', base], { cwd: dir }),
-      run('git', ['commit', '--quiet', '--no-verify', '-m', commitMessage(version, taken.sites, taken.removed)], {
-        cwd: dir,
-      }),
+      run(
+        'git',
+        ['commit', '--quiet', '--no-verify', '-m', commitMessage(version, taken.sites, taken.removed, taken.set)],
+        {
+          cwd: dir,
+        },
+      ),
       // An empty expected value: the branch must not exist on origin yet.
       run(
         'git',

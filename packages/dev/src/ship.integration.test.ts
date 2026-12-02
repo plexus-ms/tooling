@@ -2458,8 +2458,8 @@ test('update: an app repo with the answers display_versions and major loses both
 // through `plx update` with its marker as it is: both are old names of `byom`
 // for one version, and the update does not rewrite the answer.
 
-/** A repo of the templates `templates` of 0.134.1 answering `answers`, born on develop with an origin, and the update that takes it to this version. */
-async function takeFromReused(repo: string, templates: string[], answers: Record<string, unknown>) {
+/** A repo of the templates `templates` of 0.134.1 answering `answers`, born on `branch` with an origin, and the update that takes it to this version. */
+async function takeFromReused(repo: string, templates: string[], answers: Record<string, unknown>, branch = 'develop') {
   const dir = join(WS, 'acme', repo);
   await newSite(new Context({ yes: true }, { ...realIo(), stderr: new PassThrough() }), {
     dir,
@@ -2468,7 +2468,7 @@ async function takeFromReused(repo: string, templates: string[], answers: Record
     plxVersion: BEFORE_MOVE,
     root: templatesBefore(mkdtempSync(join(WS, 'before-')), CURRENT, REUSED),
   });
-  git(dir, 'checkout', '--quiet', '-B', 'develop');
+  git(dir, 'checkout', '--quiet', '-B', branch);
   commit(dir, 'born');
   withOrigin(dir, `acme-${repo}`);
   const fetchReused: FetchVersion = async (_ctx, version, into) => {
@@ -2500,14 +2500,16 @@ for (const old of ['on-prem', 'hybrid']) {
       assert.equal(onVersion('acme-shop', CURRENT, path), textOf(fresh, path).trim(), path);
     const marker = onVersion('acme-shop', CURRENT, 'PLEXUS.md');
     assert.match(marker, new RegExp(`^ci_strategy: ${old}$`, 'm'), 'the answer is the human’s to edit');
-    assert.doesNotMatch(marker, /^alerts_email:/m, 'a question no template asks any more');
+    // The answer moved to repo-operations, a template this marker does not list: the update keeps it, as it does
+    // any answer of a template the markers do not list, and the doctor reports it for its human to delete.
+    assert.equal(/^alerts_email:/m.test(marker), old === 'hybrid');
   });
 }
 
 test('update: an operations repo that answered hybrid keeps its housekeeping, the answer for it set, and its commit names what changed', async () => {
   fixture('old-name-operations');
   const answers = { tenant: 'acme', ci_strategy: 'hybrid', alerts_email: 'ops@acme.example', pr_reviewers: 'alice' };
-  const { result, error, out } = await takeFromReused('operations', ['repo-operations', 'updates'], answers);
+  const { result, error, out } = await takeFromReused('operations', ['repo-operations', 'updates'], answers, 'main');
   assert.equal(error, undefined, out);
   assert.deepEqual(result?.failed, [], out);
   assert.deepEqual(result?.conflicted, [], out);
@@ -2525,7 +2527,7 @@ test('update: an operations repo that answered hybrid keeps its housekeeping, th
     assert.equal(onVersion('acme-operations', CURRENT, path), textOf(fresh, path).trim(), path);
   assert.match(
     git(remote('acme-operations'), 'log', '-1', '--format=%B', `plexus/${CURRENT}`),
-    /housekeeping/,
+    /^PLEXUS\.md: housekeeping: true$/m,
     'the commit names the answer it set',
   );
 });
