@@ -476,7 +476,7 @@ const LABELS: Record<string, string> = {
   '_check.yml': 'ci-repo',
   '_publish-package.yml': 'ci-repo',
   '_plx-update.yml': 'ci-repo',
-  '_changeset.yml': 'ci-delivery',
+  '_changeset.yml': 'ci-repo',
   '_deploy-targets.yml': 'ci-delivery',
   '_deploy.yml': 'ci-delivery',
   '_housekeeping.yml': 'ci-delivery',
