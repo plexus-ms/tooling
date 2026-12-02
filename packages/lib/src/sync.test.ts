@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { type Answers, readTree, render } from '@plexus-ms/cli-template';
 import { planSync, type Source } from './index.ts';
+import { resolvedAnswers } from './sync.ts';
 import { quietContext, repoWith, scratchDir, templatesAt, text } from './testing/siteRepo.ts';
 
 const scratch = scratchDir('sync');
@@ -103,10 +104,11 @@ test('planSync writes the version into a root marker that renders nothing, and n
   const repo = repoWith(scratch.fresh('repo'), { 'PLEXUS.md': marker('version: 0.1.0\n') });
   const none: Source = { templates: [], answers: {} };
   const sites = [{ dir: '.', old: none, new: none, contextOnly: true }];
-  const dry = await planSync(quietContext({ yes: true, dryRun: true }), repo, root, sites, { version: '0.2.0' });
+  const sides = { old: { root, version: '0.1.0' }, new: { root, version: '0.2.0' } };
+  const dry = await planSync(quietContext({ yes: true, dryRun: true }), repo, sides, sites, { version: '0.2.0' });
   await dry.perform();
   assert.equal(text(repo, 'PLEXUS.md'), marker('version: 0.1.0\n'));
-  const plan = await planSync(quietContext(), repo, root, sites, { version: '0.2.0' });
+  const plan = await planSync(quietContext(), repo, sides, sites, { version: '0.2.0' });
   assert.deepEqual(plan.sites, [], 'the root is no site of the plan');
   await plan.perform();
   assert.equal(text(repo, 'PLEXUS.md'), marker('version: 0.2.0\n'));
@@ -215,4 +217,31 @@ test('planSync gives each side its own Plexus version to the templates it render
   await plan.perform();
   assert.equal(text(repo, 'list.txt'), 'apples\nfresh\nat 0.2.0\n', 'the one line the version moves');
   assert.equal(plan.conflicted, 0);
+});
+
+test('a render in this process that is given no version fails naming the variable the template reads', async () => {
+  const stamped = {
+    manifest: ['name: basket', 'questions:', '  fruit:', '    type: str', ''].join('\n'),
+    files: { 'list.txt.jinja': '{{ fruit }}s at {{ _plexus_version }}\n' },
+  };
+  const root = templatesAt(scratch.fresh('templates'), { basket: stamped });
+  const repo = repoWith(scratch.fresh('repo'), { 'PLEXUS.md': ROOT, 'list.txt': 'apples at 0.1.0\n' });
+  await assert.rejects(
+    planSync(quietContext(), repo, { old: { root }, new: { root } } as never, [{ dir: '.', old: basket, new: basket }]),
+    /`_plexus_version`/,
+  );
+});
+
+test('resolvedAnswers renders at the version it is given, so that the answers of a template that reads it resolve', async () => {
+  const stamped = {
+    manifest: ['name: basket', 'questions:', '  fruit:', '    type: str', '  count:', '    default: 3', ''].join('\n'),
+    files: { 'list.txt.jinja': '{{ fruit }}s at {{ _plexus_version }}\n' },
+  };
+  const root = templatesAt(scratch.fresh('templates'), { basket: stamped });
+  assert.deepEqual(await resolvedAnswers(root, basket, '0.1.0'), { fruit: 'apple', count: 3 });
+  assert.deepEqual(
+    await resolvedAnswers(root, basket, undefined as never),
+    { fruit: 'apple' },
+    'without it the render fails',
+  );
 });

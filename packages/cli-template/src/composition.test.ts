@@ -336,6 +336,25 @@ test('variables the caller passes beside the answers are seen by every template,
   assert.ok(without.errors.length > 0, 'a variable nobody passes is undefined, which is an error');
 });
 
+test('a variable that a template uses and that is no non-empty string is an error naming it; one nobody uses is listed unused', () => {
+  const crated = template('name: crate\n', { 'stamp.txt.jinja': '{{ _stamp }}', 'path-{{ _dir }}.txt': 'x' });
+  for (const bad of ['', null, 3, ['a']]) {
+    const result = render([crated], {}, { _stamp: bad, _dir: 'd' });
+    assert.deepEqual(
+      result.errors.map((e) => e.message),
+      ['the variable `_stamp` is used by a template and is not a non-empty string'],
+    );
+  }
+  const fine = render([crated], {}, { _stamp: 's', _dir: 'd', _typo: 'x' });
+  assert.deepEqual(fine.errors, []);
+  assert.deepEqual(fine.unused, ['_typo']);
+  assert.deepEqual(
+    render([crated], {}, { _stamp: 's' }).errors.map((e) => e.message).length,
+    1,
+    'a path part is a use too',
+  );
+});
+
 test('two templates rendering the same path is an error naming both, and the render writes nothing', () => {
   const result = render(
     [

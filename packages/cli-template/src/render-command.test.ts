@@ -230,3 +230,39 @@ test('render takes the names that start with _ in its answers as variables of th
     s.remove();
   }
 });
+
+/** A scratch template `stamp` that reads `_stamp`, rendered with the answers `json`. */
+function stamped(json: string) {
+  const s = scratch();
+  put(s.dir, {
+    'stamp/template.yml': 'name: stamp\n',
+    'stamp/files/stamp.txt.jinja': 'at {{ _stamp }}\n',
+    'answers.json': json,
+  });
+  const run = plxTemplate(['render', '--answers', s.path('answers.json'), s.path('out'), s.path('stamp')]);
+  s.remove();
+  return run;
+}
+
+test('a render that meets an undefined variable names it in its error', () => {
+  const run = stamped('{}');
+  assert.equal(run.code, 3);
+  assert.match(run.stderr, /plx-template: error: .*`_stamp`/);
+  assert.equal(JSON.parse(run.stdout).errors[0].path, 'files/stamp.txt.jinja');
+});
+
+test('a variable a template uses must be a non-empty string, or the error names it in one line', () => {
+  for (const value of ['""', 'null', '3', '[]']) {
+    const run = stamped(`{"_stamp": ${value}}`);
+    assert.equal(run.code, 3, value);
+    const lines = run.stderr.split('\n').filter((l) => l.startsWith('plx-template: error: '));
+    assert.equal(lines.length, 1, `${value}: ${run.stderr}`);
+    assert.match(lines[0] ?? '', /`_stamp`.*non-empty string/, value);
+  }
+});
+
+test('a variable no template uses is listed as unused, as a mistyped one is', () => {
+  const run = stamped('{"_stamp": "7", "_stmap": "7", "colour": "red"}');
+  assert.equal(run.code, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout).unused, ['_stmap', 'colour']);
+});

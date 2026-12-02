@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import type { RenderResult } from '@plexus-ms/cli-template';
+import { templatesRoot } from './templatesRoot.ts';
 import { pathsOf, renderBundled, textOf } from './testing/bundled.ts';
 
 const [FROM, TO] = ['7.7.7', '8.8.8'];
@@ -64,4 +67,42 @@ test('every template that pins the version is among the shapes: the pins are the
       'requirements.yml',
     ].sort(),
   );
+});
+
+/** The lines that pin the Plexus version in a text: a tool of the mise tools, a reusable workflow of tooling, a collection of tooling. */
+const pinnedLines = (text: string): string[] => {
+  const lines = text.split('\n');
+  return lines.filter(
+    (line, i) =>
+      /"npm:@plexus-ms\/cli(-ci)?"\s*=/.test(line) ||
+      /plexus-ms\/tooling\/\.github\/workflows\/[\w.-]+@/.test(line) ||
+      (/^\s*version:/.test(line) &&
+        lines
+          .slice(0, i)
+          .reverse()
+          .find((l) => /^\s*- name:/.test(l))
+          ?.includes('tooling.git')),
+  );
+};
+
+for (const [shape, [names, answers]] of Object.entries(SHAPES))
+  test(`${shape}: every line that pins a tool, a collection or a reusable workflow holds the version, and so moves with it`, async () => {
+    for (const version of [FROM, TO]) {
+      const result = await renderBundled(names, answers, version);
+      for (const path of pathsOf(result))
+        for (const line of pinnedLines(textOf(result, path)))
+          assert.ok(line.includes(version) && !line.includes(version === FROM ? TO : FROM), `${path}: ${line}`);
+    }
+  });
+
+test('no file of a template holds a version literal where a pin or a ref stands', () => {
+  const root = templatesRoot();
+  const files = readdirSync(root, { recursive: true, withFileTypes: true }).filter((e) => e.isFile());
+  const literal: string[] = [];
+  for (const entry of files) {
+    const path = join(entry.parentPath, entry.name);
+    for (const line of pinnedLines(readFileSync(path, 'utf8')))
+      if (!line.includes('_plexus_version')) literal.push(`${path.slice(root.length + 1)}: ${line.trim()}`);
+  }
+  assert.deepEqual(literal, []);
 });

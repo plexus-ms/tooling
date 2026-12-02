@@ -207,7 +207,9 @@ test("from the registry: a version it lacks fails with npm's error lines, not on
   });
 });
 
-test("another version's plx-template is given that version beside the answers, which an engine before the variable lists as unused", async () => {
+// What it runs is this workspace's plx-template, which takes the `_` names of the answers JSON as variables; an
+// engine from before the variable, which lists such a name as an unused answer, is tried by hand, not here.
+test("another version's plx-template is given that version beside the answers, and this workspace's engine renders it", async () => {
   const stamped = {
     manifest: 'name: stamp\n',
     files: { 'stamp.txt.jinja': 'at {{ _plexus_version }}\n', 'plain.txt': 'plain\n' },

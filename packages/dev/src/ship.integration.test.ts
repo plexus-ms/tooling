@@ -392,10 +392,12 @@ function fixture(name: string, kind: 'engine' | 'uncrossed' = 'engine'): void {
   );
   put(join(prim, '.github/workflows/pipeline.yml'), `jobs:\n  ci:\n    uses: ${TOOLING_REF}ci.yml@0.1.0\n`);
   put(join(prim, 'packages/lib/src/standard-index.json'), '{\n  "version": "0.1.0",\n  "citable": []\n}\n');
-  // The templates, as the checkout being cut holds them: the unreleased content, with the pins of
-  // the last version, which ship moves.
+  // The templates, as the checkout being cut holds them: the unreleased content. A literal pin of the
+  // last version in a plain `.yml` and `.toml` of a template is one a cut must leave as it is.
   const templates = join(prim, 'templates');
   templatesFor('0.2.0', templates);
+  put(join(templates, 'repo-turbo/stray.yml'), `jobs:\n  changes:\n    uses: ${TOOLING_REF}changes.yml@0.1.0\n`);
+  put(join(templates, 'repo-turbo/stray.toml'), miseToml('0.1.0'));
   put(
     join(templates, 'repo-turbo/files/.github/workflows/template-ci.yml.jinja'),
     `jobs:\n  changes:\n    uses: ${TOOLING_REF}changes.yml@0.1.0\n`,
