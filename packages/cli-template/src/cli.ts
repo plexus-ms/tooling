@@ -13,14 +13,13 @@
 //   plx-template merge old new project
 //
 // Add to `answers.json` what the templates of version 2 ask that version 1 did
-// not. Nothing else differs between the two renders: a variable a template
-// uses, a name that starts with `_`, is in the template's own `variables.json`
-// (manifest.ts), so each side has the one of its version, and no answers file
-// holds one. The templates of Plexus use `_plexus_version`, which the package
-// that ships them writes into each template directory; the templates of a
-// version from before that hold their pins as literal text and render alike
-// whatever engine renders them. A render fails, naming the variable, where a
-// template uses one its `variables.json` lacks.
+// not. Nothing else differs between the two renders: a template may use
+// variables, names that start with `_`, which its own `variables.json` gives
+// (manifest.ts), and a set of templates that is published may get that file
+// from its build. So take each side's templates as the package of its version
+// ships them, and no answers file holds a variable. A render fails, naming the
+// variable and the file, where a template uses one its `variables.json` lacks,
+// as it does for templates read from a git checkout that has no such file.
 //
 // The first two write the two renders, `old` and `new`, which must not exist
 // yet or be empty; the third changes `project` and prints what it did to each

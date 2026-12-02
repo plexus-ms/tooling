@@ -47,7 +47,9 @@ export function renderString(source: string, context: Context): string {
   } catch (error) {
     const missing = usedVariables(source).filter((name) => !(name in context));
     if (missing.length === 0 || !(error as Error).message.startsWith('undefined value')) throw error;
-    throw new Error(`${(error as Error).message}: ${missing.map((n) => `\`${n}\``).join(', ')} not given`);
+    throw new Error(
+      `${(error as Error).message}: ${missing.map((n) => `\`${n}\``).join(', ')} not given; a template's variables are in the variables.json beside its template.yml`,
+    );
   }
 }
 
