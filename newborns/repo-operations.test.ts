@@ -4,10 +4,19 @@
 // into the scratch directory, not into ~/.ansible. Created by `plx new`; it
 // needs the network (`mise install`, the collections).
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, relative } from 'node:path';
 import { after, before, test } from 'node:test';
-import { born, close, mise, open, pass, tryRun } from './helpers.ts';
+import { born, close, git, mise, open, pass, sh, tryRun } from './helpers.ts';
 
 let here = '';
 before(async () => {
@@ -257,4 +266,80 @@ test('a host’s own value wins over the default, attribute by attribute, and an
   const missing = await run('plan', '-input=false');
   assert.equal(missing.ok, false);
   assert.match(missing.output, /location/);
+});
+
+/** A git repository of two tagged versions of this checkout's modules, `v1` and `v2`, which a root names as `git::file://…?ref=`. */
+async function moduleRepo(dir: string): Promise<string> {
+  const into = join(dir, 'terraform');
+  mkdirSync(into, { recursive: true });
+  for (const name of ['hcloud_ci_runner_host', 'ci_runner_host_user_data'])
+    cpSync(join(WORKSPACE, 'terraform', name), join(into, name), {
+      recursive: true,
+      filter: (path) => !path.includes('.terraform') || path.endsWith('.terraform.lock.hcl'),
+    });
+  await sh('git', ['init', '-q', '-b', 'main'], dir);
+  await git(dir, 'add', '-A');
+  await git(dir, 'commit', '-q', '-m', 'one');
+  await git(dir, 'tag', 'v1');
+  appendFileSync(join(into, 'hcloud_ci_runner_host', 'outputs.tf'), '# a second version\n');
+  await git(dir, 'commit', '-q', '-am', 'two');
+  await git(dir, 'tag', 'v2');
+  return dir;
+}
+
+/** The module call of the newborn's root, pointed at the tag `ref` of the repository `repo`. */
+function pointAtTag(dir: string, repo: string, ref: string): void {
+  const file = join(dir, 'ci', 'main.tf');
+  const pointed = readFileSync(file, 'utf8').replace(
+    /(source\s+= )"(?:git::|\.\.?\/)[^"]*"/,
+    `$1"git::file://${repo}//terraform/hcloud_ci_runner_host?ref=${ref}"`,
+  );
+  writeFileSync(file, pointed);
+}
+
+test('the check sets the root up again where what is on disk is no longer what the files ask, and shows a real error as itself offline', async () => {
+  const env = {
+    ANSIBLE_COLLECTIONS_PATH: join(here, 'collections'),
+    TF_PLUGIN_CACHE_DIR: join(here, 'terraform-plugins'),
+  };
+  const offline = { ...env, HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9' };
+  const repo = await moduleRepo(join(here, 'module-repo'));
+  const dir = await born(
+    join(here, 'moved'),
+    ['repo-operations', 'updates'],
+    { tenant: 'acme', ci_strategy: 'byom' },
+    env,
+  );
+  const check = (extra: NodeJS.ProcessEnv) => tryRun('mise', ['run', 'check-ci-hosts'], dir, extra);
+  pointAtTag(dir, repo, 'v1');
+  const first = await check(env);
+  assert.ok(first.ok, first.output);
+  assert.match(first.output, /Initializing/);
+  // A new version moves the module's ref: the check inits again and passes.
+  pointAtTag(dir, repo, 'v2');
+  const moved = await check(env);
+  assert.ok(moved.ok, moved.output);
+  assert.match(moved.output, /Initializing/);
+  assert.match(moved.output, /The configuration is valid/);
+  // Nothing moved, no network: the check passes and does not init.
+  const still = await check(offline);
+  assert.ok(still.ok, still.output);
+  assert.doesNotMatch(still.output, /Initializing/);
+  // A lock that moved past the cached providers, which validate reports without a word of init: set up again.
+  const lock = join(dir, 'ci', '.terraform.lock.hcl');
+  writeFileSync(
+    lock,
+    readFileSync(lock, 'utf8')
+      .replace(/version\s+= "[^"]*"/, 'version     = "1.70.0"')
+      .replace(/\s+hashes = \[[\s\S]*?\]\n/, '\n'),
+  );
+  const locked = await check(env);
+  assert.ok(locked.ok, locked.output);
+  assert.match(locked.output, /Initializing/);
+  // A real error offline is the validation's own message, not a registry's refusal.
+  appendFileSync(join(dir, 'ci', 'main.tf'), 'output "broken" {\n  value = var.undeclared_by_the_test\n}\n');
+  const broken = await check(offline);
+  assert.equal(broken.ok, false);
+  assert.match(broken.output, /undeclared_by_the_test/);
+  assert.doesNotMatch(broken.output, /Initializing|registry\.terraform\.io.*(connect|refus)|could not connect/i);
 });

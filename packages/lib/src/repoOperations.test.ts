@@ -341,8 +341,10 @@ test('the task ci-hosts runs the wrapper, and check holds the root to format and
   const hold = runOf(mise, 'check-ci-hosts');
   for (const step of ['fmt -check', 'init -backend=false', 'validate'])
     assert.match(hold, new RegExp(`terraform -chdir=ci ${step}`), step);
-  // init only where the root is not set up on disk, as tests/terraform-modules.sh does: a check offline passes.
-  assert.match(hold, /modules\.json[^\n]*\|\| terraform -chdir=ci init -backend=false/);
+  // validate first, and init only where validate says the root is not set up as the files ask (a new version moved its
+  // module, a lock moved past the cached providers): a check offline passes, and a real error is shown as itself.
+  assert.match(hold, /grep -Eq '[^']*terraform init[^']*there is no package for[^']*'/);
+  assert.ok(hold.indexOf('validate') < hold.indexOf('init -backend=false'), 'validate comes first');
   assert.doesNotMatch(hold, /^\s*'terraform -chdir=ci init/m, 'no unconditional init');
   const plain = textOf(await render(), 'mise.toml');
   assert.ok(!tasksOf(plain).includes('ci-hosts') && !tasksOf(plain).includes('check-ci-hosts'));
