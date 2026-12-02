@@ -1,0 +1,70 @@
+---
+# The tenant's two Turbo remote cache servers on a runner host (§ 8
+# PLX-Delivery), brunojppb/turbo-cache-server, one per bucket: the shared one
+# on port 8585 against <owner>-ci-turbo, which holds check and test and which
+# every machine of the tenant writes, and the trusted one on port 8586 against
+# <owner>-ci-turbo-trusted, which holds build and e2e and which only CI writes.
+# Every runner host runs both for its own slots, and any number of hosts serve
+# the same two buckets, so every machine of the tenant sees one cache.
+#
+# Each server is an instance of the systemd template unit ci-turbo-cache@
+# (shared, trusted), started from two files of /etc/ci-turbo-cache, both
+# root's alone: <instance>.env, its address, port, bucket and the bucket's
+# keys, and <instance>-token.env, the one token it takes. systemd reads them
+# before the server starts as a user of its own (DynamicUser), which owns no
+# file on the host; the server logs to the journal, one JSON line per event.
+# A server that exits is started again after two seconds, without a limit.
+# A change to the binary or a file restarts both, which cuts off a job's
+# requests in flight; Turbo then runs those tasks without the cache.
+#
+# By default both listen on the host's loopback alone, and the host generates
+# their tokens on its first run and keeps them on every later one; nothing
+# sends them off the host. With turbo_cache_overlay the host is the tenant's
+# cache host, the one its repos name in the answer turbo_cache_host: both
+# listen on every address of the host, with the two fixed tokens of the run's
+# environment, its own slots included, and the host firewall (plexus.host
+# firewall, after this role) admits the two ports on the overlay's interface
+# besides loopback, and on no other. That only CI reaches the trusted port
+# there is owed by a policy of the tenant's overlay, set by hand; this role
+# cannot make it.
+#
+# What a `repo` slot is handed, and nothing else is: the file
+# /etc/ci-turbo-cache/slot.env, root's alone, which holds what repo-turbo's
+# turbow reads, PLX_TURBO_SHARED, PLX_TURBO_TRUSTED and their tokens; and the
+# same as facts once the role has run: turbo_cache_shared_url,
+# turbo_cache_trusted_url, turbo_cache_shared_token, turbo_cache_trusted_token.
+# The buckets' keys are in neither: they stay with the servers, and no job,
+# development machine or agent holds one.
+#
+# Mount it in the playbook of plexus.ci before the firewall.
+
+# The tenant's slug, which names the buckets <owner>-ci-turbo and
+# <owner>-ci-turbo-trusted. Required.
+turbo_cache_owner: ""
+
+# The S3 store of both buckets, and a key per bucket that reads and writes it,
+# from the environment of the playbook run; written root-only to the host and
+# required on every run.
+turbo_cache_s3_endpoint: "{{ lookup('env', 'CI_TURBO_S3_ENDPOINT') | default('', true) }}"
+turbo_cache_s3_region: "{{ lookup('env', 'CI_TURBO_S3_REGION') | default('', true) }}"
+turbo_cache_shared_access_key: "{{ lookup('env', 'CI_TURBO_SHARED_ACCESS_KEY') | default('', true) }}"
+turbo_cache_shared_secret_key: "{{ lookup('env', 'CI_TURBO_SHARED_SECRET_KEY') | default('', true) }}"
+turbo_cache_trusted_access_key: "{{ lookup('env', 'CI_TURBO_TRUSTED_ACCESS_KEY') | default('', true) }}"
+turbo_cache_trusted_secret_key: "{{ lookup('env', 'CI_TURBO_TRUSTED_SECRET_KEY') | default('', true) }}"
+
+# Whether this host serves both servers on its overlay as the tenant's cache
+# host, with the interface the firewall admits them on (wt0 is NetBird's) and
+# the two fixed tokens, from the environment of the playbook run and required
+# with it.
+turbo_cache_overlay: false
+turbo_cache_overlay_interface: wt0
+turbo_cache_overlay_shared_token: "{{ lookup('env', 'CI_TURBO_SHARED_TOKEN') | default('', true) }}"
+turbo_cache_overlay_trusted_token: "{{ lookup('env', 'CI_TURBO_TRUSTED_TOKEN') | default('', true) }}"
+
+# The server, a static binary from its release on GitHub for linux-amd64, by
+# version and the asset's SHA-256 (its digest on the release page); the two
+# move together, by hand, since no update bot can rewrite the checksum of a
+# download. Installed as /usr/local/bin/turbo-cache-server.
+turbo_cache_version: 5.0.4
+turbo_cache_sha256: 5759a8ce1d02e1b17e375554ccacdef73e84af7556801743ad104606fa340d0d
+turbo_cache_url: https://github.com/brunojppb/turbo-cache-server/releases/download/{{ turbo_cache_version }}/decay-x86_64-unknown-linux-musl

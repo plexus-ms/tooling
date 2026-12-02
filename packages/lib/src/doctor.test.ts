@@ -1499,6 +1499,24 @@ test('every key of the markers is checked, each finding naming its marker', () =
   ]);
 });
 
+test('a repo-turbo marker passes with and without turbo_cache_host, and a URL there is a finding', async () => {
+  const real: Bundled = {
+    trees: new Map([['repo-turbo', await readTree(join(templatesRoot(), 'repo-turbo'))]]),
+    render,
+  };
+  const marker = (answers: Record<string, unknown>) =>
+    findings(crossed([site('.', { version: '0.131.0', templates: ['repo-turbo'], answers })], { templates: real }));
+  assert.deepEqual(marker({ tenant: 'acme' }), []);
+  assert.deepEqual(marker({ tenant: 'acme', turbo_cache_host: '' }), []);
+  assert.deepEqual(marker({ tenant: 'acme', turbo_cache_host: 'ci-cache.example.internal' }), []);
+  assert.deepEqual(marker({ tenant: 'acme', turbo_cache_host: 'http://ci-cache:8585' }), [
+    {
+      problem:
+        'PLEXUS.md: `turbo_cache_host` of repo-turbo: A host name or IPv4 address, as in ci-cache.example.internal, or empty',
+    },
+  ]);
+});
+
 test('a marker that still holds ci_registry, a question no template asks any more, is an unknown key', async () => {
   const names = ['repo-turbo', 'repo-operations'];
   const real: Bundled = {
