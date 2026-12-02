@@ -69,4 +69,16 @@ for slot in small-1 medium-1 large-1 other-1; do
     failed=1
   fi
 done
+# A host without the App's key says so and waits, as any other failure of
+# minting does, rather than failing without a word and restarting at once.
+mv "$dir/etc/app.pem" "$dir/etc/app.pem.away"
+if out=$(PATH="$dir/bin:$PATH" bash "$dir/ci-runner-jit" repo-1 2>&1); then
+  echo "✗ a slot without the App's key registers" >&2
+  failed=1
+elif ! grep -q 'minting the config of runner-a-repo-1 failed' <<<"$out"; then
+  echo "✗ a slot without the App's key fails without saying so:" >&2
+  printf '%s\n' "$out" >&2
+  failed=1
+fi
+mv "$dir/etc/app.pem.away" "$dir/etc/app.pem"
 exit "$failed"

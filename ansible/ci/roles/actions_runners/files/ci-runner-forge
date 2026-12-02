@@ -1,4 +1,4 @@
-# shellcheck shell=bash disable=SC2034
+# shellcheck shell=bash
 # Sourced by the scripts that speak to the forge as the tenant's GitHub App
 # (ci-runner-jit, ci-runner-unregister); never run. Managed by Ansible
 # (actions_runners). The caller has sourced /etc/ci-runner/runner.env (SCOPE,
@@ -6,18 +6,29 @@
 # is /etc/ci-runner/app.pem. forge_login sets `base`, the API path of the
 # scope's runners (orgs/<org> or repos/<owner>/<name>), and `auth`, the header
 # of an installation token narrowed to what registering and removing a runner
-# takes; api calls the forge with curl.
+# takes; the token expires after an hour, and forge_login is called again for
+# a new one. api calls the forge with curl and fails on an HTTP error;
+# api_code prints the HTTP status instead (000 where nothing answered). Every
+# URL begins with api_base, the one fact of where the forge is.
+api_base=https://api.github.com
+
 api() {
   curl -fsS --retry 3 --max-time 30 \
     -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$@"
 }
+api_code() {
+  curl -sS --max-time 30 -w '%{http_code}' \
+    -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$@" || true
+}
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 
 forge_login() {
+  local now unsigned jwt installation grant id token
   # The App's JWT, issued by its client id, valid for nine minutes.
   now=$(date +%s)
   unsigned="$(printf '{"alg":"RS256","typ":"JWT"}' | b64url).$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$APP_CLIENT_ID" | b64url)"
-  jwt="$unsigned.$(printf '%s' "$unsigned" | openssl dgst -sha256 -sign /etc/ci-runner/app.pem -binary | b64url)"
+  # A function does not run the caller's ERR trap, so each failing step returns.
+  jwt="$unsigned.$(printf '%s' "$unsigned" | openssl dgst -sha256 -sign /etc/ci-runner/app.pem -binary | b64url)" || return 1
 
   # An installation token narrowed to what registering a runner takes.
   case "$SCOPE" in
@@ -36,8 +47,8 @@ forge_login() {
       exit 1
       ;;
   esac
-  id=$(api -H "Authorization: Bearer $jwt" "https://api.github.com/$installation" | jq -er .id) || return 1
+  id=$(api -H "Authorization: Bearer $jwt" "$api_base/$installation" | jq -er .id) || return 1
   token=$(api -X POST -H "Authorization: Bearer $jwt" -d "$grant" \
-    "https://api.github.com/app/installations/$id/access_tokens" | jq -er .token) || return 1
+    "$api_base/app/installations/$id/access_tokens" | jq -er .token) || return 1
   auth="Authorization: Bearer $token"
 }

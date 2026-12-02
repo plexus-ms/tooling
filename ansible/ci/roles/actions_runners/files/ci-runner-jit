@@ -42,7 +42,7 @@ forge_login
 # A repository's runners are always in its organisation's default group.
 group_id=1
 if [ "$SCOPE" = org ]; then
-  group_id=$(api -H "$auth" "https://api.github.com/orgs/$ORG/actions/runner-groups?per_page=100" |
+  group_id=$(api -H "$auth" "$api_base/orgs/$ORG/actions/runner-groups?per_page=100" |
     jq -er --arg g "$GROUP" '.runner_groups[] | select(.name == $g) | .id')
 fi
 
@@ -52,10 +52,10 @@ fi
 # refuses is said and not fatal: the minting call then says whether the name
 # is free.
 free_name() {
-  api -H "$auth" "https://api.github.com/$base/actions/runners?per_page=100" |
+  api -H "$auth" "$api_base/$base/actions/runners?per_page=100" |
     jq -r --arg n "$name" '.runners[] | select(.name == $n) | .id' |
     while read -r old; do
-      if api -X DELETE -H "$auth" "https://api.github.com/$base/actions/runners/$old"; then
+      if api -X DELETE -H "$auth" "$api_base/$base/actions/runners/$old"; then
         echo "removed the stale registration $old of $name"
       else
         echo "the stale registration $old of $name could not be removed" >&2
@@ -76,7 +76,7 @@ for try in 1 2 3; do
   free_name || echo "ci-runner-jit: the registrations of $base could not be listed" >&2
   answer=$(curl -sS --max-time 30 -w '\n%{http_code}' -X POST -d "$body" -H "$auth" \
     -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
-    "https://api.github.com/$base/actions/runners/generate-jitconfig") || answer=
+    "$api_base/$base/actions/runners/generate-jitconfig") || answer=
   status=${answer##*$'\n'}
   if [ "$status" = 201 ]; then
     jit=$(printf '%s' "${answer%$'\n'*}" | jq -er .encoded_jit_config)
