@@ -7,9 +7,11 @@
 // (PLX-App/LoopbackPort), which needs docker compose.
 // An app's `build`, run by the repo's verb, leaves one directory that serves
 // the whole app wherever it lies, started as the standalone server, and is
-// what the build task's cache holds. The image built from that directory alone
-// holds it and nothing else, and becomes healthy under the app's compose file,
-// a stateful app migrated first from what the directory holds; that needs docker.
+// what the build task's cache holds; the server-actions key a job sets reaches
+// the build through Turbo and lies in that directory. The image built from that
+// directory alone holds it and nothing else, and becomes healthy under the app's
+// compose file, a stateful app migrated first from what the directory holds;
+// that needs docker.
 // The repo's `publish` pushes that image to a registry on loopback under
 // build-<hash> and the commit, and after a commit that changes no input of the
 // build only adds the new commit's tag to it; that needs docker too.
@@ -179,6 +181,16 @@ test('the build does not type-check, so a hit and a miss of one hash agree, and 
     rmSync(typo, { force: true });
     await sh('git', ['add', '-A'], repo);
   }
+});
+
+test("the job's server-actions key reaches the app's build through Turbo, and lies in the build output", async () => {
+  // Turbo hands the build NEXT_* by a list of its own, which no task of the repo names; without the key Next makes
+  // one per build. The key is no input of the hash, so the build is forced past the cache.
+  const key = randomBytes(32).toString('base64');
+  const force = ['exec', '--', './turbow', 'trusted', 'run', 'build', '--filter=@acme/stateless', '--force'];
+  assert.match(await sh('mise', force, repo, { NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: key }), /cache bypass/);
+  const manifest = join(output('stateless'), 'apps', 'stateless', '.next', 'server', 'server-reference-manifest.json');
+  assert.equal(JSON.parse(readFileSync(manifest, 'utf8')).encryptionKey, key);
 });
 
 test("an app's tests run by the repo's verb, and pass while it has none", async () => {
