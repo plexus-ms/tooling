@@ -206,6 +206,31 @@ test('a machine of another platform than Linux x64 is refused before any build, 
   assert.deepEqual(fake.held(), {});
 });
 
+test('Linux on another architecture than x64 is refused alike', () => {
+  const { root } = checkout();
+  const fake = fakeDocker(root);
+  const ran = plxCi(join(root, 'apps', 'website'), ['image'], fake.bin, { GITHUB_REPOSITORY: 'acme/web' }, [
+    'linux',
+    'arm64',
+  ]);
+  assert.equal(ran.status, 1);
+  assert.match(ran.stderr, /linux-arm64.*linux\/amd64/);
+  assert.deepEqual(builds(fake.calls()), []);
+  assert.deepEqual(fake.held(), {});
+});
+
+test('a run that only tags builds nothing, and so runs on any machine', () => {
+  const { root, sha } = checkout();
+  const fake = fakeDocker(root, { holds: [`ghcr.io/acme/website:build-${HASH}`] });
+  const ran = plxCi(join(root, 'apps', 'website'), ['image'], fake.bin, { GITHUB_REPOSITORY: 'acme/web' }, [
+    'darwin',
+    'arm64',
+  ]);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(ran.stdout, `ghcr.io/acme/website:${sha} (tagged)\n`);
+  assert.deepEqual(builds(fake.calls()), []);
+});
+
 test('a refused login is an error, never a missing image', () => {
   const { root } = checkout();
   const fake = fakeDocker(root, { refused: true });
