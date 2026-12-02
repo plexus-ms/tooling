@@ -20,11 +20,11 @@
 #               the host's network, on which it reaches what listens on the
 #               host's loopback, which takes no token there but where named:
 #               the BuildKit service, whose address it is told
-#               (BUILDKIT_HOST), the two cache servers, the registry pair
-#               where it runs and the Connect server where it runs; and the
-#               overlay's names, where the host has joined it. With
-#               actions_runners_connect, the Connect server's address and
-#               token (OP_CONNECT_HOST, OP_CONNECT_TOKEN), and so every
+#               (BUILDKIT_HOST), the two cache servers and the Connect server
+#               where it runs; and the overlay's names, where the host has
+#               joined it. With actions_runners_connect, the Connect
+#               server's address and token (OP_CONNECT_HOST,
+#               OP_CONNECT_TOKEN), and so every
 #               secret of the vault the Connect server serves, in a repo
 #               slot as in a delivery slot. And what its job brings: the
 #               forge's token for the job and the secrets the job reads
@@ -39,9 +39,8 @@
 # No slot holds a capability, which also keeps sudo, which the image grants,
 # from working; nor the Docker socket, since no job needs a daemon and the
 # socket would be root on this host; nor the App's key, the host vault's
-# token, a bucket's key or the registry's storage key, which are root's on
-# the host. Every slot holds its job's secrets in flight like any runner: one
-# host serves one tenant and runs nothing else (§ 1 PLX-Tenancy).
+# token or a bucket's key, which are root's on the host. Every slot holds its
+# job's secrets in flight like any runner: one host serves one tenant and runs nothing else (§ 1 PLX-Tenancy).
 #
 # A slot registers as <host>-<kind>-<n>, after the host's own name, with the
 # one label ci-<kind>, which is what a job asks for. Two hosts of one name
@@ -120,24 +119,6 @@ actions_runners_image_build: false
 actions_runners_app_client_id: ""
 actions_runners_app_private_key: ""
 
-# The registry pair, off unless asked for: the CNCF distribution registry on
-# 127.0.0.1:5000 against this week's bucket, read-write, and on :5001
-# against the previous week's, read-only, as a job elsewhere starts them
-# for itself (`plx-ci registry`, which finds them answering here and starts
-# nothing). The buckets are `<owner>-ci-registry-<YYYY-wWW>`; the
-# housekeeping creates this week's when it is missing and moves the pair to
-# the new buckets at the week change. Its storage key is not in the host's
-# vault: a run that asks for the pair brings it in its environment.
-actions_runners_registry: false
-actions_runners_registry_owner: "{{ actions_runners_org }}"
-actions_runners_registry_image: registry:2
-# The storage key (item bucket-registry of the CI vault), read and write on
-# the buckets plus creating them; root-only on the host, kept like the App's.
-actions_runners_registry_endpoint: "{{ lookup('env', 'REGISTRY_ENDPOINT') | default('', true) }}"
-actions_runners_registry_region: "{{ lookup('env', 'REGISTRY_REGION') | default('', true) }}"
-actions_runners_registry_access_key: "{{ lookup('env', 'REGISTRY_ACCESS_KEY') | default('', true) }}"
-actions_runners_registry_secret_key: "{{ lookup('env', 'REGISTRY_SECRET_KEY') | default('', true) }}"
-
 # The caches the repo slots share, bind-mounted into their containers
 # (ci-runner-slot), each safe for concurrent jobs:
 #
@@ -207,9 +188,9 @@ actions_runners_connect_uid: 999
 # network, and on the Docker bridge's gateway, which no slot uses.
 actions_runners_connect_port: 8080
 
-# Housekeeping, hourly: the registry pair onto this week's buckets, the
-# pinned image pulled, stopped containers, unused images and volumes removed;
-# fails when the root file system is fuller than this afterwards.
+# Housekeeping, hourly: the pinned image pulled, stopped containers, unused
+# images and volumes removed; fails when the root file system is fuller than
+# this afterwards.
 actions_runners_disk_alert_percent: 85
 
 # The BuildKit service (§ 8 PLX-Delivery): one buildkitd on the host, the

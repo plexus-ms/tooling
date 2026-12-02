@@ -62,7 +62,7 @@ test('no repo is given the CI playbook, its task, its group or its syntax check:
   }
 });
 
-test('no file holds anything of the registry pair or its question', async () => {
+test('no file holds anything of the candidate registry or its question', async () => {
   for (const ci_strategy of ['github', 'byom'] as const) {
     const result = await render({ ci_strategy, alerts_email: 'ops@acme.example' });
     for (const path of pathsOf(result))
