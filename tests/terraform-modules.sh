@@ -6,6 +6,10 @@
 #                                       validate, in each such module
 #   tests/terraform-modules.sh test     terraform test in each, which fails
 #                                       when no module has tests
+#   tests/terraform-modules.sh offline  check and test again with every
+#                                       connection to a registry refused,
+#                                       which holds that a module already set
+#                                       up needs no network
 #
 # No provider is configured with a token and nothing is created: the tests mock
 # the providers, and init only fetches their schemas, from the registry, into a
@@ -16,6 +20,13 @@ export TF_IN_AUTOMATION=1
 TF_PLUGIN_CACHE_DIR=${TF_PLUGIN_CACHE_DIR:-$PWD/node_modules/.cache/terraform-plugins}
 export TF_PLUGIN_CACHE_DIR
 mkdir -p "$TF_PLUGIN_CACHE_DIR"
+
+if [ "${1:-}" = offline ]; then
+  # A proxy that refuses everything: any call to a registry fails.
+  export HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9
+  "$0" check
+  exec "$0" test
+fi
 
 modules=
 for dir in terraform/*/; do
@@ -35,7 +46,7 @@ for module in $modules; do
       terraform -chdir="$module" test
       ;;
     *)
-      echo "usage: terraform-modules.sh check|test" >&2
+      echo "usage: terraform-modules.sh check|test|offline" >&2
       exit 2
       ;;
   esac

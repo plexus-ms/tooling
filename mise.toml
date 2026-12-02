@@ -176,7 +176,7 @@ env = { ANSIBLE_HOME = "{{config_root}}/.ansible", ANSIBLE_COLLECTIONS_PATH = "{
 depends = ["check-terraform"]
 description = "terraform test over every module under terraform/ that has tests, against a mocked provider: no machine, no token"
 hide = true
-run = 'tests/terraform-modules.sh test'
+run = ['tests/terraform-modules.sh test', 'tests/terraform-modules.sh offline']
 
 [tasks.check-requirements]
 depends = ["build"]
