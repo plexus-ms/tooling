@@ -193,3 +193,17 @@ test('the workflows call test, which runs check first, and only tasks the repo h
     }
   }
 });
+
+// --- the runner hosts of the tenant: Terraform, and the playbook only for a tenant in transition (§ 7.14, § 10.4) ---
+
+test('ci_playbook is asked of a tenant with runner hosts of its own, off for a new one', async () => {
+  assert.equal('ci_playbook' in (await render()).answers, false, 'not asked where CI runs on the forge');
+  assert.equal((await render({ ci_strategy: 'byom' })).answers.ci_playbook, false);
+  assert.equal((await render({ ci_strategy: 'byom', ci_playbook: true })).answers.ci_playbook, true);
+});
+
+test('a tenant on an old name of byom is taken to still run its runner host by playbook', async () => {
+  for (const ci_strategy of ['on-prem', 'hybrid'])
+    assert.equal((await render({ ci_strategy })).answers.ci_playbook, true, ci_strategy);
+  assert.equal((await render({ ci_strategy: 'on-prem', ci_playbook: false })).answers.ci_playbook, false);
+});
