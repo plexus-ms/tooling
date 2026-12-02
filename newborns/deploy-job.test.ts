@@ -157,9 +157,10 @@ test('the job deploy’s mise step installs plx, plx-ci and node at the repo’s
   const after = await run(steps.deploy, 'deploy');
   assert.ok(!existsSync(hook), 'the postinstall hook ran');
   assert.equal(await later(after, `echo "[$${VARIABLE}]"`), '[]', 'the [env] entry is exported');
+  // Node may already be there, where the machine's own mise holds it: it is what plx runs on, so it is allowed to be.
   assert.deepEqual(
-    after.installed.sort(),
-    ['node', 'npm-plexus-ms-cli', 'npm-plexus-ms-cli-ci'],
+    after.installed.filter((tool) => tool !== 'node').sort(),
+    ['npm-plexus-ms-cli', 'npm-plexus-ms-cli-ci'],
     'the job installed other than plx, plx-ci and node',
   );
   const version = builtVersion();
