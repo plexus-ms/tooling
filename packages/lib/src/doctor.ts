@@ -434,8 +434,22 @@ function markerConfig(repo: RepoFacts): string[] {
   return [
     ...versionOfRoot(repo),
     ...problems,
+    ...oldStrategyNames(sites),
     ...(repo.templates ? templateFindings(sites, repo.templates, repo.rootAnswers) : []),
   ];
+}
+
+/** Stays for the transition, with the old names in the repo templates; the issues labelled Contraction track its removal. */
+const OLD_STRATEGY_NAMES = ['on-prem', 'hybrid'];
+
+/** A line for each marker that answers `ci_strategy` with an old name of `byom`. */
+function oldStrategyNames(sites: readonly MarkerSite[]): string[] {
+  return sites.flatMap(({ dir, config }) => {
+    const answer = config?.answers.ci_strategy;
+    return typeof answer === 'string' && OLD_STRATEGY_NAMES.includes(answer)
+      ? [`${join(dir, MARKER_FILE)}: \`ci_strategy\` is \`${answer}\`, an old name of \`byom\`; answer \`byom\``]
+      : [];
+  });
 }
 
 function versionOfRoot(repo: RepoFacts): string[] {
