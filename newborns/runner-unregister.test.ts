@@ -477,7 +477,10 @@ describe('a runner host takes its runners off the forge before it is destroyed',
     await until('the command to end', exited, 60_000);
     assert.notEqual(await exitCode(), '0');
     const said = await printed();
-    assert.match(said, /^ci-runner-unregister: the forge's listing answered HTTP 500$/m);
+    assert.match(
+      said,
+      /^ci-runner-unregister: the forge's listing answered HTTP 500; no slot was stopped because of it$/m,
+    );
     assert.doesNotMatch(said, /stopped repo-1|still listed/);
     assert.deepEqual(await running(), ['repo-1']);
     assert.equal((await shellOnHost(`test -e /stand-in/busy/${NAME}-repo-1`)).ok, true);

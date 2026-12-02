@@ -79,27 +79,75 @@ unset_dropin() {
     systemctl daemon-reload
   fi
 }
-trap unset_dropin EXIT
+rows=$(mktemp)
+headers=$(mktemp)
+body=$(mktemp)
+trap 'rm -f "$rows" "$headers" "$body"; unset_dropin' EXIT
 if ! $hard; then
   mkdir -p "$(dirname "$dropin")"
   printf '[Service]\nRestart=no\n' >"$dropin"
   systemctl daemon-reload
 fi
 
-# The runners of this host the forge lists, "<id> <name> <busy>" each, from
-# every page: the listing is paginated, and the Link header names the next.
+# Writes the runners of this host the forge lists, "<id> <name> <busy>" each,
+# from every page, to the file $1: the listing is paginated, and the Link
+# header names the next page. Returns 0, or 2 where the forge answered 401 (the
+# installation token has expired), or 1 with `failed` saying what failed. The
+# failure is returned and never swallowed: a listing that fails is not a
+# listing of no runners.
 list_runners() {
-  local url="https://api.github.com/$base/actions/runners?per_page=100" body headers
-  body=$(mktemp)
-  headers=$(mktemp)
+  local url="$api_base/$base/actions/runners?per_page=100" code
+  : >"$1"
   while [ -n "$url" ]; do
-    api -H "$auth" -D "$headers" -o "$body" "$url"
+    code=$(api_code -H "$auth" --retry 3 -D "$headers" -o "$body" "$url")
+    case "$code" in
+      200) ;;
+      401) return 2 ;;
+      000)
+        failed="no answer from the forge listing the runners"
+        return 1
+        ;;
+      *)
+        failed="the forge's listing answered HTTP $code"
+        return 1
+        ;;
+    esac
     jq -r --arg h "$HOST" '.runners[] | select(.name | startswith($h + "-")) |
-      select(.name[($h | length) + 1:] | test("^(repo|delivery)-[0-9]+$")) | "\(.id) \(.name) \(.busy)"' "$body"
+      select(.name[($h | length) + 1:] | test("^(repo|delivery)-[0-9]+$")) | "\(.id) \(.name) \(.busy)"' "$body" >>"$1" || {
+      failed="the forge's listing is not what its documentation says"
+      return 1
+    }
     url=$(tr -d '\r' <"$headers" | grep -i '^link:' | tr ',' '\n' |
-      sed -n 's/.*<\(https:\/\/api\.github\.com\/[^>]*\)>; *rel="next".*/\1/p' || true)
+      sed -n 's/.*<\([^>]*\)>; *rel="next".*/\1/p' || true)
+    case "$url" in "$api_base"/* | '') ;; *) url= ;; esac
   done
-  rm -f "$body" "$headers"
+}
+
+# The installation token lasts an hour: a new login before it runs out, and
+# one more where the forge says it has.
+login() {
+  forge_login || {
+    say "logging in to the forge as the App failed" >&2
+    exit 1
+  }
+  logged_in=$SECONDS
+}
+# list_runners into the file $1, or the end of the command: a failed listing
+# stops nothing.
+look() {
+  local status=0
+  [ $((SECONDS - logged_in)) -lt 3000 ] || login
+  list_runners "$1" || status=$?
+  if [ "$status" = 2 ]; then
+    login
+    status=0
+    list_runners "$1" || status=$?
+  fi
+  [ "$status" = 0 ] || {
+    [ "$status" = 1 ] || failed="the forge answered 401 to a new login"
+    say "$failed; no slot was stopped because of it" >&2
+    exit 1
+  }
 }
 
 running() { [ "$(systemctl is-active "ci-runner@$1.service" || true)" = active ]; }
@@ -123,18 +171,18 @@ stop_others() {
   done
 }
 
-forge_login
+login
 removed=0
 tried=' '
 announced=
 first=true
 while :; do
-  rows=$(list_runners)
-  if $first && [ -z "$rows" ]; then say "the forge lists no runner of $HOST"; fi
+  look "$rows"
+  if $first && [ ! -s "$rows" ]; then say "the forge lists no runner of $HOST"; fi
   first=false
   waiting=' '
   acted=false
-  while read -r id name busy; do
+  while read -r id name busy <&3; do
     [ -n "${id:-}" ] || continue
     case "$tried" in *" $id "*) continue ;; esac
     slot=${name#"$HOST-"}
@@ -148,13 +196,13 @@ while :; do
     tried="$tried$id "
     acted=true
     systemctl stop "ci-runner@$slot.service"
-    if api -X DELETE -H "$auth" "https://api.github.com/$base/actions/runners/$id"; then
+    if api -X DELETE -H "$auth" "$api_base/$base/actions/runners/$id"; then
       removed=$((removed + 1))
       say "removed $name"
     else
       say "the forge refused to remove $name" >&2
     fi
-  done <<<"$rows"
+  done 3<"$rows"
   stop_others "$waiting"
   if [ "$waiting" != ' ' ]; then
     if [ "$waiting" != "$announced" ]; then
@@ -166,6 +214,6 @@ while :; do
   fi
   if ! $acted && ! $stopped; then break; fi
 done
-remaining=$(printf '%s' "$rows" | grep -c . || true)
+remaining=$(grep -c . "$rows" || true)
 say "$HOST: removed $removed, still listed $remaining"
 [ "$remaining" -eq 0 ]
