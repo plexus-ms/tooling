@@ -148,7 +148,7 @@ test('a generated file says its template lives in tooling', async () => {
     );
 });
 
-// --- the five verbs and the hooks (as repo-turbo has them) --------------------------------
+// --- the six verbs and the hooks (as repo-turbo has them) --------------------------------
 
 const SHAPES = [{}, { infrastructure: true, ci_strategy: 'hybrid' }, { ci_strategy: 'on-prem', ci_overlay: 'netbird' }];
 

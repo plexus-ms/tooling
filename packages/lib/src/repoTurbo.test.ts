@@ -173,7 +173,7 @@ test('no turbo input names an answers file', async () => {
   assert.doesNotMatch(textOf(await render(), 'turbo.json'), /answers/);
 });
 
-// The five verbs, the task graph and the hooks (§ 1 and § 6 of the decisions, PLX-Repo).
+// The six verbs, the task graph and the hooks (§ 1 and § 6 of the decisions, PLX-Repo).
 
 /** The tasks of a rendered `turbo.json`. */
 const turboOf = (result: Awaited<ReturnType<typeof render>>) =>

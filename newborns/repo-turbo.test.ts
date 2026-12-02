@@ -10,10 +10,10 @@
 // moves the hash of `test` and leaves the hash of `build`; the answer's major
 // moves `test` and `e2e` and nothing else. The pre-commit hook fixes a format
 // error and accepts the commit, and refuses it without `depends = "lint"`.
-// `mise e2e` works first in a fresh clone. A package repo also has what a release needs: a workspace
-// package with a pending changeset passes `test`, scoped to it by name, and
-// `changeset version` takes the changeset in, with a changelog that `check`
-// then accepts. Created by `plx new`; it needs the network (`mise install`,
+// `mise e2e` works first in a fresh clone. A package repo also has what a
+// release needs: a workspace package with a pending changeset passes `test`,
+// scoped to it by name, and `changeset version` takes the changeset in, with a
+// changelog that `check` then accepts. Created by `plx new`; it needs the network (`mise install`,
 // `pnpm add`).
 //
 //   mise run newborn          # every template
