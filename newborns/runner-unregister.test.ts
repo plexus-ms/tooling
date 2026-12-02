@@ -503,6 +503,22 @@ describe('a runner host takes its runners off the forge before it is destroyed',
     assert.equal(last(await printed()), 'ci-runner-unregister: runner-a: removed 2, still listed 0');
   });
 
+  test('an idle runner is removed before its slot is stopped: where the forge refuses because the runner has just taken a job, its slot is waited for and the job runs to its end', async () => {
+    await fresh();
+    await onHost('sh', '-c', `echo ${NAME}-repo-1 >/stand-in/race`);
+    await startInBackground();
+    await waitsFor('repo-1');
+    assert.deepEqual(await running(), ['repo-1']);
+    assert.equal((await shellOnHost(`test -e /stand-in/busy/${NAME}-repo-1`)).ok, true);
+    assert.equal(await exited(), false);
+    await onHost('rm', `/stand-in/jobs/${NAME}-repo-1`);
+    await until('the command to end', exited, 60_000);
+    assert.equal(await exitCode(), '0', await printed());
+    assert.equal(last(await printed()), 'ci-runner-unregister: runner-a: removed 2, still listed 0');
+    // The job ended by itself, not by a stop: its runner left no busy mark.
+    assert.equal((await shellOnHost(`test -e /stand-in/busy/${NAME}-repo-1`)).ok, false);
+  });
+
   for (const [keeps, what] of [
     [false, 'the forge drops it as the job ends'],
     [true, 'it stays listed as the job ends'],
