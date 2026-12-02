@@ -12,11 +12,8 @@
 "npm:@plexus-ms/cli-ci" = { version = "0.134.1", allow_low_downloads = true }
 # The vault's CLI, which load-secrets-action uses where it finds one.
 "aqua:1password/cli" = "2.42.0"
-# What jobs installed for themselves: gh for plx-update. exo stays for the
-# transition, for the sweep of the instances an earlier version launched; the
-# issues labelled Contraction track its removal.
+# What jobs installed for themselves: gh for plx-update.
 gh = "2.106.0"
-"github:exoscale/cli" = { version = "1.103.2", bin = "exo" }
 
 [settings]
 # Trust for a project's config is the content's, never automatic, never by CI
