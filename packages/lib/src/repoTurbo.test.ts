@@ -278,11 +278,16 @@ test('publish is never cached and waits for the build of its own project only, i
   );
 });
 
-test('publish is handed where the images go and the npmrc of private packages, which Turbo would hide, and hashes nothing', async () => {
-  // The forge's variables (GITHUB_*), Docker's and BuildKit's (DOCKER_*, BUILDKIT_*) and Next's (NEXT_*) pass by
-  // Turbo's own list; these two do not.
+test('publish is handed where the images go, the registry’s login, the npmrc and the key by name, and hashes nothing', async () => {
+  // IMAGE_PREFIX and NPM_CONFIG_USERCONFIG Turbo would hide. DOCKER_CONFIG and the key pass by Turbo's own list
+  // today, which its documentation does not name, so the task names them too.
   const { publish } = turboOf(await render());
-  assert.deepEqual(publish?.passThroughEnv, ['IMAGE_PREFIX', 'NPM_CONFIG_USERCONFIG']);
+  assert.deepEqual(publish?.passThroughEnv, [
+    'IMAGE_PREFIX',
+    'DOCKER_CONFIG',
+    'NPM_CONFIG_USERCONFIG',
+    'NEXT_SERVER_ACTIONS_ENCRYPTION_KEY',
+  ]);
   assert.equal(publish?.env, undefined);
 });
 
