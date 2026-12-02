@@ -24,11 +24,13 @@ const SHAPES: [template: 'repo-turbo' | 'repo-operations', answers: Answers][] =
   ['repo-operations', { ci_overlay: 'netbird', infrastructure: true, housekeeping: true, alerts_email: 'a@b.c' }],
 ];
 
-test('a marker answering on-prem or hybrid renders every file exactly as byom does, with updates beside it', async () => {
+test('a marker answering on-prem or hybrid renders every file exactly as byom does, the playbook of an operations repo kept, with updates beside it', async () => {
   for (const [template, answers] of SHAPES)
     for (const beside of [[], ['updates']]) {
       const names = [template, ...beside];
-      const byom = await renderBundled(names, { tenant: 'acme', ...answers, ci_strategy: 'byom' });
+      // An old name of an operations repo is taken to still run its runner host by playbook (ci_playbook).
+      const kept = template === 'repo-operations' ? { ci_playbook: true } : {};
+      const byom = await renderBundled(names, { tenant: 'acme', ...answers, ...kept, ci_strategy: 'byom' });
       assert.deepEqual(byom.errors, []);
       for (const ci_strategy of OLD_NAMES) {
         const old = await renderBundled(names, { tenant: 'acme', ...answers, ci_strategy });
