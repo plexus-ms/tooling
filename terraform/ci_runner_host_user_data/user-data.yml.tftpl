@@ -1,0 +1,39 @@
+#cloud-config
+# Rendered by terraform/ci_runner_host_user_data (Plexus): installs the
+# collections plexus.host and plexus.ci and runs plexus.ci.playbook on this
+# host, which does everything else.
+hostname: ${name}
+
+package_update: true
+packages: [ansible-core, git]
+
+write_files:
+  # The collections at the Plexus version, as an operations repo pins them.
+  - path: /etc/plexus-ci/requirements.yml
+    owner: root:root
+    permissions: "0644"
+    content: |
+      collections:
+        - name: https://github.com/plexus-ms/tooling.git#/ansible/host/
+          type: git
+          version: ${plexus_version}
+        - name: https://github.com/plexus-ms/tooling.git#/ansible/ci/
+          type: git
+          version: ${plexus_version}
+  # The playbook's values, as JSON, which keeps the flags booleans.
+  - path: /etc/plexus-ci/values.yml
+    owner: root:root
+    permissions: "0600"
+    content: |
+      ${values}
+  # The one secret. Kept, root-only, so that the playbook can be run again by
+  # hand on the host.
+  - path: /etc/plexus-ci/token.env
+    owner: root:root
+    permissions: "0600"
+    content: |
+      OP_SERVICE_ACCOUNT_TOKEN=${token}
+
+runcmd:
+  - [ansible-galaxy, collection, install, -r, /etc/plexus-ci/requirements.yml, -p, /usr/share/ansible/collections]
+  - [sh, -c, "set -a && . /etc/plexus-ci/token.env && set +a && exec ansible-playbook plexus.ci.playbook -e @/etc/plexus-ci/values.yml"]
