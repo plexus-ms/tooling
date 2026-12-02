@@ -165,14 +165,19 @@ after(async () => {
 let made = 0;
 
 /** A repo of `kind` made by the plx of `version`, committed and pushed to an origin of its own; its directory. */
-async function repoAt(version: string, kind: 'app' | 'operations'): Promise<string> {
+async function repoAt(version: string, kind: 'app' | 'operations', answers: string[] = []): Promise<string> {
   const [branch, templates] =
     kind === 'app' ? ['develop', ['repo-turbo', 'updates']] : ['main', ['repo-operations', 'updates']];
   made += 1;
   const name = `${kind}-${version}-${made}`;
   const dir = join(here, 'repos', name);
   const origin = join(here, 'origins', `${name}.git`);
-  await sh('node', [plxOf(version), 'new', dir, ...(templates as string[]), '-a', 'tenant=acme'], here, env);
+  await sh(
+    'node',
+    [plxOf(version), 'new', dir, ...(templates as string[]), '-a', 'tenant=acme', ...answers],
+    here,
+    env,
+  );
   await sh('git', ['init', '--bare', '--quiet', origin], here, env);
   await sh('git', ['checkout', '-q', '-B', branch as string], dir, env);
   await sh('git', ['remote', 'add', 'origin', origin], dir, env);
@@ -226,3 +231,24 @@ for (const kind of ['app', 'operations'] as const) {
     moved(await take(FIRST, await repoAt(FIRST, kind), SECOND), SECOND, FIRST);
   });
 }
+
+test(`operations: a repo of ${RELEASED} that lists a host in the group ci keeps the group, the mount and the task ci, and the update says why`, async () => {
+  const repo = await repoAt(RELEASED, 'operations', ['-a', 'ci_strategy=on-prem']);
+  const hosts = join(repo, 'inventory', 'hosts.yml');
+  writeFileSync(
+    hosts,
+    readFileSync(hosts, 'utf8').replace('ci:\n  hosts: {}', 'ci:\n  hosts:\n    runner-1.acme.example:'),
+  );
+  await git(repo, 'commit', '-q', '-am', 'a runner host in the group ci');
+  await sh('git', ['push', '-q', 'origin', 'main'], repo, env);
+  const taken = await take(FIRST, repo, FIRST);
+  assert.ok(taken.ok, taken.output);
+  assert.match(taken.read('inventory/hosts.yml'), /^ci:\n {2}hosts:\n {4}runner-1\.acme\.example:/m);
+  assert.match(taken.read('ci.yml'), /import_playbook: plexus\.ci\.playbook/);
+  assert.match(taken.read('mise.toml'), /^\[tasks\.ci\]$/m);
+  assert.match(taken.read('mise.toml'), /ansible-playbook --syntax-check ci\.yml/);
+  // The files that are new stand beside them, and the answer that keeps the old ones is named.
+  assert.match(taken.read('ci/main.tf'), /for_each\s+= var\.hosts/);
+  assert.match(taken.output, /the default of a question .* asks: ci_playbook: true/);
+  assert.match(taken.read('PLEXUS.md'), /^ci_playbook: true$/m);
+});
