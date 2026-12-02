@@ -341,7 +341,73 @@ test('the task ci-hosts runs the wrapper, and check holds the root to format and
   const hold = runOf(mise, 'check-ci-hosts');
   for (const step of ['fmt -check', 'init -backend=false', 'validate'])
     assert.match(hold, new RegExp(`terraform -chdir=ci ${step}`), step);
+  // init only where the root is not set up on disk, as tests/terraform-modules.sh does: a check offline passes.
+  assert.match(hold, /modules\.json[^\n]*\|\| terraform -chdir=ci init -backend=false/);
+  assert.doesNotMatch(hold, /^\s*'terraform -chdir=ci init/m, 'no unconditional init');
   const plain = textOf(await render(), 'mise.toml');
   assert.ok(!tasksOf(plain).includes('ci-hosts') && !tasksOf(plain).includes('check-ci-hosts'));
   assert.doesNotMatch(runOf(plain, 'check'), /ci-hosts/);
+});
+
+// --- what the root says of itself ---------------------------------------------------------
+
+const TEMPLATE = readFileSync(
+  join(import.meta.dirname, '..', '..', '..', 'templates', 'repo-operations', 'template.yml'),
+  'utf8',
+);
+
+test('the state’s header gives the true reasons: the only record of the hosts, a hash and no token, a plan file that holds it', async () => {
+  const backend = textOf(await render({ ci_strategy: 'byom' }), 'ci/backend.tf');
+  assert.match(backend, /only record of which hosts exist/);
+  assert.match(backend, /hash of each host's user-data, not the bootstrap token/);
+  assert.match(backend, /plan file[^\n]*holds the (bootstrap )?token in clear/);
+  assert.match(backend, /keep none/);
+  assert.doesNotMatch(backend, /state holds every host's user-data/);
+  assert.match(backend, /commit[^\n]*\.terraform\.lock\.hcl|\.terraform\.lock\.hcl[^\n]*committed/i);
+});
+
+test('the hosts file and the root say that a new version or an edit of defaults replaces every host, and that a host is unregistered first', async () => {
+  const result = await render({ ci_strategy: 'byom' });
+  for (const path of ['ci/hosts.auto.tfvars', 'ci/main.tf']) {
+    const text = textOf(result, path);
+    assert.match(text, /new Plexus version/, path);
+    assert.match(text, /`defaults`/, path);
+    assert.match(text, /replaces every host/, path);
+    assert.match(text, /`ci-runner-unregister`[^\n]*before any apply that removes or replaces/, path);
+  }
+});
+
+test('leaving byom removes the root’s files but not the hosts: the answer says to destroy them first', () => {
+  const help = /^ {2}ci_strategy:[\s\S]*?help: "([^"]*)"/m.exec(TEMPLATE)?.[1] ?? '';
+  assert.match(help, /ci\//);
+  assert.match(help, /ci-hosts/);
+  assert.match(help, /removes ci\/main\.tf but not the hosts[^"]*destroy them first/);
+  assert.doesNotMatch(help, /ci\.yml|plexus\.ci\.playbook|mount/, 'what byom renders now');
+});
+
+test('no rendered text cites the maintainers’ planning documents', async () => {
+  const pattern = /Plain pipeline|Decisions|§ \d+(\.\d+)? of the project/i;
+  assert.doesNotMatch(TEMPLATE, pattern);
+  for (const answers of [{}, { ci_strategy: 'byom' }, { ci_strategy: 'byom', infrastructure: true }]) {
+    const result = await render(answers);
+    for (const path of pathsOf(result)) assert.doesNotMatch(textOf(result, path), pattern, path);
+  }
+});
+
+test('no file of a render holds another tenant’s name or a token-shaped literal, whatever the file', async () => {
+  const result = await render({ ci_strategy: 'byom', infrastructure: true });
+  for (const path of pathsOf(result)) {
+    const text = textOf(result, path);
+    assert.doesNotMatch(text, /damage|planklar|arthroguess|optrace|vernier/i, path);
+    assert.doesNotMatch(text, /[A-Za-z0-9_+/=-]{64}/, `${path} holds a 64-character literal`);
+  }
+});
+
+test('the hosts and the defaults refuse an attribute the module does not take, naming it', async () => {
+  const variables = textOf(await render({ ci_strategy: 'byom' }), 'ci/variables.tf');
+  for (const name of ['defaults', 'hosts']) {
+    const block = new RegExp(`variable "${name}" \\{([\\s\\S]*?)\\n\\}`).exec(variables)?.[1] ?? '';
+    assert.match(block, /validation \{/, name);
+    assert.match(block, /error_message\s+= [^\n]*\$\{/, `${name}: the message names the keys`);
+  }
 });
