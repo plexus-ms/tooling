@@ -4,6 +4,7 @@ import { Context } from './context.ts';
 import {
   deployLegs,
   deploymentSlug,
+  environmentOf,
   parseInventoryFile,
   readDeployTargets,
   readInventory,
@@ -167,4 +168,12 @@ test('an app of the repo with a record and no target is neither a leg nor withou
     untargetedError(untargeted, 'production').message,
     /^pocket-id has a record in production in \/inv\/host_vars\/vm103\.yml, which names no plexus_deploy_target$/,
   );
+});
+
+test('the environment follows the branch on a push or a run by hand, and a given one stands in', () => {
+  assert.equal(environmentOf('push', 'main'), 'production');
+  assert.equal(environmentOf('workflow_dispatch', 'develop'), 'staging');
+  assert.equal(environmentOf('push', 'feature'), '');
+  assert.equal(environmentOf('pull_request', 'main'), '');
+  assert.equal(environmentOf('pull_request', '12/merge', 'staging'), 'staging');
 });
