@@ -15,7 +15,7 @@
 # .github/actions with their scripts, the image's ci-mise-install, the JS
 # actions those steps use (git for actions/checkout and changesets/action, op
 # for 1password/load-secrets-action, tar and gzip for actions/setup-node), and
-# what plx-ci and plx spawn there: plx-ci's setup, image and hybrid, and
+# what plx-ci and plx spawn there: plx-ci's setup and image, and
 # plx's deploy, deploy-targets, changeset and update.
 #
 #   ./tests/runner-image-commands.sh         every source is named in the Dockerfile's or mise.toml's text
@@ -48,7 +48,6 @@ pnpm               file corepack enable
 plx-ci             mise npm:@plexus-ms/cli-ci
 op                 mise aqua:1password/cli
 gh                 mise gh
-exo                mise github:exoscale/cli
 node               base
 npm                base
 npx                base

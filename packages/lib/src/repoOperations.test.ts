@@ -64,7 +64,7 @@ test('no repo is given the CI playbook, its task, its group or its syntax check:
 
 test('no file holds anything of the registry pair or its question', async () => {
   for (const ci_strategy of ['github', 'byom'] as const) {
-    const result = await render({ ci_strategy, alerts_email: 'ops@acme.example' });
+    const result = await render({ ci_strategy });
     for (const path of pathsOf(result))
       assert.doesNotMatch(
         textOf(result, path),
@@ -81,7 +81,6 @@ test('the answers are the questions’ defaults, and the org follows the tenant'
     infrastructure: false,
     ci_strategy: 'github',
     ci_overlay: 'none',
-    housekeeping: false,
   });
   const byom = await render({ ci_strategy: 'byom', github_org: 'acme-gh' });
   assert.equal(byom.answers.github_org, 'acme-gh');

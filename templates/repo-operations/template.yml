@@ -48,19 +48,6 @@ questions:
       - netbird
     default: none
 
-  # Stays for the transition of the consumers that have not migrated; the issues labelled Contraction track its
-  # removal.
-  housekeeping:
-    type: bool
-    help: "Does the operations repo mount the daily sweep of the throwaway instances that the pipelines of an earlier version launched (§ 8 PLX-Delivery)? For a tenant in transition, off by default; a repo that answered hybrid is taken to have it on"
-    default: "{{ ci_strategy == 'hybrid' }}"
-
-  alerts_email:
-    type: str
-    help: "The address the daily sweep mails when it removes an instance or a kept one is still there (empty: no mail); a fact, so an answer here and never a vault item"
-    default: ""
-    when: "{{ housekeeping }}"
-
 policies:
   # The marker is born once: its body is the repo's own prose, which an update would conflict with, and
   # its frontmatter is plx's.

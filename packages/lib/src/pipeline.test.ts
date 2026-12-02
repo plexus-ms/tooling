@@ -452,11 +452,10 @@ test('every action a template renders is pinned to a commit, its version in a co
     }
 });
 
-/** A size or a strategy that is gone, the first a text names; the sweep's own command aside. */
-const sized = (text: string) =>
-  /ci-small|ci-medium|ci-large|on-prem|hybrid/.exec(text.replaceAll('hybrid sweep-instances', ''))?.[0];
+/** A size or a strategy that is gone, the first a text names. */
+const sized = (text: string) => /ci-small|ci-medium|ci-large|on-prem|hybrid/.exec(text)?.[0];
 
-test('no workflow of this repo and none a template renders names a size, on-prem or hybrid, the sweep’s own command aside', () => {
+test('no workflow of this repo and none a template renders names a size, on-prem or hybrid', () => {
   for (const name of readdirSync(WORKFLOWS))
     assert.equal(sized(readFileSync(join(WORKFLOWS, name), 'utf8')), undefined, name);
   for (const { path, text } of renderedWorkflows()) assert.equal(sized(text), undefined, `${path}:\n${text}`);
@@ -514,10 +513,9 @@ const LABELS: Record<string, string> = {
   '_changeset.yml': 'ci-repo',
   '_deploy-targets.yml': 'ci-delivery',
   '_deploy.yml': 'ci-delivery',
-  '_housekeeping.yml': 'ci-delivery',
 };
 
-test('the workflows of this repo are its own three and the seven reusable ones package and operations repos call', () => {
+test('the workflows of this repo are its own three and the six reusable ones package and operations repos call', () => {
   assert.deepEqual(
     readdirSync(WORKFLOWS).sort(),
     [...Object.keys(LABELS), 'release.yml', 'runner-image.yml', 'test.yml'].sort(),
@@ -547,15 +545,6 @@ test('no reusable workflow takes a size or tooling of a ref, and _check.yml take
   const check = reusable('_check.yml').on.workflow_call;
   assert.deepEqual(Object.keys(check.inputs ?? {}), ['strategy', 'tasks', 'private-packages']);
   assert.equal(check.secrets, undefined);
-});
-
-test('the sweep runs wherever the operations repo mounts it, under either strategy', () => {
-  const steps = Object.values(reusable('_housekeeping.yml').jobs).flatMap((job) => job.steps ?? []);
-  assert.ok(
-    steps.some((s) => /hybrid sweep-instances/.test(s.run ?? '')),
-    'the sweep',
-  );
-  for (const step of steps) assert.doesNotMatch(step.if ?? '', /strategy/, what(step));
 });
 
 // The callers a template renders against the reusable workflows of this repo: actionlint reads a reusable workflow

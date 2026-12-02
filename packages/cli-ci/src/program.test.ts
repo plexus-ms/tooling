@@ -32,15 +32,10 @@ test('help lists the global options', () => {
     assert.match(help, new RegExp(flag));
 });
 
-test('the commands are setup, image and hybrid with the sweep alone; none takes a strategy', () => {
+test('the commands are setup and image; none takes a strategy', () => {
   const program = buildProgram();
   const names = program.commands.map((c) => c.name());
-  assert.deepEqual(names, ['setup', 'image', 'hybrid']);
+  assert.deepEqual(names, ['setup', 'image']);
   for (const command of program.commands)
     assert.ok(!command.options.some((o) => o.long === '--strategy'), `${command.name()} takes --strategy`);
-  const hybrid = program.commands.find((c) => c.name() === 'hybrid');
-  assert.deepEqual(
-    hybrid?.commands.map((c) => c.name()),
-    ['sweep-instances'],
-  );
 });
