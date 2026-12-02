@@ -53,6 +53,7 @@ test('render writes the tree beside the policies, and prints the result as JSON'
     assert.deepEqual(JSON.parse(run.stdout), {
       answers: { count: 3, fruit: 'pear' },
       unused: ['colour'],
+      unusedVariables: [],
       files: {
         'README.md': { template: 'basket', policy: 'merge' },
         'bin/count.sh': { template: 'basket', policy: 'merge' },
