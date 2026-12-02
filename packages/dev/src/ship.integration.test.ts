@@ -307,6 +307,12 @@ function templatesFor(version: string, root: string, carry = true): string {
         : {}),
       ...(template === 'app-nextjs' ? {} : { 'files/mise.toml.jinja': miseToml('{{ _plexus_version }}') }),
       ...(template === 'app-nextjs' && version === '0.1.0' ? { 'files/old.txt': 'old\n' } : {}),
+      // Only the checkout being cut: a render of it at any other version than the one being cut fails.
+      ...(carry
+        ? {}
+        : {
+            'files/version-guard.txt.jinja': `{% if _plexus_version != '${version}' %}{{ rendered_at_the_wrong_version }}{% endif %}ok\n`,
+          }),
     }) as Record<string, string>;
   for (const template of ['repo-turbo', 'app-nextjs', 'repo-operations']) {
     // The app's layout is born once, and the fixture's apps leave it out, as a route-group app does.
@@ -667,6 +673,10 @@ test('dry run previews both phases and the consumers in scratch clones, and chan
   for (const site of ['acme/web', 'acme/web/apps/site', 'acme/platform'])
     assert.ok(has(out, `✓ merged clean: ${site}`), `${site} merged clean`);
   assert.ok(has(out, '[dry-run] clean template-owned.txt'), 'preview shows the template-owned change');
+  assert.ok(
+    has(out, '[dry-run] clean version-guard.txt'),
+    'the preview renders the checkout at the version being cut, which the guard file checks',
+  );
   assert.ok(
     has(out, '[dry-run] clean mise.toml'),
     'the unreleased templates render at the version being cut: the pin moves',

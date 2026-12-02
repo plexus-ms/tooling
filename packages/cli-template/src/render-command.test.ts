@@ -251,6 +251,11 @@ test('a render that meets an undefined variable names it in its error', () => {
   const run = stamped();
   assert.equal(run.code, 3);
   assert.match(run.stderr, /plx-template: error: .*`_stamp`/);
+  assert.match(
+    run.stderr,
+    /`_stamp` not given; a template's variables are in the variables\.json beside its template\.yml/,
+    'the line says where the variable would come from',
+  );
   assert.equal(JSON.parse(run.stdout).errors[0].path, 'files/stamp.txt.jinja');
   assert.equal(stamped('{"_other": "7"}').code, 3);
 });
