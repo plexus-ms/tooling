@@ -57,6 +57,7 @@ postinstall = "if command -v hk >/dev/null; then hk install --mise; fi && npx co
 
 [env]
 _.path = ["{% raw %}{{config_root}}{% endraw %}/node_modules/.bin"]
+PLX_TURBO_CACHE_HOST = "{{ turbo_cache_host }}"
 # Turbo hashes these where a turbo.json declares them: the platform on an app's build only, and never in the
 # root's env or globalEnv, which would move the hash of every task; the major in the root's env of test and e2e.
 PLX_PLATFORM = "{% raw %}{{ os() }}-{{ arch() }}{% endraw %}"

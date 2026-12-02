@@ -79,6 +79,16 @@ questions:
       not in '0123456789' %}x{% endif %}{% endfor %}{% endfor %}{% endset %}{% if bad %}An exact version, major and
       minor, as in 18.6, or empty{% endif %}{% endif %}
 
+  turbo_cache_host:
+    type: str
+    help: "The runner host that serves the tenant's two Turbo remote caches on its overlay (§ 8 PLX-Delivery), by name or address, as in ci-cache.example.internal; empty: none, and the verbs run without a remote cache where no slot names its own"
+    default: ""
+    # A name or an IPv4 address as string tests, since the engine has no regex; turbow adds the scheme and the ports.
+    validator: >-
+      {% if turbo_cache_host %}{% set bad %}{% for c in turbo_cache_host %}{% if c not in
+      'abcdefghijklmnopqrstuvwxyz0123456789.-' %}x{% endif %}{% endfor %}{% endset %}{% if bad %}A host name or IPv4
+      address, as in ci-cache.example.internal, or empty{% endif %}{% endif %}
+
 policies:
   # The marker is born once: its body is the repo's own prose, which an update would conflict with, and
   # its frontmatter is plx's.
