@@ -93,6 +93,7 @@ import {
   update,
   updateRecursive,
   VERSIONED_REPOS,
+  writeVersionFiles,
 } from '@plexus-ms/lib';
 import { CURRENT, REUSED, templatesBefore } from '../../lib/src/testing/before.ts';
 import { pathsOf, renderBundled, textOf } from '../../lib/src/testing/bundled.ts';
@@ -2082,6 +2083,7 @@ test('update: a repo of the real templates whose version no longer asks a questi
   // The version the repo is on: this checkout's templates, with a question repo-turbo asks no more.
   const before = join(WS, 'before-templates');
   cpSync(templatesRoot(), before, { recursive: true });
+  writeVersionFiles(before, '0.1.0');
   const manifest = join(before, 'repo-turbo', 'template.yml');
   put(
     manifest,
