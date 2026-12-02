@@ -1,0 +1,42 @@
+#!/bin/sh
+# The Terraform modules under terraform/ that carry tests (tests/*.tftest.hcl),
+# held to the repo's checks by `mise check` and `mise test`:
+#
+#   tests/terraform-modules.sh check    terraform fmt -check, then init and
+#                                       validate, in each such module
+#   tests/terraform-modules.sh test     terraform test in each, which fails
+#                                       when no module has tests
+#
+# No provider is configured with a token and nothing is created: the tests mock
+# the providers, and init only fetches their schemas, from the registry, into a
+# plugin cache that every module and run shares.
+set -eu
+cd "$(dirname "$0")/.."
+export TF_IN_AUTOMATION=1
+TF_PLUGIN_CACHE_DIR=${TF_PLUGIN_CACHE_DIR:-$PWD/node_modules/.cache/terraform-plugins}
+export TF_PLUGIN_CACHE_DIR
+mkdir -p "$TF_PLUGIN_CACHE_DIR"
+
+modules=
+for dir in terraform/*/; do
+  ls "$dir"tests/*.tftest.hcl >/dev/null 2>&1 && modules="$modules ${dir%/}"
+done
+[ -n "$modules" ] || { echo "terraform-modules: no module under terraform/ has tests" >&2; exit 1; }
+
+for module in $modules; do
+  case ${1:-} in
+    check)
+      terraform fmt -check -recursive -diff "$module"
+      terraform -chdir="$module" init -backend=false -input=false >/dev/null
+      terraform -chdir="$module" validate
+      ;;
+    test)
+      terraform -chdir="$module" init -backend=false -input=false >/dev/null
+      terraform -chdir="$module" test
+      ;;
+    *)
+      echo "usage: terraform-modules.sh check|test" >&2
+      exit 2
+      ;;
+  esac
+done
