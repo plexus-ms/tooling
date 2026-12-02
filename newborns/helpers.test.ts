@@ -157,41 +157,25 @@ test('a command prints the same plain text whether or not the run has a terminal
   }
 });
 
-/** A workspace of the four published packages at `version`, and templates that pin the plx at the given versions. */
-function workspace(version: string, pins: Record<string, string>): string {
+/** A workspace of the four published packages at `version`. */
+function workspace(version: string): string {
   const dir = mkdtempSync(join(tmpdir(), 'plx-newborn-test-'));
   for (const name of ['cli-template', 'lib', 'cli', 'cli-ci']) {
     mkdirSync(join(dir, 'packages', name), { recursive: true });
     writeFileSync(join(dir, 'packages', name, 'package.json'), JSON.stringify({ name: `@plexus-ms/${name}`, version }));
   }
-  for (const [template, pin] of Object.entries(pins)) {
-    mkdirSync(join(dir, 'templates', template, 'files'), { recursive: true });
-    writeFileSync(
-      join(dir, 'templates', template, 'files', 'mise.toml.jinja'),
-      `[tools]\n"npm:@plexus-ms/cli" = { version = "${pin}", allow_low_downloads = true }\n`,
-    );
-  }
   return dir;
 }
 
-test('the workspace builds the version its templates pin, or the newborn says which template does not', () => {
-  const agree = workspace('0.5.0', { 'repo-turbo': '0.5.0', 'repo-operations': '0.5.0' });
-  const apart = workspace('0.5.0', { 'repo-turbo': '0.5.0', 'repo-operations': '0.4.0' });
-  try {
-    assert.equal(builtVersion(agree), '0.5.0');
-    assert.throws(
-      () => builtVersion(apart),
-      /the packages of this workspace are 0\.5\.0, and the templates pin another plx:\n {2}templates\/repo-operations\/files\/mise\.toml\.jinja pins 0\.4\.0\n/,
-    );
-  } finally {
-    rmSync(agree, { recursive: true, force: true });
-    rmSync(apart, { recursive: true, force: true });
-  }
-  const skew = workspace('0.5.0', {});
+test('the workspace builds the version of its packages, or the newborn says which one is apart', () => {
+  const agree = workspace('0.5.0');
+  const skew = workspace('0.5.0');
   writeFileSync(join(skew, 'packages/lib/package.json'), JSON.stringify({ name: '@plexus-ms/lib', version: '0.4.0' }));
   try {
+    assert.equal(builtVersion(agree), '0.5.0');
     assert.throws(() => builtVersion(skew), /@plexus-ms\/lib is 0\.4\.0 and @plexus-ms\/cli-template is 0\.5\.0/);
   } finally {
+    rmSync(agree, { recursive: true, force: true });
     rmSync(skew, { recursive: true, force: true });
   }
 });

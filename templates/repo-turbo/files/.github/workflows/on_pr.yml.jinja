@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   test:
-    uses: plexus-ms/tooling/.github/workflows/_check.yml@0.134.1
+    uses: plexus-ms/tooling/.github/workflows/_check.yml@{% endraw %}{{ _plexus_version }}{% raw %}
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}' }}
       tasks: test{% endraw %}{% if private_packages_scope %}
@@ -47,7 +47,7 @@ jobs:
 {% endraw %}{% if 'updates' in _templates %}{% raw %}
   changeset:
     if: ${{ startsWith(github.head_ref, 'renovate/') }}
-    uses: plexus-ms/tooling/.github/workflows/_changeset.yml@0.134.1
+    uses: plexus-ms/tooling/.github/workflows/_changeset.yml@{% endraw %}{{ _plexus_version }}{% raw %}
     with:
       gh-client-id: ${{ vars.GH_CLIENT_ID }}
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}' }}

@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   housekeeping:
-    uses: plexus-ms/tooling/.github/workflows/_housekeeping.yml@0.134.1
+    uses: plexus-ms/tooling/.github/workflows/_housekeeping.yml@{% endraw %}{{ _plexus_version }}{% raw %}
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}' }}
       dry-run: ${{ inputs.dry_run || false }}

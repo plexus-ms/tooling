@@ -206,3 +206,23 @@ test("from the registry: a version it lacks fails with npm's error lines, not on
     return true;
   });
 });
+
+// What it runs is this workspace's plx-template, which reads the variables from the template directory; the
+// released one of an older version, which passes only answers, is tried by newborns/update-released.test.ts.
+test("another version's plx-template renders the variables its templates carry, and is given only the answers", async () => {
+  const stamped = {
+    manifest: 'name: stamp\n',
+    variables: { _plexus_version: '0.1.0' },
+    files: { 'stamp.txt.jinja': 'at {{ _plexus_version }}\n', 'plain.txt': 'plain\n' },
+  };
+  const fetched = templatesAt(scratch.fresh('fetched'), { stamp: stamped });
+  const templates = await templatesOf(quietContext(), '0.1.0', {
+    plxVersion: '0.2.0',
+    scratch: scratch.fresh('work'),
+    fetch: async () => ({ plxTemplate: PLX_TEMPLATE, templates: fetched }),
+  });
+  const result = await templates.render?.(['stamp'], {});
+  assert.deepEqual(result?.errors, []);
+  assert.equal(new TextDecoder().decode(result?.rendered?.tree.get('stamp.txt')?.bytes), 'at 0.1.0\n');
+  assert.deepEqual(result?.rendered?.answers, {}, 'the version is no answer');
+});

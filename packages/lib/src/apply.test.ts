@@ -333,7 +333,7 @@ test('planSync takes an old side that arrived rendered, with its policies', asyn
     ]),
     answers: { fruit: 'apple', count: 3 },
   };
-  const plan = await planSync(quietContext(), repo, templates, [
+  const plan = await planSync(quietContext(), repo, { old: { root: templates }, new: { root: templates } }, [
     { dir: '.', old: rendered, new: { templates: ['basket'], answers: { fruit: 'pear' } } },
   ]);
   assert.deepEqual(plan.sites[0]?.report, [
@@ -718,7 +718,7 @@ test('apply says it works from the top of the repo when it was given a directory
 test('planSync renders the root first, whatever order the sites are given in', async () => {
   const { repo, templates } = fixture({ 'apps/x/PLEXUS.md': EMPTY });
   const none = { templates: [], answers: {} };
-  const plan = await planSync(quietContext(), repo, templates, [
+  const plan = await planSync(quietContext(), repo, { old: { root: templates }, new: { root: templates } }, [
     { dir: 'apps/x', old: none, new: { templates: ['app'], answers: {} } },
     { dir: '.', old: none, new: { templates: ['owner'], answers: {} } },
   ]);
@@ -753,4 +753,26 @@ test('apply refuses a root default for a key that a nested marker answers althou
   });
   write(repo, { 'PLEXUS.md': marker(`version: ${VERSION}\ntemplates: [basket, lidroot]\nfruit: apple\n`) });
   await assert.rejects(apply(quietContext(), options(repo, templates)), /apps\/x\/PLEXUS\.md answers it already/);
+});
+
+test('apply renders both sides with the variables its templates carry', async () => {
+  const stamped = {
+    manifest: ['name: stamped', 'questions:', '  fruit:', '    type: str', ''].join('\n'),
+    files: { 'list.txt.jinja': '{{ fruit }}s at {{ _plexus_version }}\n' },
+  };
+  const templates = templatesAt(scratch.fresh('templates'), {
+    stamped: { ...stamped, variables: { _plexus_version: VERSION } },
+  });
+  const repo = repoWith(scratch.fresh('repo'), {
+    'PLEXUS.md': marker(`version: ${VERSION}\ntemplates: [stamped]\nfruit: apple\n`),
+    'list.txt': `apples at ${VERSION}\n`,
+  });
+  write(repo, { 'PLEXUS.md': marker(`version: ${VERSION}\ntemplates: [stamped]\nfruit: pear\n`) });
+  const applied = await apply(quietContext(), options(repo, templates));
+  assert.equal(applied.applied, true);
+  assert.equal(
+    text(repo, 'list.txt'),
+    `pears at ${VERSION}\n`,
+    'the line that moves holds the version it was rendered at',
+  );
 });
