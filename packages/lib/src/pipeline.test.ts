@@ -141,13 +141,14 @@ test('on_push deploys after the job repo, in a job of its own: checkout, mise, s
     assert.deepEqual(stepsOf(deploy), [
       'actions/checkout',
       'jdx/mise-action',
+      `mise use -g node@24 'npm:@plexus-ms/cli[allow_low_downloads=true]@${CURRENT}' 'npm:@plexus-ms/cli-ci[allow_low_downloads=true]@${CURRENT}'`,
       'plx-ci setup deploy --overlay none',
       'actions/checkout',
       'plx deploy --inventory operations/inventory',
     ]);
-    assert.equal(deploy?.steps?.[2]?.id, 'setup');
+    assert.equal(deploy?.steps?.[3]?.id, 'setup');
     // The tenant's operations repo, with the token that setup minted for it alone.
-    assert.deepEqual(deploy?.steps?.[3]?.with, {
+    assert.deepEqual(deploy?.steps?.[4]?.with, {
       repository: '${{ github.repository_owner }}/operations',
       token: '${{ steps.setup.outputs.operations-token }}',
       path: 'operations',
@@ -237,7 +238,7 @@ test('the job repo’s setup is handed the job’s own token, for the forge’s 
   const workflows = await appRepo();
   for (const name of APP)
     assert.equal(workflows[name].workflow.jobs.repo?.steps?.[2]?.env?.GITHUB_TOKEN, '${{ github.token }}', name);
-  assert.equal(workflows.on_push.workflow.jobs.deploy?.steps?.[2]?.env?.GITHUB_TOKEN, undefined);
+  assert.equal(workflows.on_push.workflow.jobs.deploy?.steps?.[3]?.env?.GITHUB_TOKEN, undefined);
 });
 
 test('the server-actions key reaches the build and publish steps alone, from the setup step’s output', async () => {
@@ -253,7 +254,12 @@ test('the server-actions key reaches the build and publish steps alone, from the
       assert.equal(workflow.env, undefined, name);
       const keyed: string[] = [];
       for (const job of Object.values(workflow.jobs)) {
-        assert.equal(job.env, undefined, name);
+        // The one job-level environment is the job deploy's ignoring of the repo's mise config, which holds no key.
+        assert.equal(
+          Object.keys(job.env ?? {}).join(),
+          job === workflow.jobs.deploy ? 'MISE_IGNORED_CONFIG_PATHS' : '',
+          name,
+        );
         for (const step of job.steps ?? []) {
           if (!JSON.stringify(step.env ?? {}).includes('SERVER_ACTIONS')) continue;
           assert.deepEqual(step.env, {
@@ -318,7 +324,7 @@ test('setup takes the overlay and the private packages from the answers, and a j
       assert.equal(steps.filter((s) => s.run === leave.run).length, turbo_cache_host ? 1 : 0, name);
     }
     const deploy = workflows.on_push.workflow.jobs.deploy?.steps ?? [];
-    assert.equal(deploy[2]?.run, 'plx-ci setup deploy --overlay netbird');
+    assert.equal(deploy[3]?.run, 'plx-ci setup deploy --overlay netbird');
     assert.deepEqual(deploy.at(-1), leave);
   }
   for (const name of APP) assert.doesNotMatch((await appRepo())[name].text, /netbird/, name);
@@ -368,6 +374,7 @@ test('a step of an app repo’s workflows is one command, and the only expressio
       runner(ci_strategy, 'ci-delivery'),
       "${{ runner.environment == 'github-hosted' }}",
       '${{ github.ref }}',
+      '${{ github.workspace }}',
       '${{ github.token }}',
       '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}',
       '${{ steps.setup.outputs.server-actions-key }}',

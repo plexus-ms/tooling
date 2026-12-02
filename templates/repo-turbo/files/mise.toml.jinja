@@ -33,7 +33,7 @@ monorepo_root = true
 config_roots = [{% if not publishes_packages %}"apps/*", {% endif %}"packages/*"]
 
 [tools]
-node = "24"
+node = "{{ node_version }}"
 hk = "latest"
 # The plx pins are written with each Plexus version, never by the update bot (§ 1 PLX-Updates);
 # allow_low_downloads only waives npm's young-package heuristics.
