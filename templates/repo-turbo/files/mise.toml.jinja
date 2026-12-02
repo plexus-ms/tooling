@@ -129,6 +129,25 @@ run = '''
 ./turbow trusted run e2e ${dir:+--filter="...{./$dir}"}
 '''
 
+[tasks.publish]
+{%- if publishes_packages %}
+depends = ["install"]
+description = "Publish the packages that carry a pending release: changeset publish; a name is accepted and ignored, it applies to every package"
+usage = 'arg "[name]" hide=#true'
+# What a package repo publishes is its packages. It neither builds nor tests: the pipeline's order does.
+run = 'pnpm exec changeset publish'
+{%- else %}
+depends = ["install"]
+description = "Publish what the repo ships: the publish script of each app or package, after its own build, never cached"
+{{ name_arg("publish") }}
+# Each project's own publish script puts its artifact in a registry; a project without one publishes nothing. Turbo
+# runs it after the build of the same project, and no other verb runs.
+run = '''
+{{ scoped("publish") }}
+./turbow trusted run publish ${dir:+--filter="{./$dir}"}
+'''
+{%- endif %}
+
 [tasks.install]
 description = "Install and wire up project dependencies"
 hide = true

@@ -1,15 +1,16 @@
 // A newborn repo of the Turborepo template, born as a repo is with updates
-// beside its template, passes its own four verdicts (`check`, `test`, `build`,
-// `e2e`) in each shape that changes what is generated: an app repo, a package
-// repo, each also with the tenant's private packages, an app repo also with
-// display versions, and one repo with the answer `postgres`, which installs
-// the binary and shows its version. `check`, `build` and `test` scope to an
-// app or a package by name with what it depends on, `e2e` with what depends on
-// it, and each refuses an unknown name. Editing a test file moves the hash of
-// `test` and leaves the hash of `build`; the answer's major moves `test` and
-// `e2e` and nothing else. The pre-commit hook fixes a format error and accepts
-// the commit, and refuses it without `depends = "lint"`. `mise e2e` works first
-// in a fresh clone. A package repo also has what a release needs: a workspace
+// beside its template, passes its own five verdicts (`check`, `test`, `build`,
+// `e2e`, `publish`) in each shape that changes what is generated: an app repo,
+// a package repo, each also with the tenant's private packages, an app repo
+// also with display versions, and one repo with the answer `postgres`, which
+// installs the binary and shows its version. `check`, `build` and `test` scope
+// to an app or a package by name with what it depends on, `e2e` with what
+// depends on it, and each refuses an unknown name; `publish` runs an app's
+// publish script after its own build and no other verb. Editing a test file
+// moves the hash of `test` and leaves the hash of `build`; the answer's major
+// moves `test` and `e2e` and nothing else. The pre-commit hook fixes a format
+// error and accepts the commit, and refuses it without `depends = "lint"`.
+// `mise e2e` works first in a fresh clone. A package repo also has what a release needs: a workspace
 // package with a pending changeset passes `test`, scoped to it by name, and
 // `changeset version` takes the changeset in, with a changelog that `check`
 // then accepts. Created by `plx new`; it needs the network (`mise install`,
