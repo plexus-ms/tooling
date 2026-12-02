@@ -39,7 +39,7 @@ async function newborn(name: string, answers: Record<string, string> = {}): Prom
 const read = (dir: string, file: string) => readFileSync(join(dir, file), 'utf8');
 
 /** The verbs a repo answers with a verdict, each from the checkout as it is. */
-const VERDICTS = ['check', 'test', 'build', 'e2e'];
+const VERDICTS = ['check', 'test', 'build', 'e2e', 'publish'];
 
 async function passesItsVerbs(dir: string, name: string): Promise<void> {
   for (const verb of VERDICTS) await pass(dir, name, verb);
@@ -112,6 +112,43 @@ describe('an app repo', () => {
       assert.match(unknown.output, /no app or package demo-none/, `${verb} says why`);
     }
   });
+});
+
+test('publish runs the publish of an app after its build, never cached, and no other verb', async () => {
+  const dir = await newborn('publishing-app');
+  put(dir, {
+    'apps/shipped/package.json': {
+      name: 'shipped',
+      version: '0.0.0',
+      private: true,
+      scripts: {
+        build: 'echo build-ran apps/shipped',
+        check: 'echo check-ran apps/shipped',
+        test: 'echo test-ran apps/shipped',
+        e2e: 'echo e2e-ran apps/shipped',
+        publish: 'echo publish-ran apps/shipped',
+      },
+    },
+    'apps/other/package.json': {
+      name: 'other',
+      version: '0.0.0',
+      private: true,
+      scripts: { build: 'echo build-ran apps/other', publish: 'echo publish-ran apps/other' },
+    },
+  });
+  await relock(dir);
+  for (const again of [1, 2]) {
+    const ran = await mise(dir, 'publish', 'shipped');
+    assert.ok(ran.ok, ran.output);
+    assert.match(
+      ran.output,
+      /build-ran apps\/shipped[\s\S]*publish-ran apps\/shipped/,
+      `its build, then it (${again})`,
+    );
+    assert.doesNotMatch(ran.output, /(check|test|e2e)-ran|apps\/other/, 'no other verb, no other app');
+  }
+  const all = await mise(dir, 'publish');
+  assert.match(all.output, /publish-ran apps\/other/, 'without a name, every project');
 });
 
 test('in a repo with one app, editing a test file moves the hash of test and leaves the hash of build', async () => {
