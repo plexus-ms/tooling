@@ -148,15 +148,15 @@ test('a generated file says its template lives in tooling', async () => {
     );
 });
 
-// --- the five verbs and the hooks (as repo-turbo has them) --------------------------------
+// --- the six verbs and the hooks (as repo-turbo has them) --------------------------------
 
 const SHAPES = [{}, { infrastructure: true, ci_strategy: 'hybrid' }, { ci_strategy: 'on-prem', ci_overlay: 'netbird' }];
 
-test('a repo has the five verbs as root tasks, each taking an optional name, and no verify', async () => {
+test('a repo has the six verbs as root tasks, each taking an optional name, and no verify', async () => {
   for (const answers of SHAPES) {
     const mise = textOf(await render(answers), 'mise.toml');
     const tasks = tasksOf(mise);
-    for (const verb of ['dev', 'build', 'check', 'test', 'e2e']) {
+    for (const verb of ['dev', 'build', 'check', 'test', 'e2e', 'publish']) {
       assert.ok(tasks.includes(verb), `${verb} ${JSON.stringify(answers)}`);
       assert.match(taskOf(mise, verb), /^usage = .*\[name\]/m, verb);
     }
@@ -171,9 +171,10 @@ test('no rendered file mentions verify', async () => {
   }
 });
 
-test('dev, build and e2e are no-ops that pass; test runs check first and then has nothing to run', async () => {
+test('dev, build, e2e and publish are no-ops that pass; test runs check first and then has nothing to run', async () => {
   const mise = textOf(await render(), 'mise.toml');
-  for (const verb of ['dev', 'build', 'e2e']) assert.match(runOf(mise, verb), /^run = 'echo "\w+: nothing/, verb);
+  for (const verb of ['dev', 'build', 'e2e', 'publish'])
+    assert.match(runOf(mise, verb), /^run = 'echo "\w+: nothing/, verb);
   assert.match(runOf(mise, 'test'), /^run = \[\s*'mise run check',\s*'echo "test: nothing/);
   assert.doesNotMatch(runOf(mise, 'e2e'), /mise run/, 'e2e runs alone');
 });

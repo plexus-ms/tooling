@@ -56,11 +56,12 @@
 // apply` renders; otherwise the three are skipped and a hint says why (the
 // version against the pin is reported beside, as before).
 //
-// The repo's verbs are the five of VERBS, root mise tasks: PLX-Repo/Verbs
+// The repo's verbs are the six of VERBS, root mise tasks: PLX-Repo/Verbs
 // reports each that is missing, and a task `verify`, which no repo has any
 // more, with the tasks that replace it. Only the names of the tasks are read,
 // never what a task runs: the order of the gates (`check`, `test`, `build`,
-// `e2e`) is kept by the tasks, and no check reads it. PLX-Repo/Hooks is
+// `e2e`, `publish`) is kept by the mise tasks and the workflows, and no check
+// reads it. PLX-Repo/Hooks is
 // existence only in the same way: `hk.pkl` wires a pre-commit and a pre-push
 // hook (`hooksWired`), and what either runs is not read.
 //
@@ -168,6 +169,7 @@ const VERBS: Readonly<Record<string, string>> = {
   check: "add one that runs the repo's static checks",
   test: "add one that runs `check` and then the repo's tests",
   e2e: NO_USE,
+  publish: NO_USE,
 };
 
 function repoMarker(repo: RepoFacts): string[] {
