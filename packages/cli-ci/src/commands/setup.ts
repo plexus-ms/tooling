@@ -20,23 +20,28 @@
 //                 which is no secret and is not masked, and
 //                 github-app/private-key; on a forge runner with `--overlay
 //                 netbird`, also netbird/setup-key
+//      A key pasted into a one-line field gets its lines back, and each of
+//      them is masked as it is restored.
 //   2. deploy: mint a token of the tenant's GitHub App that may read the
 //      operations repo (`--operations-repo`, default `operations`) and
 //      nothing else, and mask it. The App's key never leaves this process.
+//      Where GitHub refuses the App (401) or finds it not installed on the
+//      operations repo (404), the job fails in one line naming the App's
+//      client ID and the repo.
 //   3. Say how the vault was read.
 //   4. repo: log the job in to the forge's image registry with its own token
 //      (GITHUB_TOKEN as GITHUB_ACTOR), in a Docker config of the job's own
 //      under RUNNER_TEMP, which crane and buildx read; with
 //      `--private-packages`, to the forge's package registry too, in a
-//      user-level npmrc there.
+//      user-level npmrc there. Each file is 0600 in a directory 0700.
 //      deploy: start an SSH agent on a socket under RUNNER_TEMP and add the
-//      deploy key, its lines restored where it was pasted into a one-line
-//      field.
+//      deploy key.
 //   5. On a forge runner, where step 1 read a setup key: join the overlay as
-//      an ephemeral peer, and wait until the cache host resolves (repo) or
-//      the network map names a peer (deploy). A repo job that cannot join
-//      goes on without the remote cache and warns on the run; a deploy job
-//      fails.
+//      an ephemeral peer named `ci-<run id>-<job>`, and wait until the cache
+//      host resolves (repo) or the network map names a peer (deploy, whose
+//      key reaches the app hosts and not the cache host). A repo job that
+//      cannot join goes on without the remote cache and warns on the run; a
+//      deploy job fails.
 //   6. Hand later steps what they need. As outputs of the step:
 //        repo     server-actions-key, for the build and publish steps alone
 //        deploy   operations-token, for the checkout of the operations repo
@@ -46,7 +51,7 @@
 //      PLX_TURBO_TRUSTED_TOKEN where step 1 read them; SSH_AUTH_SOCK. No
 //      secret of the vault is a variable of the job but the two cache tokens.
 //
-// Under --dry-run it reads and masks, mints no token, and writes and starts
+// Under --dry-run it reads and masks, calls no API, and writes and starts
 // nothing. Exit code 1 where a read, the token or a deploy job's join fails.
 //
 //   plx-ci setup repo --overlay netbird --private-packages

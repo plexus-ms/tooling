@@ -1,7 +1,7 @@
 // What `plx-ci setup` does for a job (commands/setup.ts states the steps).
 import { createSign } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { type Context, detailOf, orAbsent, type Plan, run, write } from '@plexus-ms/lib';
 import { need, ownerOf } from '../commands/shared.ts';
 import type { Overlay } from './strategy.ts';
@@ -63,25 +63,23 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
     // The forge masks its token, not the token encoded.
     const auth = Buffer.from(`${need('GITHUB_ACTOR', env)}:${token}`).toString('base64');
     mask(ctx, auth);
-    plan.push(
-      run('mkdir', ['-p', docker]),
-      write(join(docker, 'config.json'), `${JSON.stringify({ auths: { [IMAGE_REGISTRY]: { auth } } })}\n`),
-    );
+    plan.push(...login(join(docker, 'config.json'), `${JSON.stringify({ auths: { [IMAGE_REGISTRY]: { auth } } })}\n`));
     variables.DOCKER_CONFIG = docker;
     if (options.privatePackages) {
-      const npmrc = join(temp, 'npmrc');
-      plan.push(write(npmrc, `//${PACKAGE_REGISTRY}/:_authToken=${token}\n`));
+      const npmrc = join(temp, 'npm', 'npmrc');
+      plan.push(...login(npmrc, `//${PACKAGE_REGISTRY}/:_authToken=${token}\n`));
       variables.NPM_CONFIG_USERCONFIG = npmrc;
     }
   } else {
-    const sshKey = keyLines(await vault.read(`op://${vaultName}/deploy-ssh/private key?ssh-format=openssh`));
+    const sshKey = keyLines(ctx, await vault.read(`op://${vaultName}/deploy-ssh/private key?ssh-format=openssh`));
     const clientId = await vault.read(`op://${vaultName}/github-app/client-id`, { secret: false });
-    const appKey = keyLines(await vault.read(`op://${vaultName}/github-app/private-key`));
+    const appKey = keyLines(ctx, await vault.read(`op://${vaultName}/github-app/private-key`));
     const operations = options.operationsRepo || 'operations';
     const token = await operationsToken(ctx, {
       api: env.GITHUB_API_URL || 'https://api.github.com',
       owner,
       repo: operations,
+      clientId,
       jwt: jwtOf(clientId, appKey),
     });
     if (token) outputs['operations-token'] = token;
@@ -102,7 +100,12 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
   await ctx.apply(plan);
   if (setupKey) {
     try {
-      await joinOverlay(ctx, { setupKey, hostname: `ci-${need('GITHUB_RUN_ID', env)}`, waitFor: cacheHost });
+      // The cache host is the repo job's to reach; a deploy job's key reaches the app hosts alone.
+      await joinOverlay(ctx, {
+        setupKey,
+        hostname: `ci-${need('GITHUB_RUN_ID', env)}-${options.job}`,
+        waitFor: options.job === 'repo' ? cacheHost : undefined,
+      });
       outputs.joined = 'true';
     } catch (error) {
       // The cache spares work and is never a reason to fail: the verbs run without it, as turbow says.
@@ -177,17 +180,25 @@ function hand(ctx: Context, what: string, file: () => string, values: Record<str
   }
 }
 
+/** A login of the job's own: `content` at `path`, 0600 in a directory 0700, so that no other user reads it. */
+function login(path: string, content: string): Plan {
+  return [run('mkdir', ['-p', '-m', '700', dirname(path)]), write(path, content), run('chmod', ['600', path])];
+}
+
 /**
  * A PEM key with its line breaks: a key pasted into a one-line field of the
  * vault arrives with spaces in their place, which neither ssh-add nor a signer
- * takes. Ends with a newline, which ssh-add needs.
+ * takes. Ends with a newline, which ssh-add needs. Masked line by line as it
+ * is returned, since the vault masked the key as one line: whatever prints the
+ * key later, at any verbosity, prints it masked.
  */
-function keyLines(key: string): string {
+function keyLines(ctx: Context, key: string): string {
   const k = key.trim();
   const pasted = /^(-----BEGIN [A-Z0-9 ]+-----) *(.*?) *(-----END [A-Z0-9 ]+-----)$/.exec(k);
-  if (k.includes('\n') || !pasted) return `${k}\n`;
-  const [, begin = '', body = '', end = ''] = pasted;
-  return `${[begin, ...body.split(/ +/), end].join('\n')}\n`;
+  const [, begin = '', body = '', end = ''] = pasted ?? [];
+  const lines = k.includes('\n') || !pasted ? `${k}\n` : `${[begin, ...body.split(/ +/), end].join('\n')}\n`;
+  mask(ctx, lines);
+  return lines;
 }
 
 /**
@@ -205,22 +216,32 @@ function jwtOf(clientId: string, key: string): string {
 
 /**
  * A token of the App's installation that may read `repo` and nothing else,
- * masked as soon as it exists; undefined under --dry-run, which mints none.
+ * masked as soon as it exists; undefined under --dry-run, which calls nothing.
  * The App's key stays in this process: the job is handed the token alone,
- * which expires within the hour.
+ * which expires within the hour. A call GitHub answers with an error fails in
+ * one line that names the App by its client ID and the repo, never the JWT.
  */
 async function operationsToken(
   ctx: Context,
-  { api, owner, repo, jwt }: { api: string; owner: string; repo: string; jwt: string },
+  { api, owner, repo, clientId, jwt }: { api: string; owner: string; repo: string; clientId: string; jwt: string },
 ): Promise<string | undefined> {
+  if (ctx.dryRun) return undefined;
   mask(ctx, jwt);
+  const app = `the tenant’s GitHub App (client ID ${clientId})`;
   const call = async (method: string, path: string, body?: unknown) => {
     const out = await ctx.read('curl', ['-K', '-'], { input: curlConfig(method, `${api}${path}`, jwt, body) });
-    return JSON.parse(out) as { id?: number; token?: string };
+    const status = Number(out.slice(out.lastIndexOf('\n') + 1));
+    const answer = parsed(out.slice(0, out.lastIndexOf('\n'))) as { id?: number; token?: string; message?: string };
+    if (status >= 200 && status < 300) return answer;
+    const says = `GitHub answered ${status}${answer.message ? `, ${answer.message}` : ''}`.replace(/\s+/g, ' ');
+    if (status === 401)
+      throw new Error(
+        `GitHub refused ${app} for ${owner}/${repo}: its private key and client ID do not belong together, or the runner’s clock is off (${says})`,
+      );
+    if (status === 404) throw new Error(`${app} is not installed on ${owner}/${repo}, or may not read it (${says})`);
+    throw new Error(`${method} ${path} for ${app} on ${owner}/${repo} failed (${says})`);
   };
   const { id } = await call('GET', `/repos/${owner}/${repo}/installation`);
-  if (!id) throw new Error(`the tenant’s App is not installed on ${owner}/${repo}`);
-  if (ctx.dryRun) return undefined;
   const { token } = await call('POST', `/app/installations/${id}/access_tokens`, {
     repositories: [repo],
     permissions: { contents: 'read' },
@@ -230,17 +251,30 @@ async function operationsToken(
   return token;
 }
 
-/** A request for `curl -K -`: the credential on stdin, never on argv, where a process listing would show it. */
+/** An answer's JSON, or nothing where a proxy in between answered with a page of its own. */
+function parsed(body: string): unknown {
+  try {
+    return JSON.parse(body);
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * A request for `curl -K -`: the credential on stdin, never on argv, where a
+ * process listing would show it. The answer's body, then a line with its HTTP
+ * status, which a caller reads to say what failed.
+ */
 function curlConfig(method: string, url: string, bearer: string, body?: unknown): string {
   const lines = [
     `url = "${url}"`,
     `request = "${method}"`,
-    'fail-with-body',
     'silent',
     'show-error',
     `header = "Authorization: Bearer ${bearer}"`,
     'header = "Accept: application/vnd.github+json"',
     'header = "X-GitHub-Api-Version: 2026-03-10"',
+    'write-out = "\\n%{http_code}"',
   ];
   if (body !== undefined) lines.push(`data = ${JSON.stringify(JSON.stringify(body))}`);
   return `${lines.join('\n')}\n`;
