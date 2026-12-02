@@ -52,7 +52,10 @@ cat "$file"
  * /stand-in: fail-list (every listing answers 500); for a name on a line of
  * refuse, a removal is refused (422); of ghost, the runner is gone (404); of
  * hangup, nothing answers; of race, the runner has just taken a job, so that
- * the removal is refused. Control paths: /__reset, /__add {base, names},
+ * the removal is refused; of malformed, a listing answers with a body that is
+ * no list of runners; of fail-page-2, the second page of a listing answers
+ * 500; of foreign-link, the Link of a first page names a page elsewhere.
+ * Control paths: /__reset, /__add {base, names},
  * /__state, /__expire, and /__ended {name}, which is the forge dropping the
  * registration of a runner whose job has ended.
  */
@@ -102,6 +105,8 @@ class Api(http.server.BaseHTTPRequestHandler):
             if base is None: return self.answer(404, {})
             if not self.authorized(): return self.answer(401, {})
             if os.path.exists("/stand-in/fail-list"): return self.answer(500, {})
+            if os.path.exists("/stand-in/malformed"): return self.answer(200, {"total_count": 1, "runners": "none"})
+            if os.path.exists("/stand-in/fail-page-2") and query.get("page", ["1"])[0] == "2": return self.answer(500, {})
             per_page = min(int(query.get("per_page", ["30"])[0]), 100)
             page = int(query.get("page", ["1"])[0])
             every = sorted(RUNNERS.get(base, []), key=lambda r: r["id"])
@@ -109,6 +114,7 @@ class Api(http.server.BaseHTTPRequestHandler):
             headers = {}
             if page * per_page < len(every):
                 headers["Link"] = '<https://api.github.com/%s/actions/runners?per_page=%d&page=%d>; rel="next"' % (base, per_page, page + 1)
+                if os.path.exists("/stand-in/foreign-link"): headers["Link"] = '<https://elsewhere.example/%s/actions/runners?per_page=%d&page=%d>; rel="next"' % (base, per_page, page + 1)
             return self.answer(200, {"total_count": len(every), "runners": [
                 {"id": r["id"], "name": r["name"], "os": "linux", "status": "online",
                  "busy": os.path.exists("/stand-in/busy/" + r["name"]),
@@ -323,7 +329,7 @@ after(async () => {
   // What the stand-ins made as root in the shared directory, which the test's own user could not remove.
   if (host)
     await shellOnHost(
-      'rm -rf /stand-in/jobs /stand-in/busy /stand-in/refuse /stand-in/keep /stand-in/fail-list /stand-in/race /stand-in/ghost /stand-in/hangup',
+      'rm -rf /stand-in/jobs /stand-in/busy /stand-in/refuse /stand-in/keep /stand-in/fail-list /stand-in/malformed /stand-in/fail-page-2 /stand-in/foreign-link /stand-in/race /stand-in/ghost /stand-in/hangup',
     );
   if (host) await tryRun('docker', ['rm', '-f', '-v', host], here);
   await close();
@@ -354,7 +360,7 @@ async function running() {
  */
 async function fresh(others: string[] = OTHERS, base = ORG) {
   await shellOnHost(
-    'systemctl stop "ci-runner@*"; rm -rf /stand-in/jobs /stand-in/busy /stand-in/refuse /stand-in/keep /stand-in/fail-list /stand-in/race /stand-in/ghost /stand-in/hangup; mkdir -p /stand-in/jobs /stand-in/busy',
+    'systemctl stop "ci-runner@*"; rm -rf /stand-in/jobs /stand-in/busy /stand-in/refuse /stand-in/keep /stand-in/fail-list /stand-in/malformed /stand-in/fail-page-2 /stand-in/foreign-link /stand-in/race /stand-in/ghost /stand-in/hangup; mkdir -p /stand-in/jobs /stand-in/busy',
   );
   await forge('/__reset', {});
   await forge('/__add', { base, names: others });
@@ -559,6 +565,61 @@ describe('a runner host takes its runners off the forge before it is destroyed',
     assert.match(ran.output, /^ci-runner-unregister: the forge has no runner runner-a-repo-2 to remove \(HTTP 404\)$/m);
     assert.match(ran.output, /^ci-runner-unregister: no answer from the forge removing runner-a-delivery-1$/m);
     assert.equal(last(ran.output), 'ci-runner-unregister: runner-a: removed 0, still listed 2', ran.output);
+  });
+
+  test('a listing that is no list of runners is an error, as a failed one is: the job runs on', async () => {
+    await fresh();
+    await jobOnRepo1();
+    await startInBackground();
+    await waitsFor('repo-1');
+    await onHost('touch', '/stand-in/malformed');
+    await until('the command to end', exited, 60_000);
+    assert.notEqual(await exitCode(), '0');
+    assert.match(await printed(), /^ci-runner-unregister: the forge's listing is not what its documentation says; /m);
+    assert.doesNotMatch(await printed(), /still listed/);
+    assert.deepEqual(await running(), ['repo-1']);
+    await onHost('rm', '-f', '/stand-in/malformed', `/stand-in/jobs/${NAME}-repo-1`);
+  });
+
+  test('a page of the listing that fails after the first is an error: the command has stopped no slot and exits non-zero', async () => {
+    const crowd = Array.from({ length: 120 }, (_, n) => `runner-c-repo-${n}`);
+    await fresh([...crowd, ...OTHERS]);
+    await onHost('touch', '/stand-in/fail-page-2');
+    const ran = await unregister();
+    assert.equal(ran.ok, false, ran.output);
+    assert.match(ran.output, /^ci-runner-unregister: the forge's listing answered HTTP 500; /m);
+    assert.doesNotMatch(ran.output, /still listed|stopped (repo|delivery)/);
+    assert.deepEqual((await running()).sort(), [...SLOTS].sort());
+  });
+
+  test('a new login that fails during the wait is an error: nothing is stopped and the job runs on', async () => {
+    await fresh();
+    await jobOnRepo1();
+    await startInBackground();
+    await waitsFor('repo-1');
+    await onHost('mv', '/etc/ci-runner/app.pem', '/etc/ci-runner/app.pem.away');
+    try {
+      await forge('/__expire', {});
+      await until('the command to end', exited, 60_000);
+    } finally {
+      await onHost('mv', '/etc/ci-runner/app.pem.away', '/etc/ci-runner/app.pem');
+    }
+    assert.notEqual(await exitCode(), '0');
+    assert.match(await printed(), /^ci-runner-unregister: logging in to the forge as the App failed$/m);
+    assert.doesNotMatch(await printed(), /answered 401|stopped|still listed/);
+    assert.deepEqual(await running(), ['repo-1']);
+    await onHost('rm', `/stand-in/jobs/${NAME}-repo-1`);
+  });
+
+  test('a refusal for a runner that is busy while its slot is not running is given up, not waited for', async () => {
+    await fresh();
+    // The slot is down and its runner is still listed, as after a reboot of a host.
+    await onHost('systemctl', 'stop', unit('repo-1'));
+    await onHost('sh', '-c', `echo ${NAME}-repo-1 >/stand-in/race`);
+    const ran = await tryRun('docker', ['exec', host, 'env', 'POLL=1', 'ci-runner-unregister'], here, {}, 30_000);
+    assert.equal(ran.ok, false, ran.output);
+    assert.doesNotMatch(ran.output, /waiting for/);
+    assert.equal(last(ran.output), 'ci-runner-unregister: runner-a: removed 2, still listed 1', ran.output);
   });
 
   for (const [keeps, what] of [
