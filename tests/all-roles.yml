@@ -4,6 +4,7 @@
   hosts: all
   roles:
     - plexus.ci.actions_runners
+    - plexus.ci.turbo_cache
     - plexus.host.alloy
     - plexus.host.base
     - plexus.host.docker
