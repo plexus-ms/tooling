@@ -1,0 +1,70 @@
+---
+# The provider's metadata addresses closed to every sender on the host but
+# cloud-init's units (defaults: actions_runners_metadata_addresses). A table
+# of its own, a fragment of the host firewall, so that nftables.service loads
+# it at boot, before cloud-init's first unit starts (the drop-in below), and
+# every load replaces it whole. Its set holds the cgroups of the units whose
+# names begin with `cloud-`; systemd adds each as the unit starts and removes
+# it as the unit ends (NFTSet=), and ignores a set it cannot fill, so a
+# cloud-init without the table runs as before. A socket in such a cgroup, or
+# below it, is matched at level 2 of the cgroup tree (system.slice/<unit>).
+# Runs after the firewall role, whose load empties the set.
+- name: Write the metadata rule
+  ansible.builtin.include_role:
+    name: plexus.host.firewall
+    tasks_from: fragment
+  vars:
+    firewall_fragment_name: ci-metadata
+    firewall_fragment_rules: |
+      table inet ci_metadata
+      delete table inet ci_metadata
+      table inet ci_metadata {
+          set cloud_init {
+              type cgroupsv2
+          }
+          chain output {
+              type filter hook output priority filter; policy accept;
+      {% for address in actions_runners_metadata_addresses %}
+              {{ 'ip6' if ':' in address else 'ip' }} daddr {{ address }} socket cgroupv2 level 2 @cloud_init accept
+              {{ 'ip6' if ':' in address else 'ip' }} daddr {{ address }} drop
+      {% endfor %}
+          }
+          chain forward {
+              type filter hook forward priority filter; policy accept;
+      {% for address in actions_runners_metadata_addresses %}
+              {{ 'ip6' if ':' in address else 'ip' }} daddr {{ address }} drop
+      {% endfor %}
+          }
+      }
+
+# A prefix drop-in, which systemd applies to every unit named cloud-*.service.
+- name: Create the drop-in directory of cloud-init's units
+  ansible.builtin.file:
+    path: /etc/systemd/system/cloud-.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Put cloud-init's units into the set
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/cloud-.service.d/ci-metadata.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Written by plexus.ci.actions_runners: the metadata addresses admit the
+      # sockets of cloud-init's units alone, which start after the rule loads.
+      [Unit]
+      After=nftables.service
+
+      [Service]
+      NFTSet=cgroup:inet:ci_metadata:cloud_init
+
+# On every run, not from a handler: a reload puts the units running now
+# into the set, the one that runs this playbook on a first boot among them,
+# after the load above emptied it.
+- name: Fill the set with the running units of cloud-init
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  changed_when: false

@@ -1,0 +1,70 @@
+---
+# What the role needs of the host before anyone else changes it: the values
+# checked, and the jobs' user, which takes the image's uid before an admin
+# can (plexus.ci.playbook runs this before iam). Changes nothing but that
+# user.
+- name: Require where the slots register
+  ansible.builtin.assert:
+    that:
+      - actions_runners_scope in ['repo', 'org']
+      - actions_runners_scope != 'repo' or actions_runners_repo is match('^[^/]+/[^/]+$')
+      - actions_runners_scope != 'org' or actions_runners_org | length > 0
+    fail_msg: >-
+      actions_runners_scope is `org` with actions_runners_org (and
+      actions_runners_runner_group), or `repo` with actions_runners_repo as owner/name.
+    quiet: true
+
+- name: Refuse slots by size
+  ansible.builtin.assert:
+    that: actions_runners_slots.keys() | intersect(['small', 'medium', 'large']) | length == 0
+    fail_msg: >-
+      actions_runners_slots are by kind, repo and delivery; the sizes small, medium and large are refused.
+    quiet: true
+
+- name: Require the slots by kind
+  ansible.builtin.assert:
+    that:
+      - actions_runners_slots.keys() | difference(['repo', 'delivery']) | length == 0
+      - actions_runners_slots.values() | select('mapping') | list | length == actions_runners_slots | length
+    fail_msg: >-
+      actions_runners_slots maps the kinds repo and delivery to
+      `{ count: <n>, memory: <limit> }`, e.g. `repo: { count: 2, memory: 8g }`.
+    quiet: true
+
+- name: Read the account and the group that have the image's uid
+  ansible.builtin.command:
+    cmd: getent {{ item }} {{ actions_runners_runner_uid }}
+  loop: [passwd, group]
+  register: actions_runners_uid_owners
+  changed_when: false
+  failed_when: actions_runners_uid_owners.rc not in [0, 2]
+  check_mode: false
+
+- name: Require the image's uid free for the jobs' user
+  ansible.builtin.assert:
+    that: owners | reject('match', '^ci-runner:') | list | length == 0
+    fail_msg: >-
+      uid {{ actions_runners_runner_uid }}, the runner image's, is taken on this host
+      ({{ owners | reject('match', '^ci-runner:') | map('regex_replace', ':.*', '') | join(', ') }});
+      the jobs' user ci-runner needs it.
+    quiet: true
+  vars:
+    owners: "{{ actions_runners_uid_owners.results | map(attribute='stdout') | select | list }}"
+
+# The image's user runner, as the host knows it: the caches are its, and no
+# admin's.
+- name: Create the jobs' group
+  ansible.builtin.group:
+    name: ci-runner
+    gid: "{{ actions_runners_runner_uid }}"
+    system: true
+
+- name: Create the jobs' user
+  ansible.builtin.user:
+    name: ci-runner
+    uid: "{{ actions_runners_runner_uid }}"
+    group: ci-runner
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin

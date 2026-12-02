@@ -29,8 +29,8 @@
     fail_msg: >-
       The host has no storage key for the registry pair and the run brought
       none: REGISTRY_ENDPOINT, REGISTRY_REGION, REGISTRY_ACCESS_KEY and
-      REGISTRY_SECRET_KEY, from the CI vault's item bucket-registry through
-      secrets.env; or actions_runners_registry false.
+      REGISTRY_SECRET_KEY, from the CI vault's item bucket-registry; or
+      actions_runners_registry false.
 
 - name: Write the pair's owner and image
   ansible.builtin.copy:
