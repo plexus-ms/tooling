@@ -179,17 +179,43 @@ test('the mise step is the action pinned by the template, with its cache on the 
     }
 });
 
-test('the job deploy’s mise step installs plx, plx-ci and the node they run on, and neither the repo’s hooks nor its [env] run there', async () => {
+/** The version the render of this test is at: the Plexus version of the templates, which only the job deploy names. */
+const VERSION = '7.8.9';
+
+test('the job deploy reads no mise.toml of the repo: its config paths are ignored and its tools are given by version in one step', async () => {
   for (const answers of SHAPES) {
-    const mise = (await appRepo(answers)).on_push.workflow.jobs.deploy?.steps?.[1];
-    assert.deepEqual(mise?.with, {
-      cache: "${{ runner.environment == 'github-hosted' }}",
-      install_args: 'node npm:@plexus-ms/cli npm:@plexus-ms/cli-ci',
-      monorepo: false,
-    });
-    // mise's own switches, set for this step alone: nothing of the repo's mise.toml but its pins is read into the job.
-    assert.deepEqual(mise?.env, { MISE_NO_HOOKS: '1', MISE_NO_ENV: '1' });
+    const result = await renderBundled(['repo-turbo'], { tenant: 'acme', ...answers }, VERSION);
+    assert.deepEqual(result.errors, []);
+    const deploy = (parse(textOf(result, '.github/workflows/on_push.yml')) as Workflow).jobs.deploy;
+    // Job-level, so that every step of the job, the later ones through mise's shims too, ignores the checkout's config.
+    assert.deepEqual(deploy?.env, { MISE_IGNORED_CONFIG_PATHS: '${{ github.workspace }}' });
+    // The action sets mise up and installs nothing: what it would install is read from the repo's config.
+    assert.equal(deploy?.steps?.[1]?.uses, 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92');
+    assert.deepEqual(deploy?.steps?.[1]?.with, { install: false, cache: false });
+    assert.equal(deploy?.steps?.[1]?.env, undefined);
+    // node at the version the repo's own mise.toml gets from the same variable, plx and plx-ci at the Plexus version.
+    const node = /^node = "([^"]+)"$/m.exec(textOf(result, 'mise.toml'))?.[1];
+    assert.ok(node, 'mise.toml pins node');
+    const tool = (name: string) => `'npm:@plexus-ms/${name}[allow_low_downloads=true]@${VERSION}'`;
+    assert.equal(deploy?.steps?.[2]?.run, `mise use -g node@${node} ${tool('cli')} ${tool('cli-ci')}`);
+    assert.deepEqual(
+      stepsOf(deploy)
+        .slice(0, 3)
+        .map((step) => step.split(' ').slice(0, 2).join(' ')),
+      ['actions/checkout', 'jdx/mise-action', 'mise use'],
+    );
+    // Said where it is read: no step of the job carries the old switches.
+    for (const step of deploy?.steps ?? []) assert.doesNotMatch(JSON.stringify(step), /MISE_NO_|monorepo/);
   }
+});
+
+test('the Plexus version is named in the job deploy of on_push and in no other workflow of an app repo', async () => {
+  const result = await renderBundled(['repo-turbo'], { tenant: 'acme', ci_strategy: 'byom' }, VERSION);
+  for (const name of ['on_commit', 'on_pr'] as const)
+    assert.ok(!textOf(result, `.github/workflows/${name}.yml`).includes(VERSION), name);
+  const push = textOf(result, '.github/workflows/on_push.yml');
+  assert.equal(push.split(VERSION).length - 1, 2, 'plx and plx-ci, in one line');
+  assert.doesNotMatch(push, /plexus-ms\/tooling/);
 });
 
 test('setup alone is handed the service account token where the repo answers ci_service_account, and no workflow mentions it where it does not', async () => {
@@ -377,7 +403,7 @@ test.before(async () => {
   updates = await readTree(join(templatesRoot(), 'updates'));
 });
 
-test('no workflow of an app repo names plexus-ms/tooling or a Plexus version, whatever the answers', () => {
+test('no workflow of an app repo names plexus-ms/tooling, and only on_push, in its job deploy, a Plexus version, whatever the answers', () => {
   const shapes = distinct({ ...CHOICES['repo-turbo'], publishes_packages: [false] }, (answers: Answers) =>
     renderAt([repoTurbo], answers),
   );
@@ -386,7 +412,7 @@ test('no workflow of an app repo names plexus-ms/tooling or a Plexus version, wh
     for (const name of APP) {
       const text = textOf(result, `.github/workflows/${name}.yml`);
       assert.doesNotMatch(text, /plexus-ms\/tooling/, `${name} ${JSON.stringify(answers)}`);
-      assert.ok(!text.includes(CURRENT), `${name} carries ${CURRENT}`);
+      assert.equal(text.includes(CURRENT), name === 'on_push', `${name} and ${CURRENT}`);
     }
 });
 
@@ -494,7 +520,11 @@ test('each reusable workflow takes github or byom and asks for the forge’s run
     const workflow = reusable(name);
     const strategy = workflow.on.workflow_call.inputs?.strategy;
     assert.equal(strategy?.default, 'github', name);
-    assert.match(strategy?.description ?? '', /`github`, the forge's runners;\s+`byom`, a (repo|delivery) slot/, name);
+    assert.match(
+      strategy?.description ?? '',
+      new RegExp(`\`github\`, the forge's runners;\\s+\`byom\`, a ${label.replace('ci-', '')} slot`),
+      name,
+    );
     for (const [job, { 'runs-on': runsOn }] of Object.entries(workflow.jobs))
       assert.equal(runsOn, `\${{ inputs.strategy == 'github' && 'ubuntu-latest' || '${label}' }}`, `${name} ${job}`);
   }
