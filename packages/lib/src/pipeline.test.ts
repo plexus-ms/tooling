@@ -170,9 +170,26 @@ test('the mise step is the action pinned by the template, with its cache on the 
     for (const job of Object.values(workflows[name].workflow.jobs)) {
       const mise = job.steps?.[1];
       assert.equal(mise?.uses, 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92', name);
-      assert.deepEqual(mise?.with, { cache: "${{ runner.environment == 'github-hosted' }}" }, name);
       assert.equal(mise?.if, undefined, name);
+      // The job repo installs the repo's whole mise.toml; the job deploy's step is the next test's.
+      if (job !== workflows[name].workflow.jobs.deploy) {
+        assert.deepEqual(mise?.with, { cache: "${{ runner.environment == 'github-hosted' }}" }, name);
+        assert.equal(mise?.env, undefined, name);
+      }
     }
+});
+
+test('the job deploy’s mise step installs plx, plx-ci and the node they run on, and neither the repo’s hooks nor its [env] run there', async () => {
+  for (const answers of SHAPES) {
+    const mise = (await appRepo(answers)).on_push.workflow.jobs.deploy?.steps?.[1];
+    assert.deepEqual(mise?.with, {
+      cache: "${{ runner.environment == 'github-hosted' }}",
+      install_args: 'node npm:@plexus-ms/cli npm:@plexus-ms/cli-ci',
+      monorepo: false,
+    });
+    // mise's own switches, set for this step alone: nothing of the repo's mise.toml but its pins is read into the job.
+    assert.deepEqual(mise?.env, { MISE_NO_HOOKS: '1', MISE_NO_ENV: '1' });
+  }
 });
 
 test('setup alone is handed the service account token where the repo answers ci_service_account, and no workflow mentions it where it does not', async () => {
