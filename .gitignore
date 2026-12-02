@@ -13,3 +13,6 @@ dist
 
 # ansible
 .ansible/
+
+# terraform
+.terraform/

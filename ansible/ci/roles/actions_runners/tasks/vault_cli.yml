@@ -1,0 +1,51 @@
+---
+# The vault's CLI, `op`, where the host lacks it: the playbook reads the
+# host's vault with it, and nothing before the playbook has to install it. It
+# comes from the vendor's apt repository, signed by the key this role ships
+# (files/1password-signing-key.asc, fingerprint 3FEF 9748 469A DBE1 5DA7 CA80
+# AC2D 6274 2012 EA22). The playbook includes this file after the jobs' group
+# and user exist and before the first read of the vault, in that order for a
+# reason: the package creates a group of its own at the first free id from
+# 1000, which on a host whose first user sits at 1000 is the jobs' id
+# (actions_runners_runner_uid), and the guard of host.yml refuses to run on a
+# host where that id is taken. A host that has `op` already, installed by
+# hand or stood in for in a test, is left alone.
+- name: Look for the vault's CLI
+  ansible.builtin.command:
+    cmd: sh -c 'command -v op'
+  register: actions_runners_vault_cli
+  changed_when: false
+  # dash gives 127 for a command it does not find, bash 1: any other code than 0 is no.
+  failed_when: false
+  check_mode: false
+
+- name: The vendor's signing key for the vault's CLI
+  ansible.builtin.copy:
+    src: 1password-signing-key.asc
+    dest: /usr/share/keyrings/1password-archive-keyring.asc
+    owner: root
+    group: root
+    mode: "0644"
+  when: actions_runners_vault_cli.rc != 0
+
+# The repository is the vendor's amd64 one: runner hosts are amd64 (§ 6.7 PLX).
+- name: The vendor's apt repository for the vault's CLI
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/1password.sources
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      Types: deb
+      URIs: https://downloads.1password.com/linux/debian/amd64
+      Suites: stable
+      Components: main
+      Signed-By: /usr/share/keyrings/1password-archive-keyring.asc
+  when: actions_runners_vault_cli.rc != 0
+
+- name: Install the vault's CLI
+  ansible.builtin.apt:
+    name: 1password-cli
+    state: present
+    update_cache: true
+  when: actions_runners_vault_cli.rc != 0
