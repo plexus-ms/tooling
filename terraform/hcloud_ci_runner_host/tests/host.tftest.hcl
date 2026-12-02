@@ -253,7 +253,7 @@ run "uses_nothing_that_changes_between_plans" {
   command = plan
 
   assert {
-    condition     = hcloud_server.host.name != "" && !anytrue([for f in fileset(".", "*.{tf,tftpl}") : can(regex("(timestamp|uuid|uuidv5|bcrypt|timeadd|rsadecrypt)\\(", file(f)))])
+    condition     = hcloud_server.host.name != "" && !anytrue([for f in fileset(".", "**/*.{tf,tftpl}") : can(regex("(timestamp|uuid|bcrypt|rsadecrypt)\\s*\\(", endswith(f, ".tf") ? replace(file(f), "/(?m)^\\s*(#|//).*$/", "") : file(f)))])
     error_message = "The module's files use a function whose value changes between plans."
   }
 }
