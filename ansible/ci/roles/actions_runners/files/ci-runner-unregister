@@ -33,12 +33,16 @@
 #      slots that were stopped still down). With --now the slot is stopped
 #      first, then its runner removed.
 #   4. Every other runner of this host is removed first, and its slot stopped
-#      after, so that a runner that took a job since the look gets none the
-#      forge could hand it: a removal the forge refuses is looked at again,
-#      and where the runner is busy now its slot is waited for. A slot unit
-#      still running with no runner listed (one that was registering) is
-#      stopped. A removal that fails says what was answered (refused, not
-#      found, no answer), and the command goes on; it tries each runner once.
+#      after: a runner that has taken a job since the look is spared only if
+#      the forge refuses to remove a busy runner, which its documentation
+#      does not say and which has not been tried on a real forge. A removal
+#      the forge refuses is looked at again, and where the runner is busy now
+#      and its slot is up, the slot is waited for. A slot unit still running
+#      with no runner listed (one that was registering) is stopped. A removal
+#      that fails says what was answered, and the command goes on: refused or
+#      no answer leaves the runner listed; not found is no failure, the runner
+#      is counted as gone. It tries each runner once, but for one refused and
+#      waited for, which it tries again when its job has ended.
 #   5. It looks again until a look finds nothing to do, and ends with
 #
 #        ci-runner-unregister: <host>: removed <n>, still listed <m>
@@ -55,7 +59,9 @@
 # later run removes it.
 #
 # A run killed with SIGKILL leaves the drop-in, and every slot then takes one
-# job and stays down until the next boot. The one command that lifts it:
+# job and stays down until the next boot; the lock stays held as long as the
+# call in flight lasts (a curl try, a systemctl stop), then falls. The one
+# command that lifts the drop-in:
 #
 #   rm /run/systemd/system/ci-runner@.service.d/unregister.conf && systemctl daemon-reload
 #
@@ -140,7 +146,13 @@ list_runners() {
     }
     url=$(tr -d '\r' <"$headers" | grep -i '^link:' | tr ',' '\n' |
       sed -n 's/.*<\([^>]*\)>; *rel="next".*/\1/p' || true)
-    case "$url" in "$api_base"/* | '') ;; *) url= ;; esac
+    case "$url" in
+      "$api_base"/* | '') ;;
+      *)
+        failed="the forge's listing names a next page outside $api_base"
+        return 1
+        ;;
+    esac
   done
 }
 

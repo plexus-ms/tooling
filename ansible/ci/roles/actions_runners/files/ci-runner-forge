@@ -1,4 +1,4 @@
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2034
 # Sourced by the scripts that speak to the forge as the tenant's GitHub App
 # (ci-runner-jit, ci-runner-unregister); never run. Managed by Ansible
 # (actions_runners). The caller has sourced /etc/ci-runner/runner.env (SCOPE,
