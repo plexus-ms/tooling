@@ -29,7 +29,7 @@ test('the running version is rendered from the bundled templates by this plx, an
     scratch: scratch.fresh('work'),
     fetch: async () => assert.fail('nothing is fetched for the running version'),
   });
-  assert.deepEqual(templates, { root: bundled });
+  assert.deepEqual(templates, { root: bundled, version: '0.2.0' });
 });
 
 test('another version is fetched once and rendered by its own plx-template, the render read with its policies', async () => {
@@ -205,4 +205,21 @@ test("from the registry: a version it lacks fails with npm's error lines, not on
     assert.doesNotMatch(error.message, /A complete log of this run/, "npm's pointer to its log is no cause");
     return true;
   });
+});
+
+test("another version's plx-template is given that version beside the answers, which an engine before the variable lists as unused", async () => {
+  const stamped = {
+    manifest: 'name: stamp\n',
+    files: { 'stamp.txt.jinja': 'at {{ _plexus_version }}\n', 'plain.txt': 'plain\n' },
+  };
+  const fetched = templatesAt(scratch.fresh('fetched'), { stamp: stamped });
+  const templates = await templatesOf(quietContext(), '0.1.0', {
+    plxVersion: '0.2.0',
+    scratch: scratch.fresh('work'),
+    fetch: async () => ({ plxTemplate: PLX_TEMPLATE, templates: fetched }),
+  });
+  const result = await templates.render?.(['stamp'], {});
+  assert.deepEqual(result?.errors, []);
+  assert.equal(new TextDecoder().decode(result?.rendered?.tree.get('stamp.txt')?.bytes), 'at 0.1.0\n');
+  assert.deepEqual(result?.rendered?.answers, {}, 'the version is no answer');
 });

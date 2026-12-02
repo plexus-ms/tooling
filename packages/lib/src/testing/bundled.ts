@@ -2,12 +2,17 @@
 // and handed to the engine. Not shipped (excluded in tsconfig).
 import { join } from 'node:path';
 import { type Answers, type RenderResult, readTree, render } from '@plexus-ms/cli-template';
+import { versionVariables } from '../engine.ts';
 import { templatesRoot } from '../templatesRoot.ts';
 
-/** The bundled templates `names`, rendered together with `answers`. */
-export async function renderBundled(names: readonly string[], answers: Answers): Promise<RenderResult> {
+/** The bundled templates `names`, rendered together with `answers`, at the Plexus `version` the engine is given. */
+export async function renderBundled(
+  names: readonly string[],
+  answers: Answers,
+  version = '0.0.0',
+): Promise<RenderResult> {
   const trees = await Promise.all(names.map((name) => readTree(join(templatesRoot(), name))));
-  return render(trees, answers);
+  return render(trees, answers, versionVariables(version));
 }
 
 /** The text of the rendered file at `path`. */

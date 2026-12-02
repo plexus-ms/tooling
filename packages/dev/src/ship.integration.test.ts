@@ -302,7 +302,7 @@ function templatesFor(version: string, root: string): string {
       ...(template === 'repo-turbo'
         ? { 'files/package.json': version === '0.1.0' ? '{"name": "web"}\n' : '{"name": "touched"}\n' }
         : {}),
-      ...(template === 'app-nextjs' ? {} : { 'files/mise.toml': miseToml(version) }),
+      ...(template === 'app-nextjs' ? {} : { 'files/mise.toml.jinja': miseToml('{{ _plexus_version }}') }),
       ...(template === 'app-nextjs' && version === '0.1.0' ? { 'files/old.txt': 'old\n' } : {}),
     }) as Record<string, string>;
   for (const template of ['repo-turbo', 'app-nextjs', 'repo-operations']) {
@@ -396,8 +396,6 @@ function fixture(name: string, kind: 'engine' | 'uncrossed' = 'engine'): void {
   // the last version, which ship moves.
   const templates = join(prim, 'templates');
   templatesFor('0.2.0', templates);
-  put(join(templates, 'repo-turbo/files/mise.toml'), miseToml('0.1.0'));
-  put(join(templates, 'repo-operations/files/mise.toml'), miseToml('0.1.0'));
   put(
     join(templates, 'repo-turbo/files/.github/workflows/template-ci.yml.jinja'),
     `jobs:\n  changes:\n    uses: ${TOOLING_REF}changes.yml@0.1.0\n`,
@@ -637,7 +635,7 @@ test('dry run previews both phases and the consumers in scratch clones, and chan
   );
   assert.ok(!fakeLog().some((l) => l.startsWith('npm ')), 'registry not polled');
   assert.ok(has(out, 'tooling: packages/cli/package.json: @plexus-ms/cli → 0.2.0'), 'preview lists package bumps');
-  assert.ok(has(out, 'tooling: templates/repo-turbo/files/mise.toml: plx pin → 0.2.0'));
+  assert.ok(!has(out, 'templates/'), 'no template is written');
   assert.ok(!has(out, '@plexus-ms/config'), 'the config is a library on its own version line: no pin of it is written');
   assert.ok(has(out, 'compendium: mise.toml: plx pin → 0.2.0'));
   assert.ok(!has(out, 'contracts/alpha.md'), 'no module page is written');
@@ -730,27 +728,8 @@ test('happy path: tooling first, the npm wait, the rest, and no pull request in 
     ),
   );
   assert.ok(has(out, '→ phase: tooling\n'), 'phase one narrated');
-  // The templates tooling holds carry the version too: their pins, and the workflow refs they render.
-  const templates = join(prim, 'templates');
-  const reqs = read(join(templates, 'repo-operations/files/requirements.yml'));
-  assert.equal(reqs.match(/^ {4}version: 0\.2\.0$/gm)?.length, 2, 'both collection pins bumped');
-  assert.match(reqs, /^ {4}version: 9\.9\.9$/m, 'the other collection keeps its version');
-  assert.match(read(join(templates, 'repo-operations/files/mise.toml')), /version = "0\.2\.0"/);
-  assert.match(read(join(templates, 'repo-turbo/files/mise.toml')), /version = "0\.2\.0"/);
-  assert.match(
-    read(join(templates, 'repo-turbo/files/dev-deps.json.jinja')),
-    /"@plexus-ms\/config": "\^0\.0\.1"/,
-    'the config is not a pin of the version: the manifest keeps its range',
-  );
-  assert.match(
-    read(join(templates, 'repo-turbo/files/workspace-catalog.yaml')),
-    /"@plexus-ms\/config": 0\.0\.1$/m,
-    'and so does the catalog entry',
-  );
-  assert.match(
-    read(join(templates, 'repo-turbo/files/.github/workflows/template-ci.yml.jinja')),
-    /changes\.yml@0\.2\.0/,
-  );
+  // The templates tooling holds are no bookkeeping, a literal pin in one included: the version reaches them when they are rendered.
+  assert.equal(git(prim, 'diff', '--name-only', '0.1.0', '0.2.0', '--', 'templates').trim(), '', 'no template differs');
 
   // Phase two: the compendium.
   const map = read(join(up('compendium'), 'essentials/standard.md'));
@@ -794,28 +773,14 @@ test('happy path: tooling first, the npm wait, the rest, and no pull request in 
   });
 });
 
-test('every pin of the templates this checkout bundles is stamped where the template lies, the updates workflow among them', async () => {
-  fixture('bundled-pins');
-  // Each file of the real templates that carries the version, at its own path below the fixture's
-  // templates, at the fixture's last version; its citations neutralised, since the fixture's
-  // compendium holds none of the modules they name and ship's preflight checks them.
+test('no file of the templates this checkout bundles holds the version literally, so that ship has none to stamp', () => {
   const real = templatesRoot();
   const carrying = readdirSync(real, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => relative(real, join(entry.parentPath, entry.name)))
     .filter((rel) => read(join(real, rel)).includes(CURRENT))
     .sort();
-  assert.ok(carrying.includes('updates/files/.github/workflows/plx-update.yml.jinja'), carrying.join('\n'));
-  const at = (rel: string, version: string) =>
-    read(join(real, rel)).replaceAll(CURRENT, version).replaceAll('§', 'section').replaceAll('PLX-', 'PLX_');
-  const prim = up('tooling');
-  for (const rel of carrying) put(join(prim, 'templates', rel), at(rel, '0.1.0'));
-  commit(prim, 'the templates as this checkout holds them');
-  git(prim, 'push', '--quiet', 'origin', 'main');
-
-  const { error, out } = await run({ yes: true });
-  assert.equal(error, undefined, out);
-  for (const rel of carrying) assert.equal(read(join(prim, 'templates', rel)), at(rel, '0.2.0'), rel);
+  assert.deepEqual(carrying, []);
 });
 
 // ── the operator's loop over update: --recursive ────────────────────────────
@@ -1204,10 +1169,7 @@ test('disagreeing latest tags refuse a derived version; a hand-made tag refuses 
     const second = await run(options, { to: '0.2.0' });
     assert.match(second.error ?? '', /^tooling is tagged 0\.2\.0 already, and the bookkeeping would still write:$/m);
     assert.match(second.error ?? '', /^ {2}tooling: ansible\/host\/galaxy\.yml: plexus\.host version → 0\.2\.0$/m);
-    assert.match(
-      second.error ?? '',
-      /^ {2}tooling: templates\/repo-operations\/files\/requirements\.yml: plexus\.\* pins → 0\.2\.0$/m,
-    );
+    assert.doesNotMatch(second.error ?? '', /templates\//, 'no template is bookkeeping');
     assert.match(second.error ?? '', /^ {2}tooling: packages\/lib\/package\.json: @plexus-ms\/lib → 0\.2\.0$/m);
     assert.match(second.error ?? '', /^ {2}tooling: \.github\/workflows\/pipeline\.yml: workflow refs → @0\.2\.0$/m);
     assert.match(second.error ?? '', /^tooling: 0\.2\.0 has no GitHub release$/m, 'which tag a release locks, said');

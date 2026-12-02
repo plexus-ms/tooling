@@ -210,3 +210,23 @@ test('render prints its result only after everything is written: a failed write 
     }
   });
 });
+
+test('render takes the names that start with _ in its answers as variables of the templates, and lists no unused answer for them', () => {
+  const s = scratch();
+  try {
+    put(s.dir, {
+      'basket/template.yml': 'name: basket\nquestions:\n  fruit:\n    type: str\n',
+      'basket/files/README.md.jinja': '{{ fruit }} at {{ _stamp }}\n',
+      'answers.json': '{"fruit": "pear", "_stamp": "7", "colour": "green"}',
+    });
+    const out = s.path('out');
+    const run = plxTemplate(['render', '--answers', s.path('answers.json'), out, s.path('basket')]);
+    assert.equal(run.code, 0, run.stderr);
+    assert.deepEqual(read(out), { 'README.md': 'pear at 7\n' });
+    const printed = JSON.parse(run.stdout);
+    assert.deepEqual(printed.answers, { fruit: 'pear' });
+    assert.deepEqual(printed.unused, ['colour']);
+  } finally {
+    s.remove();
+  }
+});

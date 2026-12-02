@@ -319,6 +319,23 @@ questions:
   assert.deepEqual(listing(alone.tree), { 'names.txt': 'crate crate' });
 });
 
+test('variables the caller passes beside the answers are seen by every template, in files and paths, and are no answers', () => {
+  const crated = template('name: crate\n', { 'stamp.txt.jinja': 'from {{ _stamp }}', '{{ _stamp }}.txt': 'x' });
+  const result = render(
+    [template(basket, { 'b.txt.jinja': '{{ fruit }} {{ _stamp }}' }), crated],
+    { fruit: 'pear' },
+    {
+      _stamp: '7',
+    },
+  );
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(listing(result.tree), { 'b.txt': 'pear 7', 'stamp.txt': 'from 7', '7.txt': 'x' });
+  assert.deepEqual(result.answers, { fruit: 'pear' });
+  assert.deepEqual(result.unused, []);
+  const without = render([crated], {});
+  assert.ok(without.errors.length > 0, 'a variable nobody passes is undefined, which is an error');
+});
+
 test('two templates rendering the same path is an error naming both, and the render writes nothing', () => {
   const result = render(
     [

@@ -690,3 +690,22 @@ test('a repo made from app-nextjs alone, with the tenant it reads, raises no fin
   );
   assert.equal(report.units.length, 1);
 });
+
+test('the pins of a new repo name the version of the plx that creates it', async () => {
+  const target = scratch.fresh('pinned');
+  await newSite(recording().ctx, {
+    dir: target,
+    templates: ['repo-operations'],
+    answers: { tenant: 'acme' },
+    plxVersion: '7.7.7',
+    root: templatesRoot(),
+  });
+  assert.match(text(target, 'mise.toml'), /^"npm:@plexus-ms\/cli" = \{ version = "7\.7\.7", /m);
+  assert.equal(text(target, 'requirements.yml').match(/^ {4}version: 7\.7\.7$/gm)?.length, 4);
+  assert.match(text(target, '.github/workflows/on_pr.yml'), /_check\.yml@7\.7\.7$/m);
+  assert.doesNotMatch(
+    text(target, 'PLEXUS.md'),
+    /_plexus_version/,
+    'the version is in no marker but as the repo is on it',
+  );
+});

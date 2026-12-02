@@ -195,3 +195,24 @@ test('planSync names the paths a version drops that the user edited, which are k
   ]);
   assert.deepEqual(plan.dropped, { '.': ['old.txt'] }, 'the edited file the version drops, not the text conflict');
 });
+
+test('planSync gives each side its own Plexus version to the templates it renders in this process', async () => {
+  const stamped = {
+    manifest: ['name: basket', 'questions:', '  fruit:', '    type: str', ''].join('\n'),
+    files: { 'list.txt.jinja': '{{ fruit }}s\nfresh\nat {{ _plexus_version }}\n' },
+  };
+  const [old, next] = [
+    templatesAt(scratch.fresh('v1'), { basket: stamped }),
+    templatesAt(scratch.fresh('v2'), { basket: stamped }),
+  ];
+  const repo = repoWith(scratch.fresh('repo'), { 'PLEXUS.md': ROOT, 'list.txt': 'apples\nfresh\nat 0.1.0\n' });
+  const plan = await planSync(
+    quietContext(),
+    repo,
+    { old: { root: old, version: '0.1.0' }, new: { root: next, version: '0.2.0' } },
+    [{ dir: '.', old: basket, new: basket }],
+  );
+  await plan.perform();
+  assert.equal(text(repo, 'list.txt'), 'apples\nfresh\nat 0.2.0\n', 'the one line the version moves');
+  assert.equal(plan.conflicted, 0);
+});

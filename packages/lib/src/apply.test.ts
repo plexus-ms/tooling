@@ -754,3 +754,19 @@ test('apply refuses a root default for a key that a nested marker answers althou
   write(repo, { 'PLEXUS.md': marker(`version: ${VERSION}\ntemplates: [basket, lidroot]\nfruit: apple\n`) });
   await assert.rejects(apply(quietContext(), options(repo, templates)), /apps\/x\/PLEXUS\.md answers it already/);
 });
+
+test('apply renders both sides with the version of the running plx', async () => {
+  const stamped = {
+    manifest: ['name: stamped', 'questions:', '  fruit:', '    type: str', ''].join('\n'),
+    files: { 'list.txt.jinja': '{{ fruit }}s\nfresh\nsweet\nat {{ _plexus_version }}\n' },
+  };
+  const templates = templatesAt(scratch.fresh('templates'), { stamped });
+  const repo = repoWith(scratch.fresh('repo'), {
+    'PLEXUS.md': marker(`version: ${VERSION}\ntemplates: [stamped]\nfruit: apple\n`),
+    'list.txt': `apples\nfresh\nsweet\nat ${VERSION}\n`,
+  });
+  write(repo, { 'PLEXUS.md': marker(`version: ${VERSION}\ntemplates: [stamped]\nfruit: pear\n`) });
+  const applied = await apply(quietContext(), options(repo, templates));
+  assert.equal(applied.applied, true);
+  assert.equal(text(repo, 'list.txt'), `pears\nfresh\nsweet\nat ${VERSION}\n`, 'only the answer moved');
+});
