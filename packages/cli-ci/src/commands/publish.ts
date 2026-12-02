@@ -20,7 +20,7 @@ import { appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Command } from 'commander';
 import { Option } from 'commander';
-import type { ImageContext } from '../core/plan.ts';
+import type { ImageContext } from '../core/build.ts';
 import { publish } from '../core/publish.ts';
 import { contextOf } from '../program.ts';
 import { imagePrefix } from './shared.ts';

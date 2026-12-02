@@ -58,7 +58,7 @@
 // one no build ever has.
 import type { Context, EnvironmentTargets } from '@plexus-ms/lib';
 import { ExecError, MARKER_FILE, parseMarkerConfig, run as step, UsageError, write } from '@plexus-ms/lib';
-import { parseAllDocuments } from 'yaml';
+import { type ImageContext, packageName, turboOf } from './build.ts';
 import { craneDigest, imageName } from './registry.ts';
 import { runnerOf, type Strategy } from './strategy.ts';
 
@@ -142,31 +142,6 @@ export async function appsOf(ctx: Context, dir: string): Promise<string[]> {
     .sort();
 }
 
-/** The name of an app's package, `apps/<app>/package.json`: what Turbo calls it. */
-export async function packageName(ctx: Context, dir: string, app: string): Promise<string> {
-  const pkg = JSON.parse(await ctx.readFile(`${dir}/apps/${app}/package.json`)) as { name?: string };
-  if (!pkg.name) throw new UsageError(`apps/${app}/package.json has no name`);
-  return pkg.name;
-}
-
-/**
- * Turbo at the version the repo's lockfile has for its root, `turbo@<version>`,
- * which npx runs without an install. pnpm 11 and later write the package
- * manager's own document before the workspace's; the workspace's is the one
- * whose root lists turbo.
- */
-export async function turboOf(ctx: Context, dir: string): Promise<string> {
-  const text = await ctx.readFile(`${dir}/pnpm-lock.yaml`);
-  for (const doc of parseAllDocuments(text)) {
-    const lock = (Array.isArray(doc) ? undefined : doc.toJS()) as {
-      importers?: Record<string, { devDependencies?: Record<string, { version?: string }> }>;
-    } | null;
-    const version = lock?.importers?.['.']?.devDependencies?.turbo?.version;
-    if (version) return `turbo@${version}`;
-  }
-  throw new UsageError('pnpm-lock.yaml locks no turbo for the workspace root, which the repo’s verbs run');
-}
-
 /** A hash with nothing known of the cache. */
 const forgotten = ({ cached: _, hits: __, ...hash }: Hash): Hash => hash;
 
@@ -243,9 +218,6 @@ export async function readHashes(
     await ctx.stage(step('rm', ['-rf', shim]));
   }
 }
-
-/** What publish makes an app's image from: the directory its build leaves, or a pruned context its own Dockerfile builds in. */
-export type ImageContext = 'output' | 'pruned';
 
 /** An app's image context: `output` where its marker lists the template app-nextjs, whose Dockerfile only copies the build output; `pruned` otherwise. */
 export async function imageContextOf(ctx: Context, dir: string, app: string): Promise<ImageContext> {
