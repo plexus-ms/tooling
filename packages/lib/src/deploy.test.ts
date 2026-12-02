@@ -853,7 +853,10 @@ test('an app with a record whose file names no target fails, naming the app and 
       ['web', true],
     ],
   );
-  assert.match(err(), /^✗ api: .*ops\/inventory\/host_vars\/b\.yml.*names no plexus_deploy_target/m);
+  assert.match(
+    err(),
+    /^✗ api has a record in staging in ops\/inventory\/host_vars\/b\.yml, which names no plexus_deploy_target$/m,
+  );
   assert.match(err(), /^docs has no record in staging; nothing to deploy$/m);
   // Nothing without a failure: only the app without a record.
   const clean = fleet(fleetTree({ 'a.yml': record('ssh://deploy@a', 'web', 'api') }), {

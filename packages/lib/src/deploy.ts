@@ -47,12 +47,35 @@
 // ones live keeps the file it serves, and with it the display version and the
 // commit sha it was last started with (PLX-Releases).
 //
+// Two forms. One app, by hand or from the operations repo, as above: the host,
+// the app and the image are given. A whole repo, in one environment, from the
+// pipeline of an app repo (`deployEnvironment`):
+//
+//   the environment: given, or from the branch (`environmentOf`)
+//   → the apps: the directories under apps/ of the checkout
+//   → each one's deploy target: the record of the app in that environment in
+//     the operations repo's inventory (deployTargets.ts); an app with no
+//     record is named in one line and is no failure; one whose record sits in
+//     a file without a target is a failure that names the app and the file
+//   → the commit: given, or the checkout's HEAD; each app's image is
+//     `<prefix>/<app>:<commit>` (§ 3 PLX-App), the whole contract with `publish`:
+//     nothing else is passed in, and the app is handed the commit
+//   → every app deploys as above, all at once, each in a Context of its own:
+//     its narration is buffered and written as one block, under a line that
+//     names the app and its target, when its deploy ends; so no two apps'
+//     lines meet (-vv, whose subprocess output no buffer holds, is capped at -v)
+//   → the last lines, one per app in the order of the names: `✓` or `✗`, the
+//     app, and the image live or why not; the run fails if any app failed,
+//     and an app's failure, a throw among it, stops no other.
+//
 //   plx deploy deploy@1.2.3.4 website --image ghcr.io/org/website:<sha>
 //   plx deploy deploy@1.2.3.4 website --environment staging --image …   # into /opt/stacks/website-staging
 //   plx -n deploy deploy@host beszel          # the ssh lines it would run
+//   plx deploy --environment staging --inventory ../ops/inventory   # every app of the checkout
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Writable } from 'node:stream';
 import { parseDocument, visit } from 'yaml';
 import {
   COMMIT_SHA_PLACEHOLDER,
@@ -63,10 +86,19 @@ import {
   type Mapping,
   parseCompose,
 } from './compose.ts';
-import type { Context } from './context.ts';
-import { DEFAULT_ENVIRONMENT, deploymentSlug } from './deployTargets.ts';
+import { Context } from './context.ts';
+import {
+  DEFAULT_ENVIRONMENT,
+  deployLegs,
+  deploymentSlug,
+  readInventory,
+  recordsWithoutTarget,
+  selectDeployTargets,
+  targetsIn,
+  untargetedError,
+} from './deployTargets.ts';
 import { run } from './effects.ts';
-import { orAbsent } from './io.ts';
+import { detailOf, orAbsent } from './io.ts';
 import { UsageError } from './version.ts';
 
 export interface DeployOptions {
@@ -647,4 +679,125 @@ async function rollback(s: Session, hadPrev: boolean | undefined, retries: numbe
   } else {
     ctx.done('rollback also unhealthy; manual intervention needed', false);
   }
+}
+
+/** What a deploy ended as, in a few words: the image live, or that it was rolled back or is not healthy. */
+export function describeDeploy(d: Deploy): string {
+  if (d.healthy) return d.live ?? '';
+  return d.rolledBack ? `rolled back to ${d.live ?? 'the previous compose.yaml'}` : 'not healthy';
+}
+
+/** The image the naming rule gives an app at a commit: `<prefix>/<app>:<commit>` (§ 3 PLX-App). */
+export const imageRef = (prefix: string, app: string, commit: string): string =>
+  `${prefix.toLowerCase().replace(/\/$/, '')}/${app}:${commit}`;
+
+/** Where the images live: IMAGE_PREFIX, else `ghcr.io/<owner of GITHUB_REPOSITORY>`. */
+export function imagePrefix(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.IMAGE_PREFIX) return env.IMAGE_PREFIX;
+  const repo = env.GITHUB_REPOSITORY;
+  if (!repo) throw new UsageError('where the images live is not known: set IMAGE_PREFIX or GITHUB_REPOSITORY');
+  return `ghcr.io/${repo.split('/')[0]}`;
+}
+
+export interface EnvironmentOptions {
+  environment: string;
+  /** The operations repo's inventory directory, as the records are read from it. */
+  inventory: string;
+  /** Where the images live, `<registry>/<owner>`. */
+  prefix: string;
+  /** The commit whose images are deployed; default the checkout's HEAD. */
+  commit?: string;
+  retries?: number;
+  /** The checkout; default the cwd. */
+  dir?: string;
+}
+
+/** How one app of the repo ended: the line it ends the run with, and its deploy where it got as far as one. */
+export interface AppOutcome {
+  app: string;
+  host?: string;
+  image?: string;
+  ok: boolean;
+  line: string;
+  deploy?: Deploy;
+}
+
+export interface EnvironmentDeploy {
+  environment: string;
+  commit: string;
+  /** Every app with a record in the environment, in the order of the names. */
+  apps: AppOutcome[];
+  /** The apps of the repo with no record in the environment. */
+  without: string[];
+  ok: boolean;
+}
+
+/**
+ * Deploy every app of the checkout that has a record in the environment, in
+ * parallel. Each app's deploy is `deploy` above with a Context of its own whose
+ * narration is buffered, written as one block when the app ends. Without
+ * -vv's inherited subprocess output, which no buffer holds, no two apps'
+ * lines meet. An app's failure, a throw included, is its own: it ends that
+ * app's block and line and no other.
+ */
+export async function deployEnvironment(ctx: Context, options: EnvironmentOptions): Promise<EnvironmentDeploy> {
+  const { environment, prefix } = options;
+  const dir = options.dir ?? '.';
+  const files = await readInventory(ctx, options.inventory);
+  const entries = await ctx.readDir(join(dir, 'apps')).catch(() => {
+    throw new UsageError(`${dir} has no apps/: the apps of an app repo are the directories there`);
+  });
+  const { legs, untargeted, without } = deployLegs(
+    targetsIn(selectDeployTargets(files), environment),
+    entries.filter((e) => e.directory).map((e) => e.name),
+    recordsWithoutTarget(files, environment),
+  );
+  const commit = options.commit || (await ctx.read('git', ['-C', dir, 'rev-parse', 'HEAD'])).trim();
+  for (const app of without) ctx.say(`${app} has no record in ${environment}; nothing to deploy`);
+
+  const outcomes: AppOutcome[] = await Promise.all([
+    ...legs.map(async ({ app, host }): Promise<AppOutcome> => {
+      const image = imageRef(prefix, app, commit);
+      let text = '';
+      const buffer = new Writable({
+        write(chunk, _encoding, done) {
+          text += chunk;
+          done();
+        },
+      });
+      const own = new Context(
+        { dryRun: ctx.dryRun, verbose: Math.min(ctx.verbose, 1), quiet: ctx.quiet, yes: ctx.yes, json: ctx.json },
+        { ...ctx.io, stderr: buffer },
+      );
+      let outcome: AppOutcome;
+      try {
+        const deployed = await deploy(own, {
+          host,
+          app,
+          image,
+          commitSha: commit,
+          retries: options.retries,
+          environment,
+          dir,
+        });
+        outcome = {
+          app,
+          host,
+          image,
+          ok: deployed.healthy,
+          line: `${app}: ${describeDeploy(deployed)}`,
+          deploy: deployed,
+        };
+      } catch (error) {
+        own.done(error instanceof Error ? error.message : String(error), false);
+        outcome = { app, host, image, ok: false, line: `${app}: ${detailOf(error)}` };
+      }
+      ctx.io.stderr.write(`── ${app} → ${host} ──\n${text}`);
+      return outcome;
+    }),
+    ...untargeted.map((u): AppOutcome => ({ app: u.app, ok: false, line: untargetedError([u], environment).message })),
+  ]);
+  outcomes.sort((a, b) => a.app.localeCompare(b.app));
+  for (const o of outcomes) ctx.done(o.line, o.ok);
+  return { environment, commit, apps: outcomes, without, ok: outcomes.every((o) => o.ok) };
 }

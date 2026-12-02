@@ -39,10 +39,17 @@ export { filesWithConflictMarkers, hasConflictMarkers, hasUnmergedEntries } from
 export { type Consumer, expectedBranch, findRepos } from './consumers.ts';
 export { Context, type Options } from './context.ts';
 export {
+  type AppOutcome,
   type Deploy,
   type DeployOptions,
   defaultAppDir,
   deploy,
+  deployEnvironment,
+  describeDeploy,
+  type EnvironmentDeploy,
+  type EnvironmentOptions,
+  imagePrefix,
+  imageRef,
   q as shellQuote,
   renderCommitSha,
   renderCompose,
