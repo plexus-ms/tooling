@@ -1,18 +1,65 @@
 #!/bin/bash
-# Takes this host's runners off the forge, before the host is destroyed.
+# Takes this host's runners off the forge, before the host is destroyed (the
+# operator runs it before removing the host's block from the Terraform root).
 # Managed by Ansible (actions_runners). Hand-run as root:
 #
-#   ci-runner-unregister
+#   ci-runner-unregister          waits for the slots whose job is running
+#   ci-runner-unregister --now    stops them too, which fails their jobs
 #
-# It stops every slot, so that none registers again, and removes each runner
-# the forge lists for this host. A runner is this host's when its name is the
-# host's, a dash, a kind and a number, as ci-runner-jit registers it
-# (<HOST>-repo-1); a runner of another host, or one registered by hand, is
-# left. It ends with a line that says how many runners it removed and how
-# many the forge still lists for the host, and exits non-zero if any is left.
-# Needs what ci-runner-jit needs: /etc/ci-runner/{runner,app}.env and
-# app.pem, and the forge calls it shares (/usr/local/lib/ci-runner/forge).
+# Without it a destroyed host's runners stay listed, offline, for as long as
+# the forge keeps them, and a job in flight stays "in progress" until the
+# forge fails it, minutes later.
+#
+# In this order:
+#   1. A drop-in under /run/systemd/system/ci-runner@.service.d sets
+#      Restart=no, so that a slot whose job ends does not start the next
+#      container and register again; with --now there is none to set.
+#   2. The tenant's GitHub App logs in, as ci-runner-jit does, and the
+#      command lists the runners of the scope in runner.env, every page.
+#      A runner is this host's when its name is $HOST, a dash, a kind and a
+#      number (<HOST>-repo-1), as ci-runner-jit names them; no other is
+#      touched: not a runner of another host of the tenant, not one
+#      registered by hand under another name.
+#   3. A runner the forge lists as busy, whose slot's unit is running, is
+#      waited for: the command says which slots, looks again every POLL
+#      seconds (5), and removes the runner once its job has ended, or finds
+#      the forge has dropped it. Nothing ends the wait but the job (Ctrl-C
+#      leaves the host as it is, the drop-in removed, slots that were
+#      stopped still down). With --now the slot is stopped first.
+#   4. Every other runner of this host is removed after its slot's unit is
+#      stopped, and any slot unit still running with no runner listed (one
+#      that was registering) is stopped. A removal the forge refuses is
+#      said, and the command goes on; it tries each runner once.
+#   5. It looks again until a look finds nothing to do, and ends with
+#
+#        ci-runner-unregister: <host>: removed <n>, still listed <m>
+#
+#      <n> counts the removals this command made, not a registration the
+#      forge dropped itself; <m> is what the last look found. It exits 0
+#      only when <m> is 0, and a second run finds nothing and says so.
+#
+# The slots' units stay enabled and the host is not stopped or destroyed: a
+# restart of the slots, or the playbook run again, registers the host anew,
+# as does a reboot. A runner that takes a job between the command's look and
+# its stop of the slot has that job failed with the rest. The forge's
+# documentation of the removal (204, or 422) does not say what it does to a
+# busy runner: after --now the forge may list a killed job's runner as busy
+# for minutes and refuse its removal, and a later run removes it.
+#
+# Needs what ci-runner-jit needs: /etc/ci-runner/{runner,app}.env and app.pem,
+# and the forge calls it shares (/usr/local/lib/ci-runner/forge); curl, jq,
+# openssl, systemd.
 set -euo pipefail
+hard=false
+case "${1:-}" in
+  '') ;;
+  --now) hard=true ;;
+  *)
+    echo "usage: ci-runner-unregister [--now]" >&2
+    exit 2
+    ;;
+esac
+[ $# -le 1 ] || { echo "usage: ci-runner-unregister [--now]" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "ci-runner-unregister: run as root" >&2; exit 1; }
 # shellcheck source=/dev/null
 . /etc/ci-runner/runner.env
@@ -21,13 +68,26 @@ set -euo pipefail
 # shellcheck source=files/ci-runner-forge
 . /usr/local/lib/ci-runner/forge
 
+poll=${POLL:-5}
 say() { echo "ci-runner-unregister: $*"; }
 
-mapfile -t units < <(systemctl list-units --all --plain --no-legend 'ci-runner@*.service' | awk '{print $1}')
-[ ${#units[@]} -eq 0 ] || systemctl stop "${units[@]}"
+dropin=/run/systemd/system/ci-runner@.service.d/unregister.conf
+unset_dropin() {
+  if [ -e "$dropin" ]; then
+    rm -f "$dropin"
+    rmdir "$(dirname "$dropin")" 2>/dev/null || true
+    systemctl daemon-reload
+  fi
+}
+trap unset_dropin EXIT
+if ! $hard; then
+  mkdir -p "$(dirname "$dropin")"
+  printf '[Service]\nRestart=no\n' >"$dropin"
+  systemctl daemon-reload
+fi
 
-# The runners of this host the forge lists, "<id> <name>" each, from every
-# page: the listing is paginated, and the Link header names the next page.
+# The runners of this host the forge lists, "<id> <name> <busy>" each, from
+# every page: the listing is paginated, and the Link header names the next.
 list_runners() {
   local url="https://api.github.com/$base/actions/runners?per_page=100" body headers
   body=$(mktemp)
@@ -35,26 +95,77 @@ list_runners() {
   while [ -n "$url" ]; do
     api -H "$auth" -D "$headers" -o "$body" "$url"
     jq -r --arg h "$HOST" '.runners[] | select(.name | startswith($h + "-")) |
-      select(.name[($h | length) + 1:] | test("^(repo|delivery)-[0-9]+$")) | "\(.id) \(.name)"' "$body"
+      select(.name[($h | length) + 1:] | test("^(repo|delivery)-[0-9]+$")) | "\(.id) \(.name) \(.busy)"' "$body"
     url=$(tr -d '\r' <"$headers" | grep -i '^link:' | tr ',' '\n' |
       sed -n 's/.*<\(https:\/\/api\.github\.com\/[^>]*\)>; *rel="next".*/\1/p' || true)
   done
   rm -f "$body" "$headers"
 }
 
+running() { [ "$(systemctl is-active "ci-runner@$1.service" || true)" = active ]; }
+
+# Stops every slot unit that is up and is not one waited for ($1, each slot
+# in spaces); says whether it stopped any.
+stop_others() {
+  local unit slot
+  stopped=false
+  for unit in $(systemctl list-units --all --plain --no-legend 'ci-runner@*.service' | awk '{print $1}'); do
+    slot=${unit#ci-runner@}
+    slot=${slot%.service}
+    case "$1" in *" $slot "*) continue ;; esac
+    case "$(systemctl is-active "$unit" || true)" in
+      active | activating | deactivating)
+        systemctl stop "$unit"
+        say "stopped $slot"
+        stopped=true
+        ;;
+    esac
+  done
+}
+
 forge_login
-listed=$(list_runners)
-[ -n "$listed" ] || say "the forge lists no runner of $HOST"
 removed=0
-while read -r id name; do
-  [ -n "$id" ] || continue
-  if api -X DELETE -H "$auth" "https://api.github.com/$base/actions/runners/$id"; then
-    removed=$((removed + 1))
-    say "removed $name"
-  else
-    say "the forge refused to remove $name" >&2
+tried=' '
+announced=
+first=true
+while :; do
+  rows=$(list_runners)
+  if $first && [ -z "$rows" ]; then say "the forge lists no runner of $HOST"; fi
+  first=false
+  waiting=' '
+  acted=false
+  while read -r id name busy; do
+    [ -n "${id:-}" ] || continue
+    case "$tried" in *" $id "*) continue ;; esac
+    slot=${name#"$HOST-"}
+    if [ "$busy" = true ] && running "$slot"; then
+      if ! $hard; then
+        waiting="$waiting$slot "
+        continue
+      fi
+      say "stopped $slot with its job running"
+    fi
+    tried="$tried$id "
+    acted=true
+    systemctl stop "ci-runner@$slot.service"
+    if api -X DELETE -H "$auth" "https://api.github.com/$base/actions/runners/$id"; then
+      removed=$((removed + 1))
+      say "removed $name"
+    else
+      say "the forge refused to remove $name" >&2
+    fi
+  done <<<"$rows"
+  stop_others "$waiting"
+  if [ "$waiting" != ' ' ]; then
+    if [ "$waiting" != "$announced" ]; then
+      say "waiting for${waiting% }, whose jobs are running"
+      announced=$waiting
+    fi
+    sleep "$poll"
+    continue
   fi
-done <<<"$listed"
-remaining=$(list_runners | wc -l)
+  if ! $acted && ! $stopped; then break; fi
+done
+remaining=$(printf '%s' "$rows" | grep -c . || true)
 say "$HOST: removed $removed, still listed $remaining"
 [ "$remaining" -eq 0 ]
