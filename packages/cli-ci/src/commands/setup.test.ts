@@ -2,6 +2,8 @@
 // variables and files, and fakes for the vault's CLI and every other tool on
 // the PATH (testing/job.ts).
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { runJob } from '../testing/job.ts';
 
@@ -62,4 +64,51 @@ test('an item the vault does not hold fails the job, naming the reference', () =
   const job = runJob(['repo'], { env: CONNECT, vault: {} });
   assert.equal(job.status, 1, job.log);
   assert.match(job.log, /op:\/\/acme-ci\/repo_web\/server-actions-key/);
+});
+
+/** The lines of a job's log before the first that is no mask. */
+const masksFirst = (log: string): string[] => {
+  const lines = log.split('\n');
+  return lines.slice(
+    0,
+    lines.findIndex((l) => !l.startsWith('::add-mask::')),
+  );
+};
+
+test('a repo job hands the server-actions key to later steps as an output, masked before anything is printed', () => {
+  const job = runJob(['repo'], { env: CONNECT, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.equal(job.output['server-actions-key'], KEY);
+  assert.deepEqual(masksFirst(job.log), [`::add-mask::${KEY}`]);
+  assert.equal(job.log.split(KEY).length, 2, 'the key is in the log once, in its mask');
+});
+
+test('the server-actions key is in no variable of the job', () => {
+  const job = runJob(['repo', '--private-packages'], { env: SERVICE_ACCOUNT, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  for (const [name, value] of Object.entries(job.env)) assert.ok(!value.includes(KEY), name);
+});
+
+test('a repo job is logged in to the forge’s image registry with its own token, in a Docker config of the job’s own', () => {
+  const job = runJob(['repo'], { env: CONNECT, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(Object.keys(job.env), ['DOCKER_CONFIG']);
+  assert.equal(job.env.DOCKER_CONFIG, join(job.temp, 'docker'));
+  const config = JSON.parse(readFileSync(join(job.temp, 'docker', 'config.json'), 'utf8'));
+  assert.deepEqual(config, { auths: { 'ghcr.io': { auth: Buffer.from('octocat:ghs_job').toString('base64') } } });
+});
+
+test('a repo job that installs private packages is logged in to the forge’s package registry too', () => {
+  const job = runJob(['repo', '--private-packages'], { env: CONNECT, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.equal(job.env.NPM_CONFIG_USERCONFIG, join(job.temp, 'npmrc'));
+  assert.equal(readFileSync(join(job.temp, 'npmrc'), 'utf8'), '//npm.pkg.github.com/:_authToken=ghs_job\n');
+});
+
+test('under --dry-run the vault is read and masked, and nothing is handed or written', () => {
+  const job = runJob(['--dry-run', 'repo', '--private-packages'], { env: CONNECT, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(masksFirst(job.log), [`::add-mask::${KEY}`]);
+  assert.deepEqual([job.output, job.env], [{}, {}]);
+  assert.deepEqual(readdirSync(job.temp), []);
 });
