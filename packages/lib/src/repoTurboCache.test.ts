@@ -550,7 +550,7 @@ const jobOf = (workflow: string, name: string): string =>
   new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n|(?![\\s\\S]))`, 'm').exec(workflow)?.[1] ?? '';
 
 test('no workflow of a repo asks for the cache', async () => {
-  for (const ci_strategy of ['github', 'on-prem', 'hybrid'])
+  for (const ci_strategy of ['github', 'byom'])
     for (const answers of SHAPES) {
       const result = await render({ ...answers, ci_strategy });
       for (const path of pathsOf(result).filter((p) => p.startsWith('.github/workflows/')))
@@ -558,13 +558,13 @@ test('no workflow of a repo asks for the cache', async () => {
     }
 });
 
-test('a package repo’s test job hands the vault’s token to _check.yml, as an app repo’s does', async () => {
-  for (const answers of SHAPES) {
-    const result = await render(answers);
+test('a package repo’s test job hands _check.yml no secret, since it reads none', async () => {
+  for (const private_packages_scope of ['', '@acme']) {
+    const result = await render({ publishes_packages: true, private_packages_scope });
     for (const path of ['.github/workflows/on_pr.yml', '.github/workflows/on_push.yml']) {
       const check = jobOf(textOf(result, path), 'test');
       assert.match(check, /_check\.yml@/, path);
-      assert.match(check, /op-service-account-token: \$\{\{ secrets\.OP_SERVICE_ACCOUNT_TOKEN \}\}/, path);
+      assert.doesNotMatch(check, /secrets/, path);
     }
   }
 });

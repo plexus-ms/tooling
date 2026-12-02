@@ -19,6 +19,5 @@ jobs:
     uses: plexus-ms/tooling/.github/workflows/_check.yml@0.134.1
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
-      size: small
       tasks: test
 {% endraw %}

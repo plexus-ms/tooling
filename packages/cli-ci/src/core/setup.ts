@@ -4,11 +4,14 @@ import { appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { type Context, detailOf, orAbsent, type Plan, run, write } from '@plexus-ms/lib';
 import { need, ownerOf } from '../commands/shared.ts';
-import type { Overlay } from './strategy.ts';
 import { mask, vaultOf } from './vault.ts';
 
 export const JOBS = ['repo', 'deploy'] as const;
 export type Job = (typeof JOBS)[number];
+
+/** How a job reaches the tenant's hosts, the repo's answer ci_overlay: `none`, or `netbird`, over the overlay. */
+export const OVERLAYS = ['none', 'netbird'] as const;
+export type Overlay = (typeof OVERLAYS)[number];
 
 export interface SetupOptions {
   job: Job;

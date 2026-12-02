@@ -94,7 +94,8 @@ import {
   updateRecursive,
   VERSIONED_REPOS,
 } from '@plexus-ms/lib';
-import { CURRENT, templatesBefore } from '../../lib/src/testing/before.ts';
+import { CURRENT, REUSED, templatesBefore } from '../../lib/src/testing/before.ts';
+import { pathsOf, renderBundled, textOf } from '../../lib/src/testing/bundled.ts';
 import { type ShipOptions, type ShipResult, ship } from './ship.ts';
 
 const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'plx-ship-')));
@@ -2329,6 +2330,69 @@ test('update: a moved file the repo edited is kept by the update, and meets the 
   const merged = read(join(human, 'renovate.json'));
   assert.match(merged, /^<<<<<<< current\n[\s\S]*"labels": \["deps"\][\s\S]*>>>>>>> new render$/m);
   assert.ok(existsSync(join(human, MOVED[0] ?? '')), 'the unedited one is back');
+});
+
+// ── a version that renders an app repo's workflows in full ─────────────────
+// An app repo born from repo-turbo and updates of 0.134.1 (lib's
+// testing/before.ts, "fetched" as the made-up version 0.1.0), whose workflows
+// called the reusable workflows of tooling, takes the version this checkout
+// bundles, whose workflows hold their jobs in full.
+
+test('update: an app repo born on the reusable workflows takes the workflows in full, its edits elsewhere kept, without a conflict', async () => {
+  fixture('workflows-in-full');
+  const answers = { tenant: 'acme', ci_strategy: 'github', ci_overlay: 'netbird', pr_reviewers: 'alice' };
+  const dir = join(WS, 'acme', 'shop');
+  const old = templatesBefore(mkdtempSync(join(WS, 'before-')), CURRENT, REUSED);
+  await newSite(new Context({ yes: true }, { ...realIo(), stderr: new PassThrough() }), {
+    dir,
+    templates: ['repo-turbo', 'updates'],
+    answers,
+    plxVersion: BEFORE_MOVE,
+    root: old,
+  });
+  git(dir, 'checkout', '--quiet', '-B', 'develop');
+  commit(dir, 'born');
+  const born = snapshot(dir);
+  const workflows = Object.keys(born).filter((path) => path.startsWith('.github/workflows/'));
+  assert.deepEqual(workflows, [
+    '.github/workflows/on_commit.yml',
+    '.github/workflows/on_pr.yml',
+    '.github/workflows/on_push.yml',
+    '.github/workflows/plx-update.yml',
+  ]);
+  for (const path of workflows.slice(0, 3))
+    assert.match(born[path]?.text ?? '', /plexus-ms\/tooling\/\.github\/workflows\//);
+  put(
+    join(dir, 'mise.toml'),
+    read(join(dir, 'mise.toml')).replace('[settings]\n', '[tasks.mine]\nrun = "echo mine"\n\n[settings]\n'),
+  );
+  commit(dir, 'a task of our own');
+  withOrigin(dir, 'acme-shop');
+
+  const fetchReused: FetchVersion = async (_ctx, version, into) => {
+    FETCHED.push(version);
+    mkdirSync(into, { recursive: true });
+    return { plxTemplate: PLX_TEMPLATE, templates: templatesBefore(into, CURRENT, REUSED) };
+  };
+  const { result, error, out } = await runUpdate(
+    { yes: true },
+    { repo: dir, plxVersion: CURRENT, templates: templatesRoot(), fetch: fetchReused, to: CURRENT },
+  );
+  assert.equal(error, undefined, out);
+  assert.deepEqual(FETCHED, [BEFORE_MOVE], 'the old side is the version the repo is on');
+  assert.deepEqual(result?.failed, [], out);
+  assert.deepEqual(result?.conflicted, [], out);
+
+  // Each workflow is the one the version renders for the repo's answers, byte for byte.
+  const fresh = await renderBundled(['repo-turbo', 'updates'], answers);
+  assert.deepEqual(fresh.errors, []);
+  const now = pathsOf(fresh).filter((path) => path.startsWith('.github/workflows/'));
+  for (const path of now) assert.equal(onVersion('acme-shop', CURRENT, path), textOf(fresh, path).trim(), path);
+  // A file the version no longer renders is gone from the branch.
+  for (const path of Object.keys(born).filter((p) => !fresh.files.has(p)))
+    assert.throws(() => onVersion('acme-shop', CURRENT, path), `${path} is still on the branch`);
+  for (const path of now.slice(0, 3)) assert.doesNotMatch(onVersion('acme-shop', CURRENT, path), /plexus-ms\/tooling/);
+  assert.match(onVersion('acme-shop', CURRENT, 'mise.toml'), /^\[tasks\.mine\]\nrun = "echo mine"$/m, 'the edit kept');
 });
 
 test('update: a repo that still tracks an answers file is refused, pointing to the crossover runbook', async () => {

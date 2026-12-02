@@ -32,12 +32,11 @@ questions:
 
   ci_strategy:
     type: str
-    help: "Where the CI jobs run (§ 8 PLX-Delivery): github, the forge's runners; on-prem, container slots on runner hosts of the tenant's own for every job; hybrid, slots for the small and medium jobs and a throwaway cloud instance for each app's e2e job"
+    help: "Where the CI jobs run (§ 8 PLX-Delivery): github, the forge's runners; byom, the slots of runner hosts of the tenant's own, a job that runs the repo's code on a repo slot and one that deploys on a delivery slot"
     default: github
     choices:
       - github
-      - on-prem
-      - hybrid
+      - byom
 
   ci_overlay:
     type: str

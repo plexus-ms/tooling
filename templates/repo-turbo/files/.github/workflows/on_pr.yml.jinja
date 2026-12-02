@@ -21,8 +21,6 @@ jobs:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
       tasks: test{% endraw %}{% if private_packages_scope %}
       private-packages: true{% endif %}{% raw %}
-    secrets:
-      op-service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
 
   changeset-status:
 {% endraw %}{% if 'updates' in _templates %}{% raw %}    # `changeset version` consumed the release branch's changesets, and the bot's branches get theirs from the
@@ -30,12 +28,14 @@ jobs:
 {% endraw %}{% else %}{% raw %}    # `changeset version` consumed the release branch's changesets, and the guard counts any file under a
     # package, so a devDependency bump would trip it.
 {% endraw %}{% endif %}{% raw %}    if: ${{ !startsWith(github.head_ref, 'changeset-release/') && !startsWith(github.head_ref, 'renovate/') }}
-    runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-small' }}
+    runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-repo' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: jdx/mise-action@v5{% endraw %}{% if private_packages_scope %}{% raw %}
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: ${{ runner.environment == 'github-hosted' }}{% endraw %}{% if private_packages_scope %}{% raw %}
       - name: Log in to the forge's package registry
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -56,38 +56,51 @@ jobs:
       op-service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
 {% endraw %}{% endif %}{% else %}{% raw %}name: on_pr
 
-# Generated from plexus-ms/tooling, templates/repo-turbo: edit the template, never this file.
-# An app repo's pull-request mount, the test job, then the e2e job per app; it publishes and deploys nothing (§ 2 PLX-Delivery).
+# Generated from templates/repo-turbo of @plexus-ms/cli: edit the template, never this file.
+# On a pull request: the job repo runs test, build and e2e, keeping a failed suite's results; a newer push cancels it.
 
 on:
   pull_request:
     paths-ignore: ['**/*.md']
 
 permissions:
-  contents: read
-  packages: read
-  actions: read
+  contents: read{% endraw %}{% if private_packages_scope %}
+  packages: read{% endif %}{% raw %}
 
 concurrency:
   group: on_pr-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  test:
-    uses: plexus-ms/tooling/.github/workflows/_check.yml@0.134.1
-    with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}{% endraw %}{% if private_packages_scope %}
-      private-packages: true{% endif %}{% raw %}
-    secrets:
-      op-service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-
-  e2e:
-    needs: test
-    uses: plexus-ms/tooling/.github/workflows/_e2e.yml@0.134.1
-    with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
-      alerts-email: '{% endraw %}{{ alerts_email }}{% raw %}'{% endraw %}{% if private_packages_scope %}
-      private-packages: true{% endif %}{% raw %}
-    secrets:
-      op-service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-{% endraw %}{% endif %}
+  repo:
+    runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-repo' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: ${{ runner.environment == 'github-hosted' }}
+      - id: setup
+        env:
+          GITHUB_TOKEN: ${{ github.token }}{% endraw %}{% if ci_service_account %}{% raw %}
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}{% endraw %}{% endif %}
+        run: plx-ci setup repo --overlay {{ ci_overlay }}{% if private_packages_scope %} --private-packages{% endif %}{% raw %}
+      - run: mise run test
+      - env:
+          NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${{ steps.setup.outputs.server-actions-key }}
+        run: mise run build
+      - id: e2e
+        run: mise run e2e
+      # Each failed suite's test-results/, under the suite's directory name, readable by whoever can read the
+      # repository: as generated each failed test's error, its spec's source and the page's text.
+      - if: ${{ failure() && steps.e2e.conclusion == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-attempt-${{ github.run_attempt }}
+          path: e2e/*/test-results/
+          if-no-files-found: ignore
+          retention-days: 5{% endraw %}
+{%- if ci_overlay == 'netbird' and turbo_cache_host %}{% raw %}
+      - if: ${{ always() && steps.setup.outputs.joined == 'true' }}
+        run: sudo netbird down || true{% endraw %}
+{%- endif %}
+{% endif %}

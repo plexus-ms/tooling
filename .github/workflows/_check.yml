@@ -1,12 +1,13 @@
 name: _check
 
-# Mounts the test job (§§ 1 and 2 PLX-Delivery): the repo's own mise tasks,
-# by default `test`, which runs `check` first, repo-wide, on a medium runner,
-# in a checkout of the repo exactly as a developer runs them. It needs no
-# built app and no Docker daemon, and gates everything after it: a commit that
-# fails here plans, builds and launches nothing. Every repo mounts it, on
-# every commit and every pull request; a repo with other verbs to run in the
-# same job names them in `tasks`.
+# Mounts the test job (§§ 1 and 2 PLX-Delivery) of a package repo, an
+# operations repo, the compendium and this repo: the repo's own mise tasks, by
+# default `test`, which runs `check` first, repo-wide, on a repo slot or a
+# forge runner, in a checkout of the repo exactly as a developer runs them. It
+# needs no built app, and gates everything after it: a commit that fails here
+# publishes and deploys nothing. Its callers mount it on every commit and every
+# pull request; a repo with other verbs to run in the same job names them in
+# `tasks`. An app repo runs its verbs in a job of its own workflows instead.
 #
 # Turbo's shared remote cache (§ 8 PLX-Delivery): the repo's turbow reaches
 # the shared server that the runner's slot or the repo's cache host names; a
@@ -18,18 +19,11 @@ on:
     inputs:
       strategy:
         description: >-
-          Where the jobs run (§ 8 PLX-Delivery): `github`, the forge's runners;
-          `on-prem`, the slots of the tenant's runner hosts (actions_runners)
-          for every size; `hybrid`, slots for the small and medium jobs and a
-          throwaway cloud instance for each large one.
+          Where the job runs (§ 8 PLX-Delivery): `github`, the forge's runners;
+          `byom`, a repo slot of the tenant's runner hosts.
         required: false
         type: string
         default: github
-      size:
-        description: The size of the job, `medium` or `small`; the label it asks for off the forge's runners is `ci-<size>`.
-        required: false
-        type: string
-        default: medium
       tasks:
         description: The repo's mise tasks to run, in order, separated by spaces; `test` runs `check` first.
         required: false
@@ -43,15 +37,6 @@ on:
         required: false
         type: boolean
         default: false
-      vault:
-        description: The vault CI reads (§ 3 PLX-Secrets). Default <owner>-ci.
-        required: false
-        type: string
-        default: ''
-    secrets:
-      op-service-account-token:
-        description: The vault's service account token, for the cache's keys where the runner has no Connect server.
-        required: false
 
 # No permissions of its own: the job has what its caller grants, `contents:
 # read` and, with `private-packages`, `packages: read`. A block here would
@@ -59,7 +44,7 @@ on:
 
 jobs:
   check:
-    runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || format('ci-{0}', inputs.size) }}
+    runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || 'ci-repo' }}
     steps:
       - uses: actions/checkout@v7
       # The tenant's private packages (§ 5 PLX-Delivery): the job's own token
