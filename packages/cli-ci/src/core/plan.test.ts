@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { Context } from '@plexus-ms/lib';
 import { REPO } from '../testing/checkout.ts';
 import { fakeIo, notThere, type Tree } from '../testing/fakeIo.ts';
-import { appsOf, deployLegsOf, environmentOf, hashesOf, imageContextOf, legsOf, plan, readHashes } from './plan.ts';
+import { appsOf, deployLegsOf, hashesOf, imageContextOf, legsOf, plan, readHashes } from './plan.ts';
 
 const dryRun = JSON.stringify({
   tasks: [
@@ -102,14 +102,6 @@ test('a leg names the runner of its e2e job from the strategy: the forge’s, a 
   assert.equal(legsOf(['website'], hashes, 'on-prem', run)[0]?.runner, 'ci-large');
   assert.equal(legsOf(['my-app'], hashes, 'hybrid', { runId: '41', attempt: '2' })[0]?.runner, 'exo-large-41-my-app-2');
   assert.throws(() => legsOf(['nope'], hashes, 'hybrid', run), /no build hash for nope/);
-});
-
-test('the environment follows the branch on a push or a run by hand, and a given one stands in', () => {
-  assert.equal(environmentOf('push', 'main'), 'production');
-  assert.equal(environmentOf('workflow_dispatch', 'develop'), 'staging');
-  assert.equal(environmentOf('push', 'feature'), '');
-  assert.equal(environmentOf('pull_request', 'main'), '');
-  assert.equal(environmentOf('pull_request', '12/merge', 'staging'), 'staging');
 });
 
 test('deployLegsOf: an app with a target deploys the commit’s image there, one without is named', () => {

@@ -20,10 +20,11 @@
 // overlay address. `mise run check` in one clone writes the shared bucket, and
 // in a second clone every task replays. In a job of the forge, `mise run build`
 // writes the trusted bucket with the trusted token, and without it fails in one
-// line; a build after a test in one checkout replays nothing. With the shared
-// server stopped, check says so in one line and runs. No remote-cache setting
-// of the caller's shell, and neither a Turbo login nor a linked repo, sends a
-// request anywhere. Needs Docker and the network, as the newborns do.
+// line; a build after a test in one checkout replays nothing, and the test
+// built nothing. With the shared server stopped, check says so in one line and
+// runs. No remote-cache setting of the caller's shell, and neither a Turbo
+// login nor a linked repo, sends a request anywhere. Needs Docker and the
+// network, as the newborns do.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -390,11 +391,11 @@ describe('a newborn app repo that names the runner host as its cache host', () =
     assert.doesNotMatch(ran.output, /build-ran/);
   });
 
-  test('in a job, a build after a test in one checkout reads nothing the test left in the local cache', async () => {
+  test('in a job, a build after a test in one checkout replays nothing, and the test built nothing', async () => {
     // A repo of its own name, so that neither bucket holds its tasks yet.
     const dir = await clone('one-checkout', 'https://github.com/acme/one-checkout');
     const tested = await verb(dir, 'test', job());
-    assert.match(tested, missed('lib:build'), 'the test built lib, into the local cache');
+    assert.doesNotMatch(tested, /lib:build/, 'in an app repo the test waits for no build');
     const built = await verb(dir, 'build', job());
     assert.doesNotMatch(built, /cache hit/, 'nothing replayed');
     assert.match(built, missed('lib:build'));

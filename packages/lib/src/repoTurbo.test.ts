@@ -202,7 +202,7 @@ test('no turbo input names an answers file', async () => {
   assert.doesNotMatch(textOf(await render(), 'turbo.json'), /answers/);
 });
 
-// The five verbs, the task graph and the hooks (§ 1 and § 6 of the decisions, PLX-Repo).
+// The six verbs, the task graph and the hooks (§ 1 and § 6 of the decisions, PLX-Repo).
 
 /** The tasks of a rendered `turbo.json`. */
 const turboOf = (result: Awaited<ReturnType<typeof render>>) =>
@@ -214,11 +214,11 @@ const turboOf = (result: Awaited<ReturnType<typeof render>>) =>
 
 const SHAPES = [{}, { publishes_packages: true }];
 
-test('a repo has the five verbs as root tasks, each taking an optional name, and no verify', async () => {
+test('a repo has the six verbs as root tasks, each taking an optional name, and no verify', async () => {
   for (const answers of SHAPES) {
     const mise = textOf(await render(answers), 'mise.toml');
     const tasks = tasksOf(mise);
-    for (const verb of ['dev', 'build', 'check', 'test', 'e2e']) {
+    for (const verb of ['dev', 'build', 'check', 'test', 'e2e', 'publish']) {
       assert.ok(tasks.includes(verb), `${verb} ${JSON.stringify(answers)}`);
       assert.match(taskOf(mise, verb), /^usage = .*\[name\]/m, verb);
     }
@@ -262,13 +262,43 @@ test('e2e runs the e2e of Turbo alone: it neither tests nor checks', async () =>
   }
 });
 
+test('publish runs the publish of Turbo in an app repo, and changeset publish in a package repo, and no other verb', async () => {
+  const app = runOf(textOf(await render(), 'mise.toml'), 'publish');
+  assert.match(app, /turbow trusted run publish/);
+  const packages = runOf(textOf(await render({ publishes_packages: true }), 'mise.toml'), 'publish');
+  assert.match(packages, /changeset publish/);
+  assert.doesNotMatch(packages, /turbow/);
+  for (const run of [app, packages])
+    assert.doesNotMatch(run, /mise run|turbow \w+ run (check|test|build|e2e)/, 'publish runs no other verb');
+});
+
 test('the dependsOn of the graph hold data dependencies only', async () => {
   for (const answers of SHAPES) {
     const tasks = turboOf(await render(answers));
-    for (const task of ['build', 'check', 'test', 'e2e']) assert.deepEqual(tasks[task]?.dependsOn, ['^build'], task);
+    for (const task of ['build', 'e2e']) assert.deepEqual(tasks[task]?.dependsOn, ['^build'], task);
     assert.equal(tasks.dev?.cache, false);
     assert.equal(tasks.dev?.dependsOn, undefined);
   }
+});
+
+test('check and test wait for no build in an app repo, whose packages export their source, and for the packages’ in a package repo', async () => {
+  const app = turboOf(await render());
+  const packages = turboOf(await render({ publishes_packages: true }));
+  for (const task of ['check', 'test']) {
+    assert.equal(app[task]?.dependsOn, undefined, `${task} of an app repo`);
+    assert.deepEqual(packages[task]?.dependsOn, ['^build'], `${task} of a package repo`);
+  }
+});
+
+test('publish is never cached and waits for the build of its own project only, in an app repo', async () => {
+  const tasks = turboOf(await render());
+  assert.equal(tasks.publish?.cache, false);
+  assert.deepEqual(tasks.publish?.dependsOn, ['build']);
+  assert.equal(
+    turboOf(await render({ publishes_packages: true })).publish,
+    undefined,
+    'a package repo has no Turbo publish',
+  );
 });
 
 test('test files are no input of build, and are an input of check and test', async () => {

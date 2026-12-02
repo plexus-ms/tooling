@@ -54,6 +54,11 @@ description = "No-op: an operations repo produces no artifact; third-party apps 
 usage = 'arg "[name]" hide=#true'
 run = 'echo "build: nothing to build in an operations repo"'
 
+[tasks.publish]
+description = "No-op: an operations repo publishes nothing"
+usage = 'arg "[name]" hide=#true'
+run = 'echo "publish: nothing to publish from an operations repo"'
+
 [tasks.lint]
 description = "Formatting of the text files: no trailing whitespace, one final newline, one kind of line ending"
 usage = '''

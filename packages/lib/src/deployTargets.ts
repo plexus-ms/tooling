@@ -17,6 +17,9 @@
 // the same app in the same environment declared in two files that both name
 // a target has no one place to deploy to, and that is an error, never a pick.
 //
+// `environmentOf` is the one place that says which environment a branch deploys
+// into, for `plx` and `plx-ci`.
+//
 //   plx deploy-targets [inventory]                    # {"app": {"production": "ssh://...", "staging": "ssh://..."}, ...}
 //   plx deploy-targets --environment production [inventory] # {"app": "ssh://...", ...}, one environment, flat
 //   plx deploy-targets --environment production --apps apps # [{"app": "...", "host": "ssh://..."}], the apps under apps/, for a matrix
@@ -29,6 +32,19 @@ const VARS_DIRS = ['group_vars', 'host_vars'];
 
 /** The environment a record without one is in. */
 export const DEFAULT_ENVIRONMENT = 'production';
+
+/**
+ * The environment a run deploys into (§ 3 PLX-Delivery): `given` when the
+ * caller stands in for an environment branch, else main is production and
+ * develop is staging, on a push or a run by hand; anything else, a pull
+ * request among it, deploys nowhere (the empty string). The one place the
+ * rule is written, for `plx` and `plx-ci`.
+ */
+export function environmentOf(event: string, ref: string, given = ''): string {
+  if (given) return given;
+  if (event !== 'push' && event !== 'workflow_dispatch') return '';
+  return ref === 'main' ? DEFAULT_ENVIRONMENT : ref === 'develop' ? 'staging' : '';
+}
 
 /** App name → environment → deploy target. */
 export type DeployTargets = Record<string, Record<string, string>>;

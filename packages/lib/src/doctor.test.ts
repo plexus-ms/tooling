@@ -38,8 +38,8 @@ test('the checks are exactly the requirements the contract pages say doctor chec
 
 // --- fixtures: a repo and its apps that pass every check -------------------------
 
-/** The five repo verbs, as `plx doctor` asks for them. */
-const VERBS = ['dev', 'build', 'check', 'test', 'e2e'];
+/** The six repo verbs, as `plx doctor` asks for them. */
+const VERBS = ['dev', 'build', 'check', 'test', 'e2e', 'publish'];
 
 /** The hooks `hk.pkl` of a repo that meets PLX-Repo/Hooks wires. */
 const HOOKS = ['pre-commit', 'pre-push'];
@@ -52,6 +52,7 @@ const ADVICE: Record<string, string> = {
   check: "add one that runs the repo's static checks",
   test: "add one that runs `check` and then the repo's tests",
   e2e: NO_USE,
+  publish: NO_USE,
 };
 const noTask = (verb: string) => `no root mise task \`${verb}\`: ${ADVICE[verb]}`;
 
@@ -315,9 +316,9 @@ test('mise could not list the tasks: PLX-Repo/Verbs says why, once', () => {
   ]);
 });
 
-// --- the five verbs and the hooks ----------------------------------------------------
+// --- the six verbs and the hooks ----------------------------------------------------
 
-test('a repo with the five verbs passes, with or without a lint task; each one missing is a finding naming it', () => {
+test('a repo with the six verbs passes, with or without a lint task; each one missing is a finding naming it', () => {
   assert.deepEqual(findings(repo({ tasks: { names: VERBS } })), []);
   for (const verb of VERBS)
     assert.deepEqual(findings(repo({ tasks: { names: VERBS.filter((v) => v !== verb) } })), [
@@ -840,7 +841,7 @@ const ws = (): Tree => ({
   },
 });
 
-/** What mise lists of a repo whose five verbs and lint exist. */
+/** What mise lists of a repo whose six verbs and lint exist. */
 const ALL_TASKS = [...VERBS, 'lint'];
 
 async function doctorOver(
@@ -1139,6 +1140,7 @@ test("a task's alias counts as the task, as `mise run` finds it", async () => {
       task('//:dev'),
       task('//:build'),
       task('//:e2e'),
+      task('//:publish'),
       task('//:test'),
       task('//:static', ['//:check']),
       task('biome', ['lint']),
@@ -1156,6 +1158,7 @@ test("a task from a file the repo includes from outside counts by its `dir`; a p
     JSON.stringify([
       task('dev', '/ws/web/mise.toml', '/ws/web'),
       task('build', '/shared/tasks.toml', '/ws/web'),
+      task('publish', '/ws/web/mise.toml', '/ws/web'),
       task('e2e', '/ws/web/../shared/more.toml', '/ws/web'),
       task('lint', '/ws/web/mise/tasks.toml', '/elsewhere'),
       task('check', '/ws/mise.toml', '/ws'),
