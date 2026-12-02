@@ -2506,7 +2506,7 @@ for (const old of ['on-prem', 'hybrid']) {
 }
 
 for (const old of ['hybrid', 'on-prem']) {
-  test(`update: an operations repo that answered ${old} loses the housekeeping workflow and both answers for it, and its commit names them`, async () => {
+  test(`update: an operations repo that answered ${old} loses what it held of the housekeeping, and its commit names what it removed`, async () => {
     fixture(`old-name-operations-${old}`);
     const answers = { tenant: 'acme', ci_strategy: old, pr_reviewers: 'alice', alerts_email: 'ops@acme.example' };
     const dir = join(WS, 'acme', 'operations');
@@ -2517,8 +2517,6 @@ for (const old of ['hybrid', 'on-prem']) {
       plxVersion: BEFORE_MOVE,
       root: templatesBefore(mkdtempSync(join(WS, 'before-')), CURRENT, REUSED),
     });
-    // The released version asks no housekeeping: a repo that took the version after it holds that answer too.
-    put(join(dir, 'PLEXUS.md'), read(join(dir, 'PLEXUS.md')).replace('\n---\n', '\nhousekeeping: true\n---\n'));
     assert.ok(
       existsSync(join(dir, '.github/workflows/housekeeping.yml')) === (old === 'hybrid'),
       'born with the sweep',
@@ -2540,18 +2538,98 @@ for (const old of ['hybrid', 'on-prem']) {
     assert.deepEqual(result?.conflicted, [], out);
     const marker = onVersion('acme-operations', CURRENT, 'PLEXUS.md');
     assert.match(marker, new RegExp(`^ci_strategy: ${old}$`, 'm'));
-    assert.doesNotMatch(marker, /^(housekeeping|alerts_email):/m);
+    assert.doesNotMatch(marker, /^alerts_email:/m);
     assert.throws(() => onVersion('acme-operations', CURRENT, '.github/workflows/housekeeping.yml'), 'no sweep');
     assert.doesNotMatch(onVersion('acme-operations', CURRENT, 'mise.toml'), /cli-ci/);
     const fresh = await renderBundled(['repo-operations', 'updates'], { ...answers, ci_strategy: 'byom' });
     assert.deepEqual(fresh.errors, []);
     sameButMarker('acme-operations', fresh);
     const message = git(remote('acme-operations'), 'log', '-1', '--format=%B', `plexus/${CURRENT}`);
-    for (const key of ['housekeeping', 'alerts_email'])
-      assert.match(message, new RegExp(`^- PLEXUS\\.md: ${key}$`, 'm'), key);
-    if (old === 'hybrid') assert.match(message, /housekeeping\.yml/, 'the commit names the file it deleted');
+    // Only a repo that answered hybrid was asked the address, and only it held the workflow.
+    if (old === 'hybrid') {
+      assert.match(message, /^- PLEXUS\.md: alerts_email$/m);
+      assert.match(
+        git(remote('acme-operations'), 'show', '--name-status', '--format=', `plexus/${CURRENT}`),
+        /^D\t\.github\/workflows\/housekeeping\.yml$/m,
+        'the commit deletes the workflow',
+      );
+    }
   });
 }
+
+test('update: an operations repo whose version asks housekeeping and alerts_email loses the workflow and both answers, and the commit and the pull request name them', async () => {
+  fixture('operations-housekeeping');
+  // The version the repo is on: this checkout's templates with the two questions, the workflow and the plx-ci pin
+  // that mounted the daily sweep.
+  const before = join(WS, 'before-templates');
+  cpSync(templatesRoot(), before, { recursive: true });
+  writeVersionFiles(before, '0.1.0');
+  const manifest = join(before, 'repo-operations', 'template.yml');
+  put(
+    manifest,
+    read(manifest).replace(
+      '\npolicies:',
+      `
+  housekeeping:
+    type: bool
+    default: false
+
+  alerts_email:
+    type: str
+    default: ""
+    when: "{{ housekeeping }}"
+
+policies:`,
+    ),
+  );
+  const workflows = join(before, 'repo-operations', 'files', '.github', 'workflows');
+  put(
+    join(workflows, '{% if housekeeping %}housekeeping.yml{% endif %}.jinja'),
+    'name: housekeeping\non:\n  schedule:\n    - cron: "17 3 * * *"\njobs:\n  sweep:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo {{ alerts_email }}\n',
+  );
+  const dir = join(WS, 'acme', 'operations');
+  await newSite(new Context({ yes: true }, { ...realIo(), stderr: new PassThrough() }), {
+    dir,
+    templates: ['repo-operations'],
+    answers: { tenant: 'acme', housekeeping: true, alerts_email: 'ops@acme.example' },
+    plxVersion: '0.1.0',
+    root: before,
+  });
+  assert.match(read(join(dir, 'PLEXUS.md')), /^housekeeping: true$/m, 'born with both');
+  assert.match(read(join(dir, 'PLEXUS.md')), /^alerts_email: ops@acme\.example$/m, 'born with both');
+  assert.ok(existsSync(join(dir, '.github/workflows/housekeeping.yml')), 'born with the sweep');
+  git(dir, 'checkout', '--quiet', '-B', 'main');
+  commit(dir, 'born');
+  withOrigin(dir, 'acme-operations');
+
+  const fetchBefore: FetchVersion = async (_ctx, version) => {
+    FETCHED.push(version);
+    return { plxTemplate: PLX_TEMPLATE, templates: before };
+  };
+  const { result, error, out } = await runUpdate(
+    { yes: true },
+    { repo: dir, plxVersion: CURRENT, templates: templatesRoot(), fetch: fetchBefore, to: CURRENT },
+  );
+  assert.equal(error, undefined, out);
+  assert.deepEqual(result?.failed, [], out);
+  assert.deepEqual(result?.conflicted, [], out);
+  assert.doesNotMatch(onVersion('acme-operations', CURRENT, 'PLEXUS.md'), /^(housekeeping|alerts_email):/m);
+  assert.throws(
+    () => onVersion('acme-operations', CURRENT, '.github/workflows/housekeeping.yml'),
+    'the workflow is gone',
+  );
+  const message = git(remote('acme-operations'), 'log', '-1', '--format=%B', `plexus/${CURRENT}`);
+  for (const key of ['housekeeping', 'alerts_email']) {
+    assert.ok(has(out, `removed from PLEXUS.md, since no template asks or reads it at ${CURRENT}: ${key}`), out);
+    assert.match(message, new RegExp(`^- PLEXUS\\.md: ${key}$`, 'm'), key);
+    assert.match(pull('acme-operations', CURRENT, '.body'), new RegExp(`^- \`${key}\` from \`PLEXUS\\.md\`\\.$`, 'm'));
+  }
+  assert.match(
+    git(remote('acme-operations'), 'show', '--name-status', '--format=', `plexus/${CURRENT}`),
+    /^D\t\.github\/workflows\/housekeeping\.yml$/m,
+    'the commit deletes the workflow',
+  );
+});
 
 test('update: a repo that still tracks an answers file is refused, pointing to the crossover runbook', async () => {
   fixture('update-uncrossed', 'uncrossed');
