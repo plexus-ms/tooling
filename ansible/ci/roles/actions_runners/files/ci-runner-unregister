@@ -80,14 +80,13 @@ unset_dropin() {
   fi
 }
 rows=$(mktemp)
+recheck=$(mktemp)
 headers=$(mktemp)
 body=$(mktemp)
-trap 'rm -f "$rows" "$headers" "$body"; unset_dropin' EXIT
-if ! $hard; then
-  mkdir -p "$(dirname "$dropin")"
-  printf '[Service]\nRestart=no\n' >"$dropin"
-  systemctl daemon-reload
-fi
+trap 'rm -f "$rows" "$recheck" "$headers" "$body"; unset_dropin' EXIT
+mkdir -p "$(dirname "$dropin")"
+printf '[Service]\nRestart=no\n' >"$dropin"
+systemctl daemon-reload
 
 # Writes the runners of this host the forge lists, "<id> <name> <busy>" each,
 # from every page, to the file $1: the listing is paginated, and the Link
@@ -150,6 +149,17 @@ look() {
   }
 }
 
+# Removes the runner $1 (named $2) from the forge; fails where it could not.
+remove_runner() {
+  if api -X DELETE -H "$auth" "$api_base/$base/actions/runners/$1"; then
+    removed=$((removed + 1))
+    say "removed $2"
+  else
+    say "the forge refused to remove $2" >&2
+    return 1
+  fi
+}
+
 running() { [ "$(systemctl is-active "ci-runner@$1.service" || true)" = active ]; }
 
 # Stops every slot unit that is up and is not one waited for ($1, each slot
@@ -193,14 +203,26 @@ while :; do
       fi
       say "stopped $slot with its job running"
     fi
-    tried="$tried$id "
     acted=true
-    systemctl stop "ci-runner@$slot.service"
-    if api -X DELETE -H "$auth" "$api_base/$base/actions/runners/$id"; then
-      removed=$((removed + 1))
-      say "removed $name"
+    if $hard; then
+      # Every job is to end: the slot first, then the runner.
+      tried="$tried$id "
+      systemctl stop "ci-runner@$slot.service"
+      remove_runner "$id" "$name" || true
+    elif remove_runner "$id" "$name"; then
+      # The runner is gone and gets no job; with the restarts off the slot
+      # cannot register another, so it is stopped after.
+      tried="$tried$id "
+      systemctl stop "ci-runner@$slot.service"
     else
-      say "the forge refused to remove $name" >&2
+      # A removal the forge refuses may be a runner that has taken a job since
+      # the look: if it is busy now, its slot is waited for, else it is given up.
+      look "$recheck"
+      if awk -v i="$id" '$1 == i && $3 == "true" { found = 1 } END { exit !found }' "$recheck" && running "$slot"; then
+        waiting="$waiting$slot "
+      else
+        tried="$tried$id "
+      fi
     fi
   done 3<"$rows"
   stop_others "$waiting"
