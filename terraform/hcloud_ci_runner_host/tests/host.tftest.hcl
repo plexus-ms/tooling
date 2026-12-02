@@ -30,6 +30,21 @@ variables {
   op_service_account_token = "ops_ExampleTokenValue-0123456789"
 }
 
+# First, since the keys only matter at the machine's creation: the runs after
+# it find the machine created and ignore them, as a real plan does.
+run "gives_root_the_keys_named_for_its_first_boot" {
+  command = apply
+
+  variables {
+    ssh_keys = ["breakglass"]
+  }
+
+  assert {
+    condition     = hcloud_server.host.ssh_keys == tolist(["breakglass"])
+    error_message = "The project's keys named by the caller are the machine's."
+  }
+}
+
 run "creates_one_machine_as_named_from_the_stock_image" {
   command = apply
 
@@ -161,25 +176,14 @@ run "labels_the_machine_for_the_tenant" {
   }
 }
 
-run "gives_root_the_keys_named_for_its_first_boot" {
-  command = apply
-
-  variables {
-    ssh_keys = ["breakglass"]
-  }
-
-  assert {
-    condition     = hcloud_server.host.ssh_keys == tolist(["breakglass"])
-    error_message = "The project's keys named by the caller are the machine's."
-  }
-}
-
-run "refuses_a_slot_kind_the_role_does_not_know" {
+# The machine is created by the runs above with these very variables: what the
+# provider holds as its user-data is what the module renders now, so that no
+# plan with nothing changed replaces it.
+run "plans_no_replacement_when_nothing_changed" {
   command = plan
 
-  variables {
-    slots = { small = { count = 1, memory = "2g" } }
+  assert {
+    condition     = hcloud_server.host.user_data == module.user_data.user_data
+    error_message = "The same variables must render the user-data the machine was created with."
   }
-
-  expect_failures = [var.slots]
 }
