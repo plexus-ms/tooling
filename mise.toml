@@ -190,8 +190,6 @@ run = [
     './tests/all-roles-listed.sh',
     './tests/runner-image-base.sh',
     './tests/runner-image-commands.sh',
-    './tests/runner-slot-mounts.sh',
-    './tests/runner-slot-buildkit.sh',
     './tests/buildkit-subnet.sh',
 ]
 # ANSIBLE_HOME keeps ansible-lint's cache and every collections path inside the

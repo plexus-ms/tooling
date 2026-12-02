@@ -3,7 +3,7 @@
 # service listens (actions_runners), from the one variable the service's
 # configuration takes its port from: the role writes BUILDKIT_HOST from
 # actions_runners_buildkit_port into slot.env, and files/ci-runner-slot hands
-# it to the container, whatever its size; a publish job reads it there, and
+# it to the container, whatever its kind; a publish job reads it there, and
 # builds through the runner's Docker where it is unset. Runs the slot script
 # with its paths moved into a directory of its own and docker replaced by a
 # stub that prints the arguments, as runner-slot-mounts.sh does.
@@ -25,18 +25,19 @@ fi
 
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-mkdir "$dir/etc" "$dir/run"
-sed -e "s|/etc/ci-runner/|$dir/etc/|g" -e "s|/run/ci-runner/|$dir/run/|g" \
-  -e "s|/usr/bin/docker|$dir/docker|g" "$slot" >"$dir/ci-runner-slot"
+mkdir "$dir/etc" "$dir/run" "$dir/turbo"
+sed -e "s|/etc/ci-runner/|$dir/etc/|g" -e "s|/etc/ci-turbo-cache/|$dir/turbo/|g" \
+  -e "s|/run/ci-runner/|$dir/run/|g" -e "s|/usr/bin/docker|$dir/docker|g" "$slot" >"$dir/ci-runner-slot"
 printf '#!/bin/sh\nprintf "%%s\\n" "$@"\n' >"$dir/docker"
 chmod +x "$dir/docker"
 printf 'IMAGE=image\nCACHE_DIR=/cache-dir\nBUILDKIT_HOST=tcp://127.0.0.1:4321\n' >"$dir/etc/slot.env"
-for size in small medium large; do
-  printf 'MEMORY=1g\n' >"$dir/etc/size-$size.env"
-  : >"$dir/run/$size-1.env"
-  args=$(sh "$dir/ci-runner-slot" "$size-1")
+: >"$dir/turbo/slot.env"
+for kind in repo delivery; do
+  printf 'MEMORY=1g\n' >"$dir/etc/kind-$kind.env"
+  : >"$dir/run/$kind-1.env"
+  args=$(sh "$dir/ci-runner-slot" "$kind-1")
   if ! printf '%s\n' "$args" | grep -qx 'BUILDKIT_HOST=tcp://127.0.0.1:4321'; then
-    echo "✗ a $size slot is not given BUILDKIT_HOST" >&2
+    echo "✗ a $kind slot is not given BUILDKIT_HOST" >&2
     failed=1
   fi
 done
