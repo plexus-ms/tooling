@@ -216,7 +216,7 @@ test('a host’s own value wins over the default, attribute by attribute, and an
   };
   for (const [key, value] of Object.entries(own)) {
     assert.match(
-      second,
+      other,
       typeof value === 'string' ? new RegExp(value.replaceAll('.', '\\.')) : value,
       `ci-2 takes its own ${key}`,
     );
@@ -229,11 +229,21 @@ test('a host’s own value wins over the default, attribute by attribute, and an
   for (const [key, value] of Object.entries(usual)) {
     assert.match(first, typeof value === 'string' ? new RegExp(value) : value, `ci-1 takes the usual ${key}`);
     assert.doesNotMatch(
-      second,
+      other,
       typeof value === 'string' ? new RegExp(value) : value,
       `ci-2 does not take the usual ${key}`,
     );
   }
+  // What the module is given is what the output shows, for the attributes a plan lays open: the machine and the firewall.
+  const resource = (name: string, kind: string) =>
+    planned.output
+      .split(`# module.runner_host["${name}"].${kind}.host will be created`)[1]
+      ?.split('\n  # ')[0]
+      ?.split('\nPlan:')[0] ?? '';
+  assert.match(resource('ci-2', 'hcloud_server'), /location\s+= "nbg1"[\s\S]*server_type\s+= "cpx52"[\s\S]*"key-b"/);
+  assert.match(resource('ci-1', 'hcloud_server'), /location\s+= "fsn1"[\s\S]*server_type\s+= "cpx42"[\s\S]*"key-a"/);
+  assert.match(resource('ci-2', 'hcloud_firewall'), /203\.0\.113\.0\/24/);
+  assert.doesNotMatch(resource('ci-1', 'hcloud_firewall'), /203\.0\.113\.0\/24/);
   // A key that is no attribute is refused where it stands, in the hosts and in the defaults, and named.
   writeHosts(dir, USUAL, '  "ci-1" = { locaton = "nbg1" }');
   const typoHost = await run('plan', '-input=false');
