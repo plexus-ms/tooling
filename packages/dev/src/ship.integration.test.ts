@@ -2503,6 +2503,11 @@ for (const old of ['on-prem', 'hybrid']) {
     // The answer moved to repo-operations, a template this marker does not list: the update keeps it, as it does
     // any answer of a template the markers do not list, and the doctor reports it for its human to delete.
     assert.equal(/^alerts_email:/m.test(marker), old === 'hybrid');
+    assert.match(
+      git(remote('acme-shop'), 'log', '-1', '--format=%B', `plexus/${CURRENT}`),
+      /^- PLEXUS\.md: turbo_cache_host: ""$/m,
+      'an empty answer set is named as one',
+    );
   });
 }
 
