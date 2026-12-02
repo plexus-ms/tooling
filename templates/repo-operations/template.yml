@@ -40,6 +40,14 @@ questions:
     # value but the default is refused.
     validator: "{% if ci_jobs_strategy != ('byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy) %}follows ci_strategy and is never answered{% endif %}"
 
+  # Stays for the transition of the tenants that run their runner host by playbook; the issues labelled Contraction
+  # track its removal. What it keeps is what the repo answered at the earlier version, not what the inventory lists.
+  ci_playbook:
+    type: bool
+    help: "Does the repo still manage a runner host by a playbook run from outside, as versions before this one did (§ 10.4 of the project Plain pipeline): the mount ci.yml, the mise task ci and the inventory group ci? A new repo creates its runner hosts by Terraform in ci/ and leaves it off; a repo that answered an old name of byom is taken to have it on until a person turns it off"
+    default: "{{ ci_strategy in ['on-prem', 'hybrid'] }}"
+    when: "{{ ci_jobs_strategy == 'byom' }}"
+
   ci_overlay:
     type: str
     help: "How a deploy of a third-party app reaches its host (§ 8 PLX-Delivery): none, as the inventory names it; netbird, over the tenant's overlay, which a job on the forge's runners joins for its length"
