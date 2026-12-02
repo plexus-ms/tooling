@@ -168,12 +168,14 @@ build() {
 # shellcheck disable=SC2329 # called through try
 syn_build() {
   before=$(syns)
-  build Dockerfile.syn >&2
+  build Dockerfile.syn >"$work/syn.out"
   [ "$(syns)" = "$before" ] || echo STAND-IN-SECRET
 }
 try "a build's ADD <url>, fetched by BuildKit" BLOCKED build Dockerfile.add
 try "a build's RUN step, forwarded from BuildKit's bridge" BLOCKED build Dockerfile.run
 try "a build's RUN step, a SYN through an AF_PACKET socket" BLOCKED syn_build
+# What the step says of itself: its capabilities, and whether it sent.
+sed 's/^/    /' "$work/syn.out"
 
 # Every load of the ruleset, whoever starts it, while a unit of cloud-init's
 # reads in a loop: it never stops reading, and root on the host never reads.
