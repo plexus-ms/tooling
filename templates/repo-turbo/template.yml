@@ -55,6 +55,7 @@ questions:
 
   # The node the repo's mise.toml pins and the job deploy installs: never asked, so in no marker and no answers, and
   # written once here for both files. A person's value would move one pin away from the other, so none is accepted.
+  # The operations repo and the Dockerfiles keep their own node versions.
   node_version:
     type: str
     when: false

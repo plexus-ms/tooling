@@ -110,7 +110,8 @@ done
 # slot's environment says not to (Playwright's docs, "Stale browser removal"
 # of browsers.md). The two versions name different ffmpeg revisions; the
 # environment is the one the repo slot's script handed its container above.
-# The platform is named, since the older package does not know every host's.
+# The platform is named, since the older package does not know every host's; PLAYWRIGHT_HOST_PLATFORM_OVERRIDE is
+# undocumented and only picks which download the install makes.
 pack() {
   (cd "$dir" && npm pack "playwright-core@$1" --silent >/dev/null && mkdir "pw-$1" && tar -xzf "playwright-core-$1.tgz" -C "pw-$1")
 }
@@ -124,8 +125,7 @@ survives() {
   [ -d "$cache/ffmpeg-1011" ] || { echo "✗ the second job installed no ffmpeg-1011" >&2; return 2; }
   [ -d "$cache/ffmpeg-1013" ]
 }
-pack 1.65.1
-pack 1.60.0
+pack 1.65.1 && pack 1.60.0 || { echo "✗ the registry is unreachable: the two Playwright versions could not be fetched" >&2; exit 1; }
 # The control: without the variable the second job removes the first one's browser, so the test can fail.
 if survives "" 2>/dev/null; then
   echo "✗ without PLAYWRIGHT_SKIP_BROWSER_GC the first job's browser survives: this check shows nothing" >&2

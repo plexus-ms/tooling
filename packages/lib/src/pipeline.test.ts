@@ -192,12 +192,13 @@ test('the job deploy reads no mise.toml of the repo: its config paths are ignore
     assert.deepEqual(deploy?.env, { MISE_IGNORED_CONFIG_PATHS: '${{ github.workspace }}' });
     // The action sets mise up and installs nothing: what it would install is read from the repo's config.
     assert.equal(deploy?.steps?.[1]?.uses, 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92');
-    assert.deepEqual(deploy?.steps?.[1]?.with, { install: false, cache: false });
+    assert.deepEqual(deploy?.steps?.[1]?.with, { install: false, cache: false, export_path: false });
     assert.equal(deploy?.steps?.[1]?.env, undefined);
     // node at the version the repo's own mise.toml gets from the same variable, plx and plx-ci at the Plexus version.
     const node = /^node = "([^"]+)"$/m.exec(textOf(result, 'mise.toml'))?.[1];
     assert.ok(node, 'mise.toml pins node');
     const tool = (name: string) => `'npm:@plexus-ms/${name}[allow_low_downloads=true]@${VERSION}'`;
+    assert.equal(deploy?.steps?.[2]?.['working-directory'], '${{ runner.temp }}');
     assert.equal(deploy?.steps?.[2]?.run, `mise use -g node@${node} ${tool('cli')} ${tool('cli-ci')}`);
     assert.deepEqual(
       stepsOf(deploy)
@@ -375,6 +376,7 @@ test('a step of an app repo’s workflows is one command, and the only expressio
       "${{ runner.environment == 'github-hosted' }}",
       '${{ github.ref }}',
       '${{ github.workspace }}',
+      '${{ runner.temp }}',
       '${{ github.token }}',
       '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}',
       '${{ steps.setup.outputs.server-actions-key }}',
