@@ -1,61 +1,213 @@
 ---
-# The tenant's own CI capacity (§ 8 PLX-Delivery): a host that runs the
-# container slots the tenant's pipelines queue their small and medium jobs
-# on, and nothing else — no apps, no ingress. Mounted on the inventory group
-# `ci`; a guest of the tenant's hypervisor is created and reached through the
-# plexus.infrastructure playbook first.
+# A runner host of the tenant's own (§ 8 PLX-Delivery), set up by this
+# playbook run on the host itself, as root, against localhost, with no
+# inventory: a host that runs the tenant's container slots and nothing else,
+# no apps, no ingress. It is run as root on the host, the first time and
+# every time after:
 #
-#   ansible-playbook plexus.ci.playbook
-#   ansible-playbook plexus.ci.playbook --limit runner-host --tags actions_runners
+#   OP_SERVICE_ACCOUNT_TOKEN=… ansible-playbook plexus.ci.playbook -e @values.yml
+#   OP_SERVICE_ACCOUNT_TOKEN=… ansible-playbook plexus.ci.playbook -e @values.yml --tags actions_runners
+#
+# The values, as extra variables; every other variable of the roles keeps
+# its default, and is given the same way to change it:
+#
+#   ci_owner                the tenant's forge organisation: where the slots
+#                           register, the prefix of the buckets and of the
+#                           vault; required
+#   iam_admins              the admins, `[{ name, ssh_keys }]`; required, at
+#                           least one, since root logins close
+#   actions_runners_slots   the slots by kind, `repo` and `delivery`, each
+#                           `{ count, memory }`, both keys required; one of
+#                           each by default
+#   netbird_enabled         join the overlay; by default where the host has a
+#                           delivery slot or serves its caches on the overlay
+#   netbird_management_url  the overlay's management server, where it joins
+#   turbo_cache_overlay     the tenant's cache host (plexus.ci.turbo_cache);
+#                           false by default
+#   actions_runners_connect a Connect server of the host's own
+#                           (plexus.ci.actions_runners); false by default
+#
+# The flags are booleans: on the command line as JSON, -e '{"key": true}',
+# since `-e key=value` gives a string, which the run refuses at its start.
+#
+# What a slot's container holds (plexus.ci.actions_runners, its defaults):
+# every slot the job's single-use runner config, its kind's memory limit,
+# the host's network, on which it reaches what listens on loopback (the
+# BuildKit service, the cache servers, the registry pair and the Connect
+# server where they run) and the overlay where the host has joined it, and
+# what its job brings, the forge's token for the job and the secrets the job
+# reads. A `repo` slot, which runs a repo's own code, besides mounts the
+# caches the repo slots share and holds the two cache servers' addresses and
+# tokens. A `delivery` slot, whose jobs hold the deploy key, holds nothing
+# besides. With actions_runners_connect every slot of both kinds holds the
+# Connect server's token, which reads every secret of the CI vault, the
+# deploy key among them. No slot holds a capability (so no sudo), the Docker
+# socket, the App's key, the host vault's token or a bucket's key.
+#
+# The one secret is OP_SERVICE_ACCOUNT_TOKEN in the run's environment, a
+# service account's token that reads the host's vault, <ci_owner>-ci-host,
+# with the vault's CLI, `op`, which the host has on its PATH. The playbook
+# reads every other secret from there itself (vars/vault.yml names the items
+# and fields), and none is passed in. A runner host sends no mail: no mail
+# relay is mounted, and a failed unit shows in the journal alone.
+#
+# The first play locks the host down: the values are checked before
+# anything changes, then the jobs' user takes the runner image's uid, the
+# admins are created, and sshd takes keys alone and closes root logins.
+# Before sshd only one step can reach outside the host, the install of sudo
+# where the image lacks it. Then the apt cache is updated and nftables
+# installed, which can fail for a reason outside the host: sshd is closed by
+# then, the firewall not yet loaded. After them the firewall drops what it
+# does not admit, and the provider's metadata addresses are closed to every
+# sender but cloud-init's units. Root logins
+# close although root runs the playbook: the sshd role keeps them open only
+# for a run that logged in as root over SSH, which this one never did, so it
+# is told the first admin's name instead. The handlers of the first play run
+# even when a task of it fails. The second play reads the vault and sets up
+# the rest: the baseline, the overlay, Docker, the cache servers, the slots.
 #
 # Tags: every play carries its layer (`host`, `ci`) and every role its own
-# name. The slots mint their runner configs with the tenant's CI App and read
-# the registry buckets with the storage key, and the Turbo cache servers read
-# their buckets with their keys, all from the environment the wrapper
-# resolves (secrets.env).
-- name: Host baseline of the CI hosts
-  hosts: ci
+# name.
+- name: Lock down the runner host
+  hosts: localhost
+  connection: local
   become: true
   tags: [host]
-  # Facts by a task tagged `always`, in every play: the implicit gathering
-  # carries only the play's tags and is skipped under a role's tag alone.
+  force_handlers: true
   gather_facts: false
+  # What the roles take from the values, in both plays.
+  vars: &values
+    actions_runners_org: "{{ ci_owner }}"
+    turbo_cache_owner: "{{ ci_owner }}"
+    netbird_enabled: "{{ (actions_runners_slots.delivery.count | default(0) | int > 0) or turbo_cache_overlay | default(false) | bool }}"
   pre_tasks:
+    - name: Require the owner
+      ansible.builtin.assert:
+        that: ci_owner | default('') | length > 0
+        fail_msg: ci_owner, the tenant's forge organisation, is required.
+        quiet: true
+      tags: [always]
+
+    - name: Require the service account token
+      ansible.builtin.assert:
+        that: lookup('ansible.builtin.env', 'OP_SERVICE_ACCOUNT_TOKEN') | length > 0
+        fail_msg: OP_SERVICE_ACCOUNT_TOKEN, a token that reads the vault {{ ci_owner }}-ci-host, is required in the environment.
+        quiet: true
+      tags: [always]
+
+    - name: Require an admin
+      ansible.builtin.assert:
+        that: iam_admins | default([]) | length > 0
+        fail_msg: iam_admins, at least one admin with an SSH key, is required, since root logins close.
+        quiet: true
+      tags: [always]
+
+    # `-e key=value` hands a string, which a condition refuses far into the run.
+    - name: Require the flags as booleans
+      ansible.builtin.assert:
+        that: ci_not_boolean | length == 0
+        fail_msg: >-
+          {{ ci_not_boolean | join(', ') }}: true or false, not a string; on the
+          command line as JSON, -e '{"{{ ci_not_boolean | first | default('key') }}": true}'.
+        quiet: true
+      vars:
+        ci_not_boolean: "{{ ci_not_boolean_names | default('', true) | split }}"
+        ci_not_boolean_names: >-
+          {% for name in ['netbird_enabled', 'turbo_cache_overlay', 'actions_runners_registry',
+          'actions_runners_connect', 'actions_runners_image_build']
+          if lookup('ansible.builtin.vars', name, default=false) is not boolean %}{{ name }} {% endfor %}
+      tags: [always]
+
+    - name: The slots' values and the jobs' user
+      ansible.builtin.import_role:
+        name: plexus.ci.actions_runners
+        tasks_from: host
+      tags: [actions_runners]
+
     - name: Gather facts
       ansible.builtin.setup:
       tags: [always]
   roles:
-    - { role: plexus.host.base, tags: [base] }
-    - { role: plexus.host.hostname, tags: [hostname], when: hostname_enabled }
-    - { role: plexus.host.netbird, tags: [netbird], when: netbird_enabled }
     - { role: plexus.host.iam, tags: [iam] }
-    - { role: plexus.host.upgrades, tags: [upgrades] }
-    - { role: plexus.host.mail, tags: [mail] }
-    # Its images are the runner housekeeping's (actions_runners).
-    - { role: plexus.host.docker, tags: [docker], docker_image_prune: false }
+    - role: plexus.host.sshd
+      tags: [sshd]
+      environment:
+        SUDO_USER: "{{ iam_admins[0].name }}"
+  tasks:
+    - name: Update the apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+      tags: [firewall]
+
+    - name: The firewall
+      ansible.builtin.import_role:
+        name: plexus.host.firewall
+      tags: [firewall]
+
+    - name: The metadata rule
+      ansible.builtin.import_role:
+        name: plexus.ci.actions_runners
+        tasks_from: metadata
+      tags: [firewall, actions_runners]
 
 - name: The runner slots
-  hosts: ci
+  hosts: localhost
+  connection: local
   become: true
   tags: [ci]
   gather_facts: false
+  vars_files: [vars/vault.yml]
+  vars: *values
   pre_tasks:
     - name: Gather facts
       ansible.builtin.setup:
       tags: [always]
-  roles:
-    - { role: plexus.ci.actions_runners, tags: [actions_runners] }
-    - { role: plexus.ci.turbo_cache, tags: [turbo_cache] }
 
-- name: Lock down the CI hosts
-  hosts: ci
-  become: true
-  tags: [host]
-  gather_facts: false
-  pre_tasks:
-    - name: Gather facts
-      ansible.builtin.setup:
+    - name: Read the secrets from the vault {{ ci_owner }}-ci-host
+      ansible.builtin.command:
+        argv: [op, read, --no-newline, "op://{{ ci_owner }}-ci-host/{{ item.item }}/{{ item.field }}"]
+      when: item.when is not defined or lookup('ansible.builtin.vars', item.when) | bool
+      loop: "{{ ci_vault }}"
+      loop_control:
+        label: "{{ item.item }}/{{ item.field }}"
+      register: ci_vault_read
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      no_log: true
+      tags: [always]
+
+    # What the vault's CLI said is no secret, and the one way to tell a
+    # missing item from a token the vault refuses.
+    - name: Require every secret asked for
+      ansible.builtin.assert:
+        that: unread | length == 0
+        fail_msg: "The vault {{ ci_owner }}-ci-host gave no {{ unread | join('; no ') }}."
+        quiet: true
+      vars:
+        unread: >-
+          {%- set unread = [] -%}
+          {%- for read in ci_vault_read.results if read.rc is defined and read.rc != 0 -%}
+          {%- set _ = unread.append(read.item.item ~ '/' ~ read.item.field ~ ' (' ~ (read.stderr | trim) ~ ')') -%}
+          {%- endfor -%}
+          {{ unread }}
+      tags: [always]
+
+    # By index, so that not even a censored loop item holds a secret.
+    - name: Hand the secrets to the roles
+      ansible.builtin.set_fact:
+        "{{ ci_vault[item].var }}": "{{ ci_vault_read.results[item].stdout }}"
+      loop: "{{ range(ci_vault | length) | list }}"
+      when: ci_vault_read.results[item].rc is defined
+      no_log: true
       tags: [always]
   roles:
-    - { role: plexus.host.firewall, tags: [firewall] } # after the roles that open ports in it
-    - { role: plexus.host.sshd, tags: [sshd] }         # last: closes root logins once an admin has logged in
+    - { role: plexus.host.base, tags: [base] }
+    - { role: plexus.host.upgrades, tags: [upgrades] }
+    - { role: plexus.host.netbird, tags: [netbird], when: netbird_enabled | bool }
+    # Its images are the runner housekeeping's (actions_runners).
+    - { role: plexus.host.docker, tags: [docker], docker_image_prune: false }
+    # Before the slots: a repo slot's container reads the file it writes.
+    - { role: plexus.ci.turbo_cache, tags: [turbo_cache] }
+    - { role: plexus.ci.actions_runners, tags: [actions_runners] }

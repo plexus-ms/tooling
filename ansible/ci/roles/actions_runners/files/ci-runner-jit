@@ -5,15 +5,24 @@
 # single-use: the runner registers with it, takes one job, and the forge
 # removes the registration when the job ends. Hand-runnable as root:
 #
-#   ci-runner-jit small-1 && cat /run/ci-runner/small-1.env
+#   ci-runner-jit repo-1 && cat /run/ci-runner/repo-1.env
 #
-# From /etc/ci-runner/runner.env: SCOPE (repo | org), REPO (owner/name),
-# ORG, GROUP (the runner group's name, scope org), HOST (the name prefix),
-# EXTRA_LABELS (comma-separated). From /etc/ci-runner/app.env: APP_CLIENT_ID;
-# the App's private key is /etc/ci-runner/app.pem.
+# The slot registers as <HOST>-<slot> with the one label ci-<kind>; a slot
+# whose name begins with no kind (repo, delivery) registers nothing. From
+# /etc/ci-runner/runner.env: SCOPE (repo | org), REPO (owner/name), ORG,
+# GROUP (the runner group's name, scope org), HOST (the host's own name).
+# From /etc/ci-runner/app.env: APP_CLIENT_ID; the App's private key is
+# /etc/ci-runner/app.pem.
 set -euo pipefail
-instance=${1:?the slot, e.g. small-1}
-size=${instance%-*}
+instance=${1:?the slot, e.g. repo-1}
+kind=${instance%-*}
+case "$kind" in
+  repo | delivery) ;;
+  *)
+    echo "ci-runner-jit: $instance is of no kind; the kinds are repo and delivery" >&2
+    exit 1
+    ;;
+esac
 # shellcheck source=/dev/null
 . /etc/ci-runner/runner.env
 # shellcheck source=/dev/null
@@ -82,8 +91,7 @@ free_name() {
     done
 }
 
-labels=$(jq -nc --arg size "ci-$size" --arg extra "${EXTRA_LABELS:-}" \
-  '[$size] + ($extra | split(",") | map(select(. != "")))')
+labels=$(jq -nc --arg l "ci-$kind" '[$l]')
 body=$(jq -nc --arg n "$name" --argjson g "$group_id" --argjson l "$labels" \
   '{name: $n, runner_group_id: $g, labels: $l, work_folder: "_work"}')
 
