@@ -227,7 +227,7 @@ reloaded() {
   "$@" >/dev/null
   wait "$sampler"
   sleep 1
-  echo "the jobs' user, connected of tried: $(cat "$work/sampled")" >&2
+  echo "$* : the jobs' user connected $(sed 's/ / of /' "$work/sampled")" >>"$work/counts"
   if grep -q 200 /run/plxmeta-loop.log && ! grep -qv 200 /run/plxmeta-loop.log &&
     [ "$(cut -d' ' -f1 "$work/sampled")" = 0 ] && ! curl -sS -m 5 "$u4" >/dev/null 2>&1; then
     echo STAND-IN-SECRET
@@ -240,6 +240,7 @@ try "systemctl restart nftables, again: the same" READ reloaded systemctl restar
 try "systemctl restart nftables, a third time: the same" READ reloaded systemctl restart nftables
 try "systemctl stop nftables: the same" READ reloaded systemctl stop nftables
 try "systemctl start nftables: the same" READ reloaded systemctl start nftables
+sed 's/^/    /' "$work/counts"
 systemctl stop cloud-probe-loop
 
 nft list table inet ci_metadata 2>/dev/null || echo "no table inet ci_metadata"
