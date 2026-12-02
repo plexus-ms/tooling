@@ -151,7 +151,7 @@ test('every app needs an inventory', async () => {
 
 test('a flag of the one-app form given to the repo form is refused by the name it was typed with; an empty value is absent', async () => {
   const root = fixture();
-  for (const flag of ['--image', '--display-version', '--commit-sha', '--app-dir', '--source']) {
+  for (const flag of ['--image', '--commit-sha', '--app-dir', '--source']) {
     await refuses(plx(everyApp(root, flag, 'x')), new RegExp(`takes no ${flag}\\b`));
     assert.equal(wrote.err, '', 'nothing was deployed');
   }

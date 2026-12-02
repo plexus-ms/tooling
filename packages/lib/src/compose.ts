@@ -62,18 +62,11 @@ export function parseCompose(text: string, path: string): Compose {
 export const IMAGE_PLACEHOLDER = /\$\{PLEXUS_DEPLOYMENT_IMAGE(:[^}]*)?\}/g;
 
 /**
- * The deploy verb's placeholder for the display version, the string an app
- * shows as its version, in any spelling `${PLEXUS_DISPLAY_VERSION…}`. Unlike
- * the image's, it is optional on both sides: a file without it ignores a
- * display version given, and a file with it and none given is left to
- * compose, whose default the spelling names (`${PLEXUS_DISPLAY_VERSION:-}`).
- */
-export const DISPLAY_VERSION_PLACEHOLDER = /\$\{PLEXUS_DISPLAY_VERSION(:[^}]*)?\}/g;
-
-/**
  * The deploy verb's placeholder for the commit sha, the commit a deployment
  * was started from, in any spelling `${PLEXUS_COMMIT_SHA…}`. Optional on both
- * sides, like the display version's.
+ * sides: a file without it ignores a commit sha given, and a file with it and
+ * none given is left to compose, whose default the spelling names
+ * (`${PLEXUS_COMMIT_SHA:-}`).
  */
 export const COMMIT_SHA_PLACEHOLDER = /\$\{PLEXUS_COMMIT_SHA(:[^}]*)?\}/g;
 

@@ -10,7 +10,6 @@ import {
   q,
   renderCommitSha,
   renderCompose,
-  renderDisplayVersion,
   seconds,
   shownBy,
   slowStart,
@@ -35,42 +34,6 @@ test('renderCompose pins the placeholder once, with or without a message, and re
   assert.equal(renderCompose(PINNED, undefined, 'c'), PINNED);
   assert.throws(() => renderCompose(PINNED, 'ghcr.io/x/web:abc', 'apps/x/compose.yaml'), UsageError);
   assert.throws(() => renderCompose(COMPOSE, undefined, 'apps/x/compose.yaml'), UsageError);
-});
-
-test('renderDisplayVersion quotes a whole unquoted value, fills one inside a string, and leaves a file without it alone', () => {
-  const file = [
-    'services:',
-    '  web:',
-    '    environment:',
-    '      PLEXUS_DISPLAY_VERSION: ${PLEXUS_DISPLAY_VERSION:-}',
-    '      QUOTED: "${PLEXUS_DISPLAY_VERSION}"',
-    '      LABEL: Vernier ${PLEXUS_DISPLAY_VERSION:-dev}',
-    '    command: [run, "--version=${PLEXUS_DISPLAY_VERSION}"]',
-    '',
-  ].join('\n');
-  const rendered = renderDisplayVersion(file, '1.10', 'c');
-  assert.equal(
-    rendered,
-    [
-      'services:',
-      '  web:',
-      '    environment:',
-      '      PLEXUS_DISPLAY_VERSION: "1.10"',
-      '      QUOTED: "1.10"',
-      '      LABEL: Vernier 1.10',
-      '    command: [run, "--version=1.10"]',
-      '',
-    ].join('\n'),
-  );
-  // Read back as compose would: a string, never the number 1.1.
-  const environment = parseCompose(rendered, 'c').services.web?.environment as Record<string, unknown> | undefined;
-  assert.equal(environment?.PLEXUS_DISPLAY_VERSION, '1.10');
-  assert.equal(renderDisplayVersion(COMPOSE, '1.10', 'c'), COMPOSE);
-  assert.equal(renderDisplayVersion(file, undefined, 'c'), file);
-  assert.equal(renderDisplayVersion(file, '', 'c'), file);
-  assert.match(renderDisplayVersion(file, '1.4+', 'c'), /PLEXUS_DISPLAY_VERSION: "1\.4\+"/);
-  assert.throws(() => renderDisplayVersion(file, '1.4 "x"', 'c'), UsageError);
-  assert.throws(() => renderDisplayVersion(file, '-1', 'c'), UsageError);
 });
 
 test('q quotes for a remote shell', () => {
@@ -185,38 +148,6 @@ test('happy path: stage, pull, migrate, keep the previous file, swap, up, wait f
   assert.match(err(), /✓ ghcr.io\/x\/web:new is live and healthy/);
 });
 
-test('a display version is pinned into the staged file and reported; a file without the placeholder deploys as before', async () => {
-  const env = '    environment:\n      PLEXUS_DISPLAY_VERSION: ${PLEXUS_DISPLAY_VERSION:-}\n';
-  const withVersion: Tree = { repo: { apps: { web: { docker: { 'compose.yaml': COMPOSE + env + HEALTHCHECK } } } } };
-  const h = host('ghcr.io/x/web:old');
-  const { ctx } = harness(withVersion, h);
-  const result = await deploy(ctx, {
-    host: 'deploy@h',
-    app: 'web',
-    image: 'ghcr.io/x/web:new',
-    displayVersion: '1.10',
-    dir: '/repo',
-  });
-  assert.equal(
-    h.staged,
-    `services:\n  web:\n    image: ghcr.io/x/web:new\n    environment:\n      PLEXUS_DISPLAY_VERSION: "1.10"\n${HEALTHCHECK}`,
-  );
-  assert.equal(result.displayVersion, '1.10');
-
-  const plain = host('ghcr.io/x/web:old');
-  const without = harness(checkout, plain);
-  const unused = await deploy(without.ctx, {
-    host: 'deploy@h',
-    app: 'web',
-    image: 'ghcr.io/x/web:new',
-    displayVersion: '1.10',
-    dir: '/repo',
-  });
-  assert.equal(plain.staged, `services:\n  web:\n    image: ghcr.io/x/web:new\n${HEALTHCHECK}`);
-  assert.equal(unused.displayVersion, undefined);
-  assert.equal(unused.healthy, true);
-});
-
 test('renderCommitSha pins a full hash, quoted where YAML would guess, and refuses anything else', () => {
   const file =
     'services:\n  web:\n    image: i\n    environment:\n      S: ${PLEXUS_COMMIT_SHA:-}\n      L: "at ${PLEXUS_COMMIT_SHA}"\n';
@@ -231,82 +162,59 @@ test('renderCommitSha pins a full hash, quoted where YAML would guess, and refus
     assert.throws(() => renderCommitSha(file, short, 'c'), UsageError);
 });
 
-test('shownBy reads the display version and the commit sha a served file pins, and tells another run shape apart', () => {
+test('shownBy reads the commit sha a served file pins, and tells another run shape apart', () => {
   const shape =
-    'services:\n  web:\n    image: i\n    environment:\n      V: ${PLEXUS_DISPLAY_VERSION:-}\n      L: "app ${PLEXUS_DISPLAY_VERSION}"\n';
-  const served = (v: string) => renderDisplayVersion(shape, v, 'c');
-  const given = { displayVersion: '1.3' };
-  assert.deepEqual(shownBy(shape, given, served('1.1')), { displayVersion: '1.1' });
-  assert.deepEqual(shownBy(shape, given, served('1.4+')), { displayVersion: '1.4+' });
-  // Two places, two versions: not a file this verb wrote.
-  assert.equal(shownBy(shape, given, served('1.1').replace('app 1.1', 'app 1.2')), undefined);
-  // Written before display versions: the placeholder itself, another file.
+    'services:\n  web:\n    image: i\n    environment:\n      S: ${PLEXUS_COMMIT_SHA:-}\n      L: "at ${PLEXUS_COMMIT_SHA}"\n';
+  const served = (sha: string) => renderCommitSha(shape, sha, 'c');
+  const given = { commitSha: SHA_A };
+  assert.deepEqual(shownBy(shape, given, served(SHA_B)), { commitSha: SHA_B });
+  // Two places, two commits: not a file this verb wrote.
+  assert.equal(shownBy(shape, given, served(SHA_B).replace(`at ${SHA_B}`, `at ${SHA_A}`)), undefined);
+  // The placeholder itself, or another run shape: another file.
   assert.equal(shownBy(shape, given, shape), undefined);
-  assert.equal(shownBy(shape, given, served('1.1').replace('image: i', 'image: j')), undefined);
-  // Without a display version, or a file without the placeholder: the file as it is.
+  assert.equal(shownBy(shape, given, served(SHA_B).replace('image: i', 'image: j')), undefined);
+  // Without a commit sha, or a file without the placeholder: the file as it is.
   assert.deepEqual(shownBy(shape, {}, shape), {});
   assert.deepEqual(shownBy(COMPOSE, given, COMPOSE), {});
   assert.equal(shownBy(COMPOSE, given, PINNED), undefined);
-
-  // Both values, each in two places.
-  const both = `${shape}      S: \${PLEXUS_COMMIT_SHA:-}\n      T: "\${PLEXUS_DISPLAY_VERSION} at \${PLEXUS_COMMIT_SHA}"\n`;
-  const servedBoth = (v: string, sha: string) => renderCommitSha(renderDisplayVersion(both, v, 'c'), sha, 'c');
-  const givenBoth = { displayVersion: '1.3', commitSha: SHA_A };
-  assert.deepEqual(shownBy(both, givenBoth, servedBoth('1.2+', SHA_B)), { displayVersion: '1.2+', commitSha: SHA_B });
-  assert.equal(shownBy(both, givenBoth, servedBoth('1.2+', SHA_B).replace(`at ${SHA_B}`, `at ${SHA_A}`)), undefined);
-  // A file that pins the version and leaves the commit sha to compose: another file, a full deploy once.
-  assert.equal(shownBy(both, givenBoth, renderDisplayVersion(both, '1.2', 'c')), undefined);
-  // Only one of the two given: the other placeholder is part of the run shape.
-  assert.deepEqual(shownBy(both, { commitSha: SHA_A }, renderCommitSha(both, SHA_B, 'c')), { commitSha: SHA_B });
 });
 
-test('the image already live, showing another display version, restarts nothing and keeps the version it shows', async () => {
-  const env = '    environment:\n      PLEXUS_DISPLAY_VERSION: ${PLEXUS_DISPLAY_VERSION:-}\n';
+test('the image already live, started from another commit, restarts nothing and keeps the commit it shows', async () => {
+  const env = '    environment:\n      PLEXUS_COMMIT_SHA: ${PLEXUS_COMMIT_SHA:-}\n';
   const source = COMPOSE + env + HEALTHCHECK;
   const tree: Tree = { repo: { apps: { web: { docker: { 'compose.yaml': source } } } } };
-  const serving = renderDisplayVersion(renderCompose(source, 'ghcr.io/x/web:old', 'c'), '1.1', 'c');
+  const serving = renderCommitSha(renderCompose(source, 'ghcr.io/x/web:old', 'c'), SHA_B, 'c');
   const { ctx, commands, err } = harness(tree, host('ghcr.io/x/web:old', { sameImage: true, serving }));
-  const result = await deploy(ctx, {
+  const kept = await deploy(ctx, {
     host: 'deploy@h',
     app: 'web',
     image: 'ghcr.io/x/web:new',
-    displayVersion: '1.3',
-    dir: '/repo',
-  });
-  assert.equal(result.unchanged, true);
-  assert.equal(result.displayVersion, '1.1');
-  assert.ok(!commands.some((c) => c.endsWith('up -d --remove-orphans')));
-  assert.match(err(), /ghcr.io\/x\/web:old \(the image ghcr.io\/x\/web:new names\), showing 1.1, is already live/);
-
-  // The same for a commit sha: another commit that names the image already live restarts nothing.
-  const envBoth = `${env}      PLEXUS_COMMIT_SHA: \${PLEXUS_COMMIT_SHA:-}\n`;
-  const sourceBoth = COMPOSE + envBoth + HEALTHCHECK;
-  const treeBoth: Tree = { repo: { apps: { web: { docker: { 'compose.yaml': sourceBoth } } } } };
-  const servingBoth = renderCommitSha(
-    renderDisplayVersion(renderCompose(sourceBoth, 'ghcr.io/x/web:old', 'c'), '1.1+', 'c'),
-    SHA_B,
-    'c',
-  );
-  const docs = harness(treeBoth, host('ghcr.io/x/web:old', { sameImage: true, serving: servingBoth }));
-  const kept = await deploy(docs.ctx, {
-    host: 'deploy@h',
-    app: 'web',
-    image: 'ghcr.io/x/web:new',
-    displayVersion: '1.2',
     commitSha: SHA_A,
     dir: '/repo',
   });
   assert.equal(kept.unchanged, true);
-  assert.equal(kept.displayVersion, '1.1+');
   assert.equal(kept.commitSha, SHA_B);
-  assert.ok(!docs.commands.some((c) => c.endsWith('up -d --remove-orphans')));
-  assert.match(docs.err(), /showing 1\.1\+ at 1234e56, is already live/);
+  assert.ok(!commands.some((c) => c.endsWith('up -d --remove-orphans')));
+  assert.match(
+    err(),
+    /ghcr.io\/x\/web:old \(the image ghcr.io\/x\/web:new names\), showing at 1234e56, is already live/,
+  );
 
-  // A commit sha alone, to a repo without display versions: pinned on a full deploy, kept otherwise.
-  const shaOnly = COMPOSE + '    environment:\n      PLEXUS_COMMIT_SHA: ${PLEXUS_COMMIT_SHA:-}\n' + HEALTHCHECK;
-  const treeSha: Tree = { repo: { apps: { web: { docker: { 'compose.yaml': shaOnly } } } } };
+  // The same ref, another commit: nothing either.
+  const again = harness(tree, host('ghcr.io/x/web:old', { serving }));
+  const rerun = await deploy(again.ctx, {
+    host: 'deploy@h',
+    app: 'web',
+    image: 'ghcr.io/x/web:old',
+    commitSha: SHA_A,
+    dir: '/repo',
+  });
+  assert.equal(rerun.unchanged, true);
+  assert.ok(!again.commands.some((c) => c.includes('docker pull -q')));
+
+  // A commit sha pinned on a full deploy.
   const fresh = host('ghcr.io/x/web:old');
-  const started = await deploy(harness(treeSha, fresh).ctx, {
+  const started = await deploy(harness(tree, fresh).ctx, {
     host: 'deploy@h',
     app: 'web',
     image: 'ghcr.io/x/web:new',
@@ -315,33 +223,91 @@ test('the image already live, showing another display version, restarts nothing 
   });
   assert.match(fresh.staged ?? '', new RegExp(`PLEXUS_COMMIT_SHA: "${SHA_A}"`));
   assert.equal(started.commitSha, SHA_A);
-  assert.equal(started.displayVersion, undefined);
 
-  // The same ref, another display version: nothing either.
-  const again = harness(tree, host('ghcr.io/x/web:old', { serving }));
-  const rerun = await deploy(again.ctx, {
-    host: 'deploy@h',
-    app: 'web',
-    image: 'ghcr.io/x/web:old',
-    displayVersion: '1.3',
-    dir: '/repo',
-  });
-  assert.equal(rerun.unchanged, true);
-  assert.ok(!again.commands.some((c) => c.includes('docker pull -q')));
-
-  // A file written before display versions: the full deploy, once.
+  // A file that does not pin the commit yet: the full deploy, once.
   const before = renderCompose(source, 'ghcr.io/x/web:old', 'c');
   const first = harness(tree, host('ghcr.io/x/web:old', { sameImage: true, serving: before }));
   const full = await deploy(first.ctx, {
     host: 'deploy@h',
     app: 'web',
     image: 'ghcr.io/x/web:new',
-    displayVersion: '1.3',
+    commitSha: SHA_A,
     dir: '/repo',
   });
   assert.equal(full.unchanged, undefined);
-  assert.equal(full.displayVersion, '1.3');
+  assert.equal(full.commitSha, SHA_A);
   assert.ok(first.commands.some((c) => c.endsWith('up -d --remove-orphans')));
+});
+
+/** A compose file for `web` with this line added to its environment. */
+const withEnvLine = (line: string) => COMPOSE + `    environment:\n      ${line}\n` + HEALTHCHECK;
+
+test('a compose file that interpolates the old version placeholder fails with one line that names it, before any host is reached', async () => {
+  for (const line of [
+    'PLEXUS_DISPLAY_VERSION: ${PLEXUS_DISPLAY_VERSION:-}',
+    'V: "${PLEXUS_DISPLAY_VERSION}"',
+    'V: ${PLEXUS_DISPLAY_VERSION?set}',
+    'V: $PLEXUS_DISPLAY_VERSION',
+  ]) {
+    const tree: Tree = { repo: { apps: { web: { docker: { 'compose.yaml': withEnvLine(line) } } } } };
+    const { ctx, commands } = harness(tree, host('ghcr.io/x/web:old'));
+    await assert.rejects(
+      deploy(ctx, { host: 'deploy@h', app: 'web', image: 'ghcr.io/x/web:new', dir: '/repo' }),
+      (error: Error) =>
+        error instanceof UsageError &&
+        !error.message.includes('\n') &&
+        error.message.includes('apps/web/docker/compose.yaml') &&
+        error.message.includes('PLEXUS_DISPLAY_VERSION') &&
+        /does not pin/.test(error.message),
+      line,
+    );
+    assert.deepEqual(commands, [], line);
+  }
+});
+
+test('a compose file that only mentions the name, or escapes the dollar, deploys', async () => {
+  for (const text of [
+    `# PLEXUS_DISPLAY_VERSION was dropped\n${withEnvLine('A: b')}`,
+    withEnvLine('PLEXUS_DISPLAY_VERSION: "1.0"'),
+    withEnvLine('V: $$PLEXUS_DISPLAY_VERSION'),
+    withEnvLine('V: $PLEXUS_DISPLAY_VERSION_X'),
+  ]) {
+    const tree: Tree = { repo: { apps: { web: { docker: { 'compose.yaml': text } } } } };
+    const result = await deploy(harness(tree, host('ghcr.io/x/web:old')).ctx, {
+      host: 'deploy@h',
+      app: 'web',
+      image: 'ghcr.io/x/web:new',
+      dir: '/repo',
+    });
+    assert.equal(result.healthy, true, text);
+  }
+});
+
+test('in the whole-repo form the app with the old placeholder fails with that line, the others deploy, and the run fails', async () => {
+  const api = host('ghcr.io/acme/api:old');
+  const web = host('ghcr.io/acme/web:old');
+  const { ctx, sent, err } = fleet(fleetTree(TWO, '    environment:\n      V: ${PLEXUS_DISPLAY_VERSION:-}\n'), {
+    'ssh://deploy@a': web,
+    'ssh://deploy@b': api,
+  });
+  const result = await deployEnvironment(ctx, { ...REPO, commit: SHA });
+  assert.equal(result.ok, false);
+  assert.deepEqual(
+    result.apps.map(({ app, ok }) => [app, ok]),
+    [
+      ['api', true],
+      ['web', false],
+    ],
+  );
+  assert.match(err(), /^✗ web: .*PLEXUS_DISPLAY_VERSION.*does not pin/m);
+  assert.ok(
+    sent.every((c) => !c.startsWith('ssh://deploy@a ')),
+    'web reached no host',
+  );
+  assert.ok(
+    sent.some((c) => c.startsWith('ssh://deploy@b ')),
+    'api deployed',
+  );
 });
 
 test('no migrate service and a third-party file: fewer steps, nothing rendered', async () => {
