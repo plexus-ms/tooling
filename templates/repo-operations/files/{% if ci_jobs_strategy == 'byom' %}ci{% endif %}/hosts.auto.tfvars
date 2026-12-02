@@ -1,5 +1,5 @@
 # Born from plexus-ms/tooling, templates/repo-operations, and the tenant's: plx update never changes it. The runner hosts that exist, and the tenant's usual values.
-# Adding an entry to hosts and applying creates a host; before removing one, run `ci-runner-unregister` on it as root so that the forge lists none of its runners, then apply to destroy it.
+# A new Plexus version or an edit of `defaults` replaces every host at the next apply: run `ci-runner-unregister` on a host as root before any apply that removes or replaces it, so that the forge lists none of its runners. Leaving byom removes the root's other files but not this file, the state or the hosts: destroy them first.
 defaults = {
   slots = {
     repo     = { count = 2, memory = "4g" }

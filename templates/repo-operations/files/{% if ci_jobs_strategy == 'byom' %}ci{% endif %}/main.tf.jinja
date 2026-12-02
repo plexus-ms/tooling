@@ -1,5 +1,5 @@
 # Generated from plexus-ms/tooling, templates/repo-operations: edit the template, never this file.
-# One runner host per entry of `hosts` (hosts.auto.tfvars). A host is replaced, never updated: a new Plexus version changes the two lines that name it and replaces every host.
+# One runner host per entry of `hosts` (hosts.auto.tfvars). A host is replaced, never updated: a new Plexus version, which changes the two lines that name it, or an edit of `defaults` replaces every host, so run `ci-runner-unregister` on a host before any apply that removes or replaces it.
 terraform {
   required_providers {
     hcloud = {
@@ -11,6 +11,11 @@ terraform {
 
 provider "hcloud" {}
 
+locals {
+  # Each host's own values over the tenant's usual ones.
+  settings = { for name, host in var.hosts : name => merge(var.defaults, host) }
+}
+
 module "runner_host" {
   source   = "git::https://github.com/plexus-ms/tooling.git//terraform/hcloud_ci_runner_host?ref={{ _plexus_version }}"
   for_each = var.hosts
@@ -20,14 +25,19 @@ module "runner_host" {
   plexus_version           = "{{ _plexus_version }}"
   op_service_account_token = var.op_service_account_token
 
-  slots                  = each.value.slots != null ? each.value.slots : var.defaults.slots
-  server_type            = each.value.server_type != null ? each.value.server_type : var.defaults.server_type
-  location               = each.value.location != null ? each.value.location : var.defaults.location
-  ssh_source_ips         = each.value.ssh_source_ips != null ? each.value.ssh_source_ips : var.defaults.ssh_source_ips
-  turbo_cache_overlay    = each.value.turbo_cache_overlay != null ? each.value.turbo_cache_overlay : var.defaults.turbo_cache_overlay
-  overlay_management_url = each.value.overlay_management_url != null ? each.value.overlay_management_url : var.defaults.overlay_management_url
-  iam_admins             = each.value.iam_admins != null ? each.value.iam_admins : var.defaults.iam_admins
-  ssh_keys               = each.value.ssh_keys != null ? each.value.ssh_keys : var.defaults.ssh_keys
+  slots                  = local.settings[each.key].slots
+  server_type            = local.settings[each.key].server_type
+  location               = local.settings[each.key].location
+  ssh_source_ips         = local.settings[each.key].ssh_source_ips
+  turbo_cache_overlay    = local.settings[each.key].turbo_cache_overlay
+  overlay_management_url = local.settings[each.key].overlay_management_url
+  iam_admins             = local.settings[each.key].iam_admins
+  ssh_keys               = local.settings[each.key].ssh_keys
+}
+
+output "settings" {
+  description = "What each host is created with: its own values over the usual ones."
+  value       = local.settings
 }
 
 output "hosts" {

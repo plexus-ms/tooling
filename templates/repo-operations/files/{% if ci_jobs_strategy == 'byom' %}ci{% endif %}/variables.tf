@@ -6,30 +6,27 @@ variable "op_service_account_token" {
   sensitive   = true
 }
 
+locals {
+  # The attributes of a host, each the module's input of the same name; the module checks their types.
+  attributes = ["slots", "server_type", "location", "ssh_source_ips", "turbo_cache_overlay", "overlay_management_url", "iam_admins", "ssh_keys"]
+}
+
 variable "defaults" {
-  description = "The tenant's usual values, taken by a host that names none of its own. Every attribute is the module's input of the same name."
-  type = object({
-    slots                  = map(object({ count = number, memory = string }))
-    server_type            = string
-    location               = string
-    ssh_source_ips         = list(string)
-    turbo_cache_overlay    = bool
-    overlay_management_url = string
-    iam_admins             = list(object({ name = string, ssh_keys = list(string) }))
-    ssh_keys               = list(string)
-  })
+  description = "The tenant's usual values, taken by a host that names none of its own: every attribute, and no other key."
+  type        = any
+
+  validation {
+    condition     = length(setsubtract(keys(var.defaults), local.attributes)) == 0 && length(setsubtract(local.attributes, keys(var.defaults))) == 0
+    error_message = "defaults holds exactly the attributes ${join(", ", local.attributes)}; unknown: [${join(", ", setsubtract(keys(var.defaults), local.attributes))}], missing: [${join(", ", setsubtract(local.attributes, keys(var.defaults)))}]."
+  }
 }
 
 variable "hosts" {
-  description = "The runner hosts that exist, by name; each entry may set any attribute of defaults for itself."
-  type = map(object({
-    slots                  = optional(map(object({ count = number, memory = string })))
-    server_type            = optional(string)
-    location               = optional(string)
-    ssh_source_ips         = optional(list(string))
-    turbo_cache_overlay    = optional(bool)
-    overlay_management_url = optional(string)
-    iam_admins             = optional(list(object({ name = string, ssh_keys = list(string) })))
-    ssh_keys               = optional(list(string))
-  }))
+  description = "The runner hosts that exist, by name; each entry may set any attribute of defaults for itself, and no other key."
+  type        = any
+
+  validation {
+    condition     = alltrue([for name, host in var.hosts : length(setsubtract(keys(host), local.attributes)) == 0])
+    error_message = "A host sets only attributes of defaults (${join(", ", local.attributes)}); unknown: [${join(", ", flatten([for name, host in var.hosts : [for key in setsubtract(keys(host), local.attributes) : "${name}.${key}"]]))}]."
+  }
 }

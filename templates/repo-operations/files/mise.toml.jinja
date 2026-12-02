@@ -42,7 +42,7 @@ run = './ansible-playbookw infrastructure.yml'
 {% endif -%}
 {% if ci_jobs_strategy == 'byom' -%}
 [tasks.ci-hosts]
-description = "The tenant's runner hosts, created and destroyed by Terraform (§ 7.14 of the project Plain pipeline): the hosts of ci/hosts.auto.tfvars; init, plan and apply follow --, as in `mise ci-hosts -- plan`"
+description = "The tenant's runner hosts, created and destroyed by Terraform: the hosts of ci/hosts.auto.tfvars; init, plan and apply follow --, as in `mise ci-hosts -- plan`"
 run = 'ci/terraformw'
 
 [tasks.check-ci-hosts]
@@ -50,7 +50,8 @@ description = "Format and validation of the Terraform root ci/, against the modu
 hide = true
 run = [
     'terraform -chdir=ci fmt -check -diff',
-    'terraform -chdir=ci init -backend=false -input=false',
+    # init contacts the registry: only where the root is not set up on disk, so that a check offline passes.
+    '[ -f ci/.terraform/modules/modules.json ] && { [ ! -f ci/.terraform.lock.hcl ] || [ -d ci/.terraform/providers ]; } || terraform -chdir=ci init -backend=false -input=false',
     'terraform -chdir=ci validate',
 ]
 

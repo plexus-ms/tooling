@@ -71,7 +71,7 @@ for (const [name, answers] of SHAPES)
       });
       assert.ok(offline.ok, offline.output);
       assert.match(offline.output, /The configuration is valid/);
-      assert.doesNotMatch(offline.output, /init -backend=false/, 'the second check does not init');
+      assert.doesNotMatch(offline.output, /Initializing/, 'the second check does not init');
     }
   });
 
@@ -138,7 +138,7 @@ test('the task ci-hosts runs Terraform in ci/ with the pointers resolved for it 
     '-input=false',
   );
   assert.ok(plan.ok, plan.output);
-  assert.match(plan.output, /hosts = \{\}[\s\S]*without changing any real infrastructure/);
+  assert.match(plan.output, /hosts\s+= \{\}[\s\S]*without changing any real infrastructure/);
   for (const stand of ['stand-in-acme-hcloud-credential', 'stand-in-acme-ci-host-credential'])
     assert.deepEqual(holding(dir, stand), [], `${stand} reaches no file`);
   // A second host is an entry, and the root still validates.
@@ -174,9 +174,9 @@ test('a host’s own value wins over the default, attribute by attribute, and an
     ANSIBLE_COLLECTIONS_PATH: join(here, 'collections'),
     TF_PLUGIN_CACHE_DIR: join(here, 'terraform-plugins'),
     PATH: `${standIn(join(here, 'stand-in-hosts'))}:${process.env.PATH}`,
-    HTTP_PROXY: 'http://127.0.0.1:9',
-    HTTPS_PROXY: 'http://127.0.0.1:9',
   };
+  // A plan creates nothing and asks the provider nothing it cannot answer offline: every connection refused.
+  const refused = { ...env, HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9' };
   const dir = await born(
     join(here, 'hosts'),
     ['repo-operations', 'updates'],
@@ -184,33 +184,56 @@ test('a host’s own value wins over the default, attribute by attribute, and an
     env,
   );
   pointAtCheckout(dir);
-  const run = (...args: string[]) => tryRun('mise', ['run', 'ci-hosts', '--', ...args], dir, env);
-  assert.ok((await run('init', '-input=false')).ok);
-  const overrides = {
-    slots: { delivery: { count: 1, memory: '2g' } },
-    server_type: 'cpx52',
-    location: 'nbg1',
-    ssh_source_ips: ['203.0.113.0/24'],
-    turbo_cache_overlay: true,
-    overlay_management_url: 'https://overlay.example',
-    iam_admins: [{ name: 'bob', ssh_keys: ['ssh-ed25519 BBBB bob'] }],
-    ssh_keys: ['key-b'],
-  };
+  const run = (...args: string[]) => tryRun('mise', ['run', 'ci-hosts', '--', ...args], dir, refused);
+  const init = await tryRun('mise', ['run', 'ci-hosts', '--', 'init', '-input=false'], dir, env);
+  assert.ok(init.ok, init.output);
   const second = `{ slots = { delivery = { count = 1, memory = "2g" } }, server_type = "cpx52", location = "nbg1", ssh_source_ips = ["203.0.113.0/24"], turbo_cache_overlay = true, overlay_management_url = "https://overlay.example", iam_admins = [{ name = "bob", ssh_keys = ["ssh-ed25519 BBBB bob"] }], ssh_keys = ["key-b"] }`;
   writeHosts(dir, USUAL, `  "ci-1" = {}\n  "ci-2" = ${second}`);
-  const planned = await run('plan', '-json', '-input=false');
+  const planned = await run('plan', '-no-color', '-input=false');
   assert.ok(planned.ok, planned.output);
-  const settings = planned.output
-    .split('\n')
-    .filter((line) => line.startsWith('{'))
-    .map((line) => JSON.parse(line))
-    .find((message) => message.type === 'outputs')?.outputs?.settings?.value;
-  assert.ok(settings, planned.output);
-  for (const [key, value] of Object.entries(overrides)) {
-    assert.deepEqual(settings['ci-2'][key], value, `ci-2 takes its own ${key}`);
-    assert.notDeepEqual(settings['ci-1'][key], value, `ci-1 takes the default ${key}`);
+  // The output `settings` shows what each host is created with; the section of each host is what follows its name.
+  const shown = planned.output.slice(planned.output.indexOf('Changes to Outputs:'));
+  const [first = '', other = ''] = shown.slice(shown.indexOf('settings')).split('+ ci-2 =');
+  const own = {
+    slots: 'delivery',
+    server_type: 'cpx52',
+    location: 'nbg1',
+    ssh_source_ips: '203.0.113.0/24',
+    turbo_cache_overlay: /turbo_cache_overlay\s+= true/,
+    overlay_management_url: 'https://overlay.example',
+    iam_admins: 'bob',
+    ssh_keys: 'key-b',
+  };
+  const usual = {
+    slots: 'repo',
+    server_type: 'cpx42',
+    location: 'fsn1',
+    ssh_source_ips: /ssh_source_ips\s+= \[\]/,
+    turbo_cache_overlay: /turbo_cache_overlay\s+= false/,
+    overlay_management_url: /overlay_management_url\s+= ""/,
+    iam_admins: 'alice',
+    ssh_keys: 'key-a',
+  };
+  for (const [key, value] of Object.entries(own)) {
+    assert.match(
+      second,
+      typeof value === 'string' ? new RegExp(value.replaceAll('.', '\\.')) : value,
+      `ci-2 takes its own ${key}`,
+    );
+    assert.doesNotMatch(
+      first,
+      typeof value === 'string' ? new RegExp(value.replaceAll('.', '\\.')) : value,
+      `ci-1 does not take ci-2's ${key}`,
+    );
   }
-  assert.equal(settings['ci-1'].location, 'fsn1');
+  for (const [key, value] of Object.entries(usual)) {
+    assert.match(first, typeof value === 'string' ? new RegExp(value) : value, `ci-1 takes the usual ${key}`);
+    assert.doesNotMatch(
+      second,
+      typeof value === 'string' ? new RegExp(value) : value,
+      `ci-2 does not take the usual ${key}`,
+    );
+  }
   // A key that is no attribute is refused where it stands, in the hosts and in the defaults, and named.
   writeHosts(dir, USUAL, '  "ci-1" = { locaton = "nbg1" }');
   const typoHost = await run('plan', '-input=false');
