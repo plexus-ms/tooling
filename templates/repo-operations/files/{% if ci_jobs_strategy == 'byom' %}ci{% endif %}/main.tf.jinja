@@ -1,0 +1,41 @@
+# Generated from plexus-ms/tooling, templates/repo-operations: edit the template, never this file.
+# One runner host per entry of `hosts` (hosts.auto.tfvars). A host is replaced, never updated: a new Plexus version changes the two lines that name it and replaces every host.
+terraform {
+  required_providers {
+    hcloud = {
+      source  = "hetznercloud/hcloud"
+      version = "~> 1.60"
+    }
+  }
+}
+
+provider "hcloud" {}
+
+module "runner_host" {
+  source   = "git::https://github.com/plexus-ms/tooling.git//terraform/hcloud_ci_runner_host?ref={{ _plexus_version }}"
+  for_each = var.hosts
+
+  name                     = each.key
+  owner                    = "{{ github_org }}"
+  plexus_version           = "{{ _plexus_version }}"
+  op_service_account_token = var.op_service_account_token
+
+  slots                  = each.value.slots != null ? each.value.slots : var.defaults.slots
+  server_type            = each.value.server_type != null ? each.value.server_type : var.defaults.server_type
+  location               = each.value.location != null ? each.value.location : var.defaults.location
+  ssh_source_ips         = each.value.ssh_source_ips != null ? each.value.ssh_source_ips : var.defaults.ssh_source_ips
+  turbo_cache_overlay    = each.value.turbo_cache_overlay != null ? each.value.turbo_cache_overlay : var.defaults.turbo_cache_overlay
+  overlay_management_url = each.value.overlay_management_url != null ? each.value.overlay_management_url : var.defaults.overlay_management_url
+  iam_admins             = each.value.iam_admins != null ? each.value.iam_admins : var.defaults.iam_admins
+  ssh_keys               = each.value.ssh_keys != null ? each.value.ssh_keys : var.defaults.ssh_keys
+}
+
+output "hosts" {
+  description = "The addresses of the hosts that exist, by name."
+  value = {
+    for name, host in module.runner_host : name => {
+      ipv4_address = host.ipv4_address
+      ipv6_address = host.ipv6_address
+    }
+  }
+}

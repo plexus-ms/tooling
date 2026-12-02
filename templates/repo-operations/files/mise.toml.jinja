@@ -19,6 +19,9 @@ ansible = { version = "latest", uvx = true }
 {%- if housekeeping %}
 "npm:@plexus-ms/cli-ci" = { version = "{{ _plexus_version }}", allow_low_downloads = true }
 {%- endif %}
+{%- if ci_jobs_strategy == 'byom' %}
+terraform = "1.17.2" # the runner hosts' root, ci/
+{%- endif %}
 
 [hooks]
 # hk is absent on a CI runner whose mise installs only the tools a job names.
@@ -35,6 +38,21 @@ run = './ansible-playbookw platform.yml'
 depends = ["collections"]
 description = "The infrastructure layer under the hosts (PLX-Infrastructure): hypervisor, guests, backup server, ingress VM; --tags for a part"
 run = './ansible-playbookw infrastructure.yml'
+
+{% endif -%}
+{% if ci_jobs_strategy == 'byom' -%}
+[tasks.ci-hosts]
+description = "The tenant's runner hosts, created and destroyed by Terraform (§ 7.14 of the project Plain pipeline): the hosts of ci/hosts.auto.tfvars; init, plan and apply follow --, as in `mise ci-hosts -- plan`"
+run = 'ci/terraformw'
+
+[tasks.check-ci-hosts]
+description = "Format and validation of the Terraform root ci/, against the module of its Plexus version"
+hide = true
+run = [
+    'terraform -chdir=ci fmt -check -diff',
+    'terraform -chdir=ci init -backend=false -input=false',
+    'terraform -chdir=ci validate',
+]
 
 {% endif -%}
 {% if ci_playbook -%}
@@ -68,7 +86,7 @@ arg "<paths>" var=#true default="." help="Files or directories to lint (defaults
 # hk's own fixers, so that lint needs no tool beyond the pinned ones.
 run = '''
 eval "set -- $usage_paths"
-files=$(git ls-files --cached --others --exclude-standard -- "$@" | grep -E '\.(ya?ml|toml|md|json|cfg|pkl|env|j2|sh)$|(^|/)ansible-playbookw$' || true)
+files=$(git ls-files --cached --others --exclude-standard -- "$@" | grep -E '\.(ya?ml|toml|md|json|cfg|pkl|env|j2|sh)$|(^|/)(ansible-playbook|terraform)w$' || true)
 [ -n "$files" ] || exit 0
 status=0
 for fixer in trailing-whitespace end-of-file-fixer mixed-line-ending; do
@@ -85,6 +103,9 @@ usage = 'arg "[name]" hide=#true'
 run = [
     'mise run lint',
     'plx doctor',
+{%- if ci_jobs_strategy == 'byom' %}
+    'mise run check-ci-hosts',
+{%- endif %}
     'ansible-playbook --syntax-check platform.yml',
 {%- if infrastructure %}
     'ansible-playbook --syntax-check infrastructure.yml',

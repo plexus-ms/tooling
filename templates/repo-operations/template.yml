@@ -73,6 +73,9 @@ policies:
   # The marker is born once: its body is the repo's own prose, which an update would conflict with, and
   # its frontmatter is plx's.
   PLEXUS.md.jinja: born-once
+  # The state's place and the hosts are the tenant's facts: created once, never re-synced, never deleted.
+  "{% if ci_jobs_strategy == 'byom' %}ci{% endif %}/backend.tf": born-once
+  "{% if ci_jobs_strategy == 'byom' %}ci{% endif %}/hosts.auto.tfvars": born-once
 
 birth:
   - [git, init]

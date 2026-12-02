@@ -58,6 +58,7 @@ test('every template that pins the version is among the shapes: the pins are the
   assert.deepEqual(
     [...pinned].sort(),
     [
+      'ci/main.tf',
       '.github/workflows/deploy.yml',
       '.github/workflows/on_commit.yml',
       '.github/workflows/on_pr.yml',
@@ -76,6 +77,7 @@ const pinnedLines = (text: string): string[] => {
     (line, i) =>
       /"npm:@plexus-ms\/cli(-ci)?"\s*=/.test(line) ||
       /plexus-ms\/tooling\/\.github\/workflows\/[\w.-]+@/.test(line) ||
+      /plexus-ms\/tooling\.git\/\/terraform\/[\w-]+\?ref=|^\s*plexus_version\s+=/.test(line) ||
       (/^\s*version:/.test(line) &&
         lines
           .slice(0, i)

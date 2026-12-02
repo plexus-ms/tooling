@@ -297,7 +297,7 @@ test('the root calls the module of its own Plexus version once per host, and dec
   assert.match(main, /owner\s+= "acme-gh"/);
   assert.match(main, /source\s+= "hetznercloud\/hcloud"/);
   assert.match(main, /provider "hcloud" \{\}/);
-  assert.doesNotMatch(main, /token\s+=/, 'the provider reads its token from the environment');
+  assert.doesNotMatch(main, /\btoken\s+=/, 'the provider reads its token from the environment');
 });
 
 test('a host is a name and what the module takes, the tenant’s usual values its defaults', async () => {
@@ -321,7 +321,7 @@ test('the files hold no secret: the provider’s token and the bootstrap token a
     secrets.map((line) => line.split('=')[0]),
     ['HCLOUD_TOKEN', 'TF_VAR_op_service_account_token'],
   );
-  for (const line of secrets) assert.match(line, /^[A-Z_]+=op:\/\/acme\/[\w-]+\/[\w-]+$/, line);
+  for (const line of secrets) assert.match(line, /^[A-Za-z_]+=op:\/\/acme\/[\w-]+\/[\w-]+$/, line);
   const other = await render({ ci_strategy: 'byom', tenant: 'zeta' });
   for (const path of ciPaths(result))
     assert.equal(textOf(other, path), textOf(result, path).replaceAll('acme', 'zeta'), `${path} holds no other name`);
