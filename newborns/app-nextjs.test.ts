@@ -10,13 +10,16 @@
 // what the build task's cache holds. The image built from that directory alone
 // holds it and nothing else, and becomes healthy under the app's compose file,
 // a stateful app migrated first from what the directory holds; that needs docker.
+// The repo's `publish` pushes that image to a registry on loopback under
+// build-<hash> and the commit, and after a commit that changes no input of the
+// build only adds the new commit's tag to it; that needs docker too.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { born, close, freePort, open, pass, plxNew, put, relock, sh, start, tryRun } from './helpers.ts';
+import { born, close, freePort, git, open, pass, plxNew, put, relock, sh, start, tryRun } from './helpers.ts';
 
 let here = '';
 let repo = '';
@@ -259,6 +262,46 @@ for (const profile of PROFILES) {
     }
   });
 }
+
+test("publish pushes the image of the app's output under build-<hash> and the commit, and a commit that changes no input of the build only tags it", async () => {
+  // The forge's registry: one on loopback, and a Docker config of the test's own, which holds no login.
+  const limits = ['--cpus', '4', '--memory', '6g', '--pids-limit', '1000'];
+  const started = await sh('docker', ['run', '-d', '--rm', ...limits, '-p', '127.0.0.1::5000', 'registry:2'], here);
+  const container = /^[0-9a-f]{64}$/m.exec(started)?.[0] ?? '';
+  assert.ok(container, started);
+  const registry = (await sh('docker', ['port', container, '5000/tcp'], here)).trim().split('\n')[0] ?? '';
+  const env = { IMAGE_PREFIX: `${registry}/acme`, DOCKER_CONFIG: join(here, 'docker-config') };
+  put(here, { 'docker-config/config.json': {} });
+  const digest = async (ref: string) =>
+    JSON.parse(
+      await sh('docker', ['buildx', 'imagetools', 'inspect', '--format', '{{json .Manifest}}', ref], here, env),
+    ).digest as string;
+  const commit = async (...args: string[]) => {
+    const ran = await git(repo, 'commit', '-q', '--no-verify', ...args);
+    assert.ok(ran.ok, ran.output);
+    return (await sh('git', ['rev-parse', 'HEAD'], repo)).trim();
+  };
+  try {
+    const first = await commit('-m', 'the app');
+    const pushed = await tryRun('mise', ['run', 'publish', 'stateless'], repo, env);
+    assert.ok(pushed.ok, pushed.output);
+    const { build } = await hashes('stateless');
+    const image = `${registry}/acme/stateless`;
+    assert.match(pushed.output, new RegExp(`${image}:build-${build} is missing, building it from the build output`));
+    const built = await digest(`${image}:build-${build}`);
+    assert.equal(await digest(`${image}:${first}`), built);
+
+    const second = await commit('--allow-empty', '-m', 'nothing the build reads');
+    const tagged = await tryRun('mise', ['run', 'publish', 'stateless'], repo, env);
+    assert.ok(tagged.ok, tagged.output);
+    assert.match(tagged.output, new RegExp(`${image}:build-${build} is there already, tagging it ${second}`));
+    assert.doesNotMatch(tagged.output, /buildx build|building it/);
+    assert.equal(await digest(`${image}:${second}`), built);
+  } finally {
+    await tryRun('docker', ['rm', '-f', container], here);
+    await tryRun('sh', ['-c', `docker image ls -q '${registry}/acme/stateless' | xargs -r docker image rm -f`], here);
+  }
+});
 
 test('the repo around the apps passes its own test, which includes check', async () => {
   await pass(repo, 'acme', 'test');
