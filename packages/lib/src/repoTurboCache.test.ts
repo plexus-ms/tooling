@@ -167,7 +167,13 @@ const REMOTE = 'git@github.com:acme/web.git';
  * What Turbo gets where it runs without a remote cache: no server, no team, no token, and the local cache alone; in a
  * job, a trusted verb never the local cache, which a shared run of the checkout may have filled.
  */
-const uncached = (setting = 'local:rw') => ({ TURBO_API: '', TURBO_TEAM: '', TURBO_TOKEN: '', TURBO_CACHE: setting });
+const uncached = (setting = 'local:rw') => ({
+  TURBO_API: '',
+  TURBO_TEAM: '',
+  TURBO_TEAMID: '',
+  TURBO_TOKEN: '',
+  TURBO_CACHE: setting,
+});
 /** What a caller's shell or a machine may hold that would send artifacts elsewhere, or otherwise, than turbow says. */
 const STRAY = {
   TURBO_API: 'https://example.invalid',
@@ -231,6 +237,7 @@ test('outside a job, CI set or not, every verb uses the shared server of the cac
       assert.deepEqual(ran.turbo?.env, {
         TURBO_API: hostShared(),
         TURBO_TEAM: 'acme-web',
+        TURBO_TEAMID: '',
         TURBO_TOKEN: SHARED_TOKEN,
         TURBO_CACHE: 'local:rw,remote:rw',
       });
@@ -247,6 +254,7 @@ test('in a job, build, e2e and publish use the trusted server of the cache host 
   assert.deepEqual(trusted.turbo?.env, {
     TURBO_API: hostTrusted(),
     TURBO_TEAM: 'acme-web',
+    TURBO_TEAMID: '',
     TURBO_TOKEN: TRUSTED_TOKEN,
     TURBO_CACHE: 'remote:rw',
   });
@@ -255,6 +263,7 @@ test('in a job, build, e2e and publish use the trusted server of the cache host 
   assert.deepEqual(shared.turbo?.env, {
     TURBO_API: hostShared(),
     TURBO_TEAM: 'acme-web',
+    TURBO_TEAMID: '',
     TURBO_TOKEN: SHARED_TOKEN,
     TURBO_CACHE: 'local:rw,remote:rw',
   });

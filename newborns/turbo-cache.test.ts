@@ -455,8 +455,10 @@ describe('a newborn app repo that names the runner host as its cache host', () =
 
   test('no remote-cache setting of the caller’s shell, no Turbo login and no linked repo sends a request anywhere', async () => {
     let hits = 0;
+    const urls: string[] = [];
     const listener = createServer((req, res) => {
       hits++;
+      urls.push(req.url ?? '');
       req.resume();
       res.statusCode = 404;
       res.end();
@@ -468,7 +470,7 @@ describe('a newborn app repo that names the runner host as its cache host', () =
       const dir = await clone('linked', 'https://github.com/acme/web');
       // What `turbo link` leaves in the checkout, and `turbo login` in Turbo's configuration directory, which
       // TURBO_CONFIG_DIR_PATH names (read by Turbo 2.11.13 as run, not documented).
-      put(dir, { '.turbo/config.json': { apiUrl: elsewhere, teamSlug: 'linked' } });
+      put(dir, { '.turbo/config.json': { apiUrl: elsewhere, teamId: 'team_linked', teamSlug: 'linked' } });
       put(here, { 'turbo-login/turborepo/config.json': { token: 'a-login-token' } });
       const shell = {
         TURBO_CONFIG_DIR_PATH: join(here, 'turbo-login'),
@@ -482,6 +484,9 @@ describe('a newborn app repo that names the runner host as its cache host', () =
       // With the cache host's server, and without a token for it.
       const served = await verb(dir, 'check', { ...machine(), ...shell });
       assert.match(served, new RegExp(`turbow: the shared remote cache at ${escaped(sharedUrl)}`));
+      const journal = await onHost('journalctl', '-q', '-u', 'ci-turbo-cache@shared', '-o', 'cat');
+      assert.match(journal, /slug=acme-web/, 'the cache host’s server was asked');
+      assert.doesNotMatch(journal, /team_linked/, 'with no team of the link’s');
       for (const task of ['check', 'build']) {
         const ran = await verb(dir, task, { ...machine(), ...shell, PLX_TURBO_SHARED_TOKEN: '' });
         assert.match(ran, /turbow: without a remote cache/, task);
@@ -494,6 +499,10 @@ describe('a newborn app repo that names the runner host as its cache host', () =
       });
       assert.ok(alone.ok, alone.output);
       assert.ok(hits > 0, 'Turbo alone reaches the linked server');
+      assert.ok(
+        urls.some((url) => url.includes('teamId=team_linked')),
+        `with the link's team: ${urls.join(' ')}`,
+      );
     } finally {
       await new Promise<void>((resolve) => listener.close(() => resolve()));
     }
