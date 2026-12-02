@@ -26,10 +26,20 @@ say() { echo "ci-runner-unregister: $*"; }
 mapfile -t units < <(systemctl list-units --all --plain --no-legend 'ci-runner@*.service' | awk '{print $1}')
 [ ${#units[@]} -eq 0 ] || systemctl stop "${units[@]}"
 
+# The runners of this host the forge lists, "<id> <name>" each, from every
+# page: the listing is paginated, and the Link header names the next page.
 list_runners() {
-  api -H "$auth" "https://api.github.com/$base/actions/runners?per_page=100" |
+  local url="https://api.github.com/$base/actions/runners?per_page=100" body headers
+  body=$(mktemp)
+  headers=$(mktemp)
+  while [ -n "$url" ]; do
+    api -H "$auth" -D "$headers" -o "$body" "$url"
     jq -r --arg h "$HOST" '.runners[] | select(.name | startswith($h + "-")) |
-      select(.name[($h | length) + 1:] | test("^(repo|delivery)-[0-9]+$")) | "\(.id) \(.name)"'
+      select(.name[($h | length) + 1:] | test("^(repo|delivery)-[0-9]+$")) | "\(.id) \(.name)"' "$body"
+    url=$(tr -d '\r' <"$headers" | grep -i '^link:' | tr ',' '\n' |
+      sed -n 's/.*<\(https:\/\/api\.github\.com\/[^>]*\)>; *rel="next".*/\1/p' || true)
+  done
+  rm -f "$body" "$headers"
 }
 
 forge_login
@@ -38,9 +48,12 @@ listed=$(list_runners)
 removed=0
 while read -r id name; do
   [ -n "$id" ] || continue
-  api -X DELETE -H "$auth" "https://api.github.com/$base/actions/runners/$id"
-  removed=$((removed + 1))
-  say "removed $name"
+  if api -X DELETE -H "$auth" "https://api.github.com/$base/actions/runners/$id"; then
+    removed=$((removed + 1))
+    say "removed $name"
+  else
+    say "the forge refused to remove $name" >&2
+  fi
 done <<<"$listed"
 remaining=$(list_runners | wc -l)
 say "$HOST: removed $removed, still listed $remaining"
