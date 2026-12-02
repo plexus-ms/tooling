@@ -28,6 +28,7 @@ variables {
   }
   iam_admins               = [{ name = "alice", ssh_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample alice@example"] }]
   op_service_account_token = "ops_ExampleTokenValue-0123456789"
+  ssh_keys                 = ["breakglass"]
 }
 
 # First, since the keys only matter at the machine's creation: the runs after
@@ -167,7 +168,7 @@ run "refuses_a_source_that_is_no_network" {
   expect_failures = [var.ssh_source_ips]
 }
 
-run "labels_the_machine_for_the_tenant" {
+run "labels_the_machine_and_its_firewall_as_runner_hosts" {
   command = apply
 
   assert {
@@ -176,14 +177,83 @@ run "labels_the_machine_for_the_tenant" {
   }
 }
 
-# The machine is created by the runs above with these very variables: what the
-# provider holds as its user-data is what the module renders now, so that no
-# plan with nothing changed replaces it.
-run "plans_no_replacement_when_nothing_changed" {
+run "refuses_a_machine_with_no_ssh_key" {
+  command = plan
+
+  variables {
+    ssh_keys = []
+  }
+
+  expect_failures = [var.ssh_keys]
+}
+
+run "passes_the_overlay_values_to_the_user_data" {
+  command = plan
+
+  variables {
+    turbo_cache_overlay    = true
+    overlay_management_url = "https://netbird.example.org:443"
+  }
+
+  assert {
+    condition = (
+      strcontains(nonsensitive(hcloud_server.host.user_data), "\"turbo_cache_overlay\":true")
+      && strcontains(nonsensitive(hcloud_server.host.user_data), "\"netbird_management_url\":\"https://netbird.example.org:443\"")
+    )
+    error_message = "turbo_cache_overlay and overlay_management_url must reach the playbook's values."
+  }
+}
+
+# The keys and the image only matter when the machine is created: a later
+# change must not replace a machine that works. The machine of the first run
+# is the one the state holds.
+run "ignores_a_later_change_of_the_keys" {
+  command = plan
+
+  variables {
+    ssh_keys = ["another-key"]
+  }
+
+  assert {
+    condition     = hcloud_server.host.ssh_keys == tolist(["breakglass"])
+    error_message = "A change of the keys must plan no replacement: ssh_keys is ignored after creation."
+  }
+}
+
+run "marks_the_token_sensitive" {
   command = plan
 
   assert {
-    condition     = hcloud_server.host.user_data == module.user_data.user_data
-    error_message = "The same variables must render the user-data the machine was created with."
+    condition     = issensitive(var.op_service_account_token)
+    error_message = "The token's variable is sensitive."
+  }
+}
+
+run "has_no_output_but_the_name_and_the_addresses" {
+  command = apply
+
+  module {
+    source = "./tests/probe"
+  }
+
+  assert {
+    condition     = toset(nonsensitive(keys(output.all))) == toset(["name", "ipv4_address", "ipv6_address"])
+    error_message = "The module outputs the machine's name and addresses, and nothing that could hold the user-data."
+  }
+
+  assert {
+    condition     = !strcontains(nonsensitive(jsonencode(output.all)), "ops_ProbeTokenValue")
+    error_message = "No output holds the token."
+  }
+}
+
+# A function whose value changes from one plan to the next would give a new
+# user-data, and so a new machine, with nothing else changed.
+run "uses_nothing_that_changes_between_plans" {
+  command = plan
+
+  assert {
+    condition     = hcloud_server.host.name != "" && !anytrue([for f in fileset(".", "*.{tf,tftpl}") : can(regex("(timestamp|uuid|uuidv5|bcrypt|timeadd|rsadecrypt)\\(", file(f)))])
+    error_message = "The module's files use a function whose value changes between plans."
   }
 }
