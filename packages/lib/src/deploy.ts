@@ -38,10 +38,10 @@
 // ref; the file is then placed as is. Where the host already serves the same
 // file with `web` running and healthy, with or without a ref, the verb ends
 // there: nothing is pulled, migrated or restarted. A ref other than the live
-// one that names the very image `web` runs counts as the same: a release
+// one that names the very image `web` runs counts as the same: a push
 // tags every app's image with its commit, an unchanged app's among them, and
-// restarting it for a new tag would restart every app on every release.
-// The commit sha changes with every release too, so it restarts nothing
+// restarting it for a new tag would restart every app on every push.
+// The commit sha changes with every push too, so it restarts nothing
 // alone: an app whose image and run shape are the ones live keeps the file it
 // serves, and with it the commit sha it was last started with.
 //
@@ -139,6 +139,13 @@ export interface Deploy {
 const INCOMING = '.incoming';
 
 /**
+ * A variable compose would interpolate that the verb pins no more, in either
+ * of compose's forms: `${NAME…}` with a default, an error or none, and `$NAME`;
+ * `$$` escapes the dollar.
+ */
+const INTERPOLATES_RETIRED = /(?<!\$)\$(\{PLEXUS_DISPLAY_VERSION[}:?+-]|PLEXUS_DISPLAY_VERSION(?![A-Za-z0-9_]))/;
+
+/**
  * Pin the image ref in place of the ${PLEXUS_DEPLOYMENT_IMAGE} placeholder
  * (§ 3 PLX-App), with or without a `:?message` suffix: one literal
  * substitution, nothing else touched. A first-party file without the
@@ -219,7 +226,7 @@ export function renderCommitSha(text: string, commitSha: string | undefined, pat
 /**
  * Whether `serving` is `shape` with any commit sha pinned where `given`'s
  * would go: what it shows (absent where the shape pins none), or undefined
- * where `serving` is another file. The commit sha changes with every release,
+ * where `serving` is another file. The commit sha changes with every push,
  * the image with only some, so it restarts nothing alone.
  */
 export function shownBy(shape: string, given: Shown, serving: string): Shown | undefined {
@@ -372,8 +379,8 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
   }
   if (compose === undefined)
     throw new UsageError(`no compose.yaml under ${source}; run from the app's source repo (§ 2 PLX-App)`);
-  if (text.includes('PLEXUS_DISPLAY_VERSION'))
-    throw new UsageError(`${compose} uses \${PLEXUS_DISPLAY_VERSION}, which the deploy verb no longer pins; remove it`);
+  if (INTERPOLATES_RETIRED.test(text))
+    throw new UsageError(`${compose} uses \${PLEXUS_DISPLAY_VERSION}, which the deploy verb does not pin; remove it`);
   const withImage = renderCompose(text, image, compose);
   const rendered = renderCommitSha(withImage, options.commitSha || undefined, compose);
   const pinned: Shown = rendered === withImage ? {} : { commitSha: options.commitSha };
