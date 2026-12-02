@@ -24,7 +24,7 @@
 // are bare repositories of the run's scratch directory. Nothing leaves it.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { close, git, open, sh, tryRun } from './helpers.ts';
@@ -59,14 +59,17 @@ function retag(file: string, change: (manifest: Record<string, unknown>) => void
   execFileSync('tar', ['-czf', file, '-C', dir, 'package']);
 }
 
+/** The version of the package in `dir`. */
+const readVersion = (dir: string): string => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version;
+
 /** This checkout's `@plexus-ms/cli-template` and `@plexus-ms/cli` as `version`, packed into `into`. */
 function packAs(version: string, into: string): void {
-  execFileSync('pnpm', ['pack', '--pack-destination', into], { cwd: ENGINE, stdio: 'ignore' });
-  const [engine] = execFileSync('ls', [into], { encoding: 'utf8' })
-    .split('\n')
-    .filter((f) => f.startsWith('plexus-ms-cli-template-') && f.endsWith('.tgz'));
+  // Packed apart, since the checkout's own is named like the released one.
+  const apart = join(here, `engine-${version}`);
+  mkdirSync(apart, { recursive: true });
+  execFileSync('pnpm', ['pack', '--pack-destination', apart], { cwd: ENGINE, stdio: 'ignore' });
   const file = join(into, `plexus-ms-cli-template-${version}.tgz`);
-  execFileSync('mv', [join(into, engine as string), file]);
+  execFileSync('mv', [join(apart, `plexus-ms-cli-template-${readVersion(ENGINE)}.tgz`), file]);
   retag(file, (manifest) => {
     manifest.version = version;
   });
@@ -103,9 +106,19 @@ before(async () => {
     writeFileSync(join(shims, name), `#!/bin/sh\n${body}\n`);
     chmodSync(join(shims, name), 0o755);
   };
+  // A pull request is opened once per repo, which the worktree the run asks from is named after.
+  const opened = `${join(here, 'gh.opened')}.$(basename "$PWD")`;
+  const pull =
+    '{"url":"https://example.invalid/pull/1","number":1,"isDraft":false,"state":"OPEN","author":{"login":"newborn"},"headRefOid":"0","isCrossRepository":false}';
   shim(
     'gh',
-    'case "$1 $2" in "pr create") echo "https://example.invalid/pull/1";; "pr list") echo "[]";; "auth status") echo "ok";; *) echo "[]";; esac',
+    `echo "$*" >> '${join(here, 'gh.log')}'
+case "$1 $2" in
+  "pr create") touch "${opened}"; echo "https://example.invalid/pull/1";;
+  "pr list") if [ -e "${opened}" ]; then echo '[${pull}]'; else echo "[]"; fi;;
+  "auth status") echo "ok";;
+  *) echo "[]";;
+esac`,
   );
   shim('mise', 'exit 0');
   env = {
@@ -116,9 +129,15 @@ before(async () => {
     ANSIBLE_HOME: join(here, 'ansible'),
     NPM_CONFIG_USERCONFIG: npmrc,
     PATH: `${shims}:${process.env.PATH}`,
-    GIT_CONFIG_COUNT: '1',
+    GIT_AUTHOR_NAME: 'newborn',
+    GIT_AUTHOR_EMAIL: 'newborn@example.invalid',
+    GIT_COMMITTER_NAME: 'newborn',
+    GIT_COMMITTER_EMAIL: 'newborn@example.invalid',
+    GIT_CONFIG_COUNT: '2',
     GIT_CONFIG_KEY_0: 'init.defaultBranch',
     GIT_CONFIG_VALUE_0: 'main',
+    GIT_CONFIG_KEY_1: 'commit.gpgsign',
+    GIT_CONFIG_VALUE_1: 'false',
   };
   mkdirSync(env.HOME as string, { recursive: true });
   for (const version of [RELEASED, FIRST, SECOND])
@@ -142,12 +161,17 @@ after(async () => {
   await close();
 });
 
+/** How many repos were made: each has a directory and an origin of its own. */
+let made = 0;
+
 /** A repo of `kind` made by the plx of `version`, committed and pushed to an origin of its own; its directory. */
 async function repoAt(version: string, kind: 'app' | 'operations'): Promise<string> {
   const [branch, templates] =
     kind === 'app' ? ['develop', ['repo-turbo', 'updates']] : ['main', ['repo-operations', 'updates']];
-  const dir = join(here, 'repos', `${kind}-${version}`);
-  const origin = join(here, 'origins', `${kind}-${version}.git`);
+  made += 1;
+  const name = `${kind}-${version}-${made}`;
+  const dir = join(here, 'repos', name);
+  const origin = join(here, 'origins', `${name}.git`);
   await sh('node', [plxOf(version), 'new', dir, ...(templates as string[]), '-a', 'tenant=acme'], here, env);
   await sh('git', ['init', '--bare', '--quiet', origin], here, env);
   await sh('git', ['checkout', '-q', '-B', branch as string], dir, env);
@@ -181,7 +205,7 @@ async function take(by: string, repo: string, to: string) {
 for (const kind of ['app', 'operations'] as const) {
   /** The repo names `version` in its marker and pins plx at it, and no line of it holds `from`. */
   const moved = (taken: Awaited<ReturnType<typeof take>>, version: string, from: string) => {
-    assert.ok(taken.ok, taken.output);
+    assert.ok(taken.ok, `${taken.output}\ngh was asked:\n${readFileSync(join(here, 'gh.log'), 'utf8')}`);
     assert.match(taken.read('PLEXUS.md'), new RegExp(`^version: ${version.replaceAll('.', '\\.')}$`, 'm'));
     assert.match(
       taken.read('mise.toml'),
