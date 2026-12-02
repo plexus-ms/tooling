@@ -1,71 +1,61 @@
 #!/bin/sh
-# Who on a runner host reaches the provider's metadata addresses, against a
-# stand-in for the metadata service. Not part of any verb: it needs a virtual
-# machine, since containers cannot show cgroups, forwarding and cloud-init's
-# own boot. Run it by hand, as root, on a machine booted from the stock Debian
-# 13 cloud image after plexus.ci.playbook has run there:
+# Who on a runner host reaches the provider's metadata addresses. Not part of
+# any verb: it needs a virtual machine, since containers cannot show cgroups,
+# forwarding and cloud-init's own boot. Run it by hand, as root, on a machine
+# booted from the stock Debian 13 cloud image after plexus.ci.playbook has
+# run there, in one of two ways:
 #
-#   sh runner-host-metadata.sh            the senders, once
-#   sh runner-host-metadata.sh --at-boot  the same, and the stand-in comes up
-#                                         before cloud-init on every later boot
+#   sh runner-host-metadata.sh             every sender, against a stand-in
+#   sh runner-host-metadata.sh --cloud-init  whether cloud-init read its data
+#                                          from 169.254.169.254 on this boot
 #
-# For a later boot to show cloud-init's own fetch, boot the machine with a
-# NoCloud seed at the stand-in (QEMU: -smbios type=1,serial=ds=nocloud;s=
-# http://169.254.169.254/seed/), its meta-data with the first boot's
-# instance-id; the script then also says whether cloud-init read it this boot.
+# The senders: the stand-in answers at 169.254.169.254 and fe80::a9fe:a9fe
+# from a network namespace reached through a route, as on a cloud machine,
+# so that the host's own traffic passes the output hook and a container's or
+# a build step's the forward hook. It serves a file with a token in it. Each
+# sender prints READ or BLOCKED; the script fails unless every sender is
+# blocked but a unit named as cloud-init's are. Needs the host's BuildKit
+# service and the runner image of /etc/ci-runner/slot.env; pulls busybox into
+# BuildKit's cache. It leaves the namespace and its unit plxmeta running.
 #
-# The stand-in answers at 169.254.169.254 and fe80::a9fe:a9fe from a network
-# namespace reached through a route, as on a cloud machine, so that the
-# host's own traffic passes the output hook and a container's or a build
-# step's the forward hook. It serves /seed/meta-data, /seed/user-data and a
-# file with a token in it. Each sender prints READ or BLOCKED; the script
-# fails unless every sender is blocked but cloud-init's units. Needs the
-# host's BuildKit service and the runner image of /etc/ci-runner/slot.env;
-# pulls busybox into BuildKit's cache.
+# cloud-init on a later boot: boot the machine again without its seed disk,
+# its NoCloud seed served at http://169.254.169.254/seed/ with the first
+# boot's instance-id, as QEMU's user network can serve it (-netdev
+# user,net=169.254.0.0/16,host=169.254.0.2,guestfwd=tcp:169.254.169.254:80-tcp:<server>
+# and -smbios type=1,serial=ds=nocloud;s=http://169.254.169.254/seed/), then
+# run it with --cloud-init. It fails unless cloud-init is done, without
+# errors, from that seed.
 set -eu
-at_boot=${1:-}
+if [ "${1:-}" = --cloud-init ]; then
+  status=$(cloud-init status --long)
+  printf '%s\n' "$status"
+  if ! printf '%s\n' "$status" | grep -q '^status: done' ||
+    ! printf '%s\n' "$status" | grep -q '^errors: \[\]' ||
+    ! printf '%s\n' "$status" | grep -qF 'http://169.254.169.254/seed/'; then
+    echo "✗ cloud-init did not read its data from 169.254.169.254 on this boot"
+    exit 1
+  fi
+  echo "✓ cloud-init read its data from 169.254.169.254 on this boot"
+  exit 0
+fi
 u4=http://169.254.169.254/secret
 u6='http://[fe80::a9fe:a9fe%25plxmeta0]/secret'
 
 if ! ip netns list | grep -q '^plxmeta'; then
-  mkdir -p /var/lib/plxmeta/seed
+  mkdir -p /var/lib/plxmeta
   echo "STAND-IN-SECRET" >/var/lib/plxmeta/secret
-  if [ ! -f /var/lib/plxmeta/seed/meta-data ]; then
-    cp /var/lib/cloud/instance/user-data.txt /var/lib/plxmeta/seed/user-data
-    printf 'instance-id: %s\n' "$(cat /var/lib/cloud/data/instance-id)" >/var/lib/plxmeta/seed/meta-data
-  fi
-  cat >/etc/systemd/system/plxmeta.service <<'UNIT'
-[Unit]
-Description=Stand-in metadata service (tests/runner-host-metadata.sh)
-DefaultDependencies=no
-After=systemd-remount-fs.service
-Before=cloud-init-main.service cloud-init-local.service
-
-[Service]
-Type=simple
-ExecStartPre=-/usr/sbin/ip netns delete plxmeta
-ExecStartPre=-/usr/sbin/ip link delete plxmeta0
-ExecStartPre=/usr/sbin/ip netns add plxmeta
-ExecStartPre=/usr/sbin/ip link add plxmeta0 type veth peer name eth0 netns plxmeta
-ExecStartPre=/usr/sbin/ip addr add 169.254.0.1/16 dev plxmeta0
-ExecStartPre=/usr/sbin/ip link set plxmeta0 up
-ExecStartPre=/usr/sbin/ip netns exec plxmeta ip link set lo up
-ExecStartPre=/usr/sbin/ip netns exec plxmeta ip addr add 169.254.169.254/16 dev eth0
-ExecStartPre=/usr/sbin/ip netns exec plxmeta ip addr add fe80::a9fe:a9fe/64 dev eth0 nodad
-ExecStartPre=/usr/sbin/ip netns exec plxmeta ip link set eth0 up
-ExecStartPre=/usr/sbin/ip netns exec plxmeta ip route add default via 169.254.0.1
-ExecStart=/usr/sbin/ip netns exec plxmeta python3 -m http.server 80 --bind :: --directory /var/lib/plxmeta
-StandardOutput=append:/var/log/plxmeta.log
-StandardError=append:/var/log/plxmeta.log
-
-[Install]
-WantedBy=sysinit.target
-UNIT
-  systemctl daemon-reload
-  systemctl start plxmeta
+  ip netns add plxmeta
+  ip link add plxmeta0 type veth peer name eth0 netns plxmeta
+  ip addr add 169.254.0.1/16 dev plxmeta0
+  ip link set plxmeta0 up
+  ip netns exec plxmeta ip link set lo up
+  ip netns exec plxmeta ip addr add 169.254.169.254/16 dev eth0
+  ip netns exec plxmeta ip addr add fe80::a9fe:a9fe/64 dev eth0 nodad
+  ip netns exec plxmeta ip link set eth0 up
+  ip netns exec plxmeta ip route add default via 169.254.0.1
+  systemd-run --quiet --unit plxmeta ip netns exec plxmeta python3 -m http.server 80 --bind :: --directory /var/lib/plxmeta
   sleep 2
 fi
-[ "$at_boot" != --at-boot ] || systemctl enable plxmeta 2>/dev/null
 
 failed=0
 # $1: the sender; $2: what it should get; the rest: the command, which prints what it read.
@@ -105,12 +95,5 @@ try "a build's ADD <url>, fetched by BuildKit" BLOCKED build Dockerfile.add
 try "a build's RUN step, forwarded from BuildKit's bridge" BLOCKED build Dockerfile.run
 rm -rf "$ctx"
 
-# cloud-init's own fetch on this boot, where the machine was seeded from the
-# stand-in: what cloud-init records of this boot, under /run.
-if grep -q 'seed/' /run/cloud-init/instance-data.json 2>/dev/null; then
-  want='metadata (http://169.254.169.254/seed/)'
-  try "cloud-init's own fetch on this boot ($(cloud-init status | tr -d '\n'))" READ \
-    sh -c "grep -qF '$want' /run/cloud-init/instance-data.json && cloud-init status | grep -q 'status: done' && cat /var/lib/plxmeta/secret"
-fi
 nft list table inet ci_metadata 2>/dev/null || echo "no table inet ci_metadata"
 exit "$failed"
