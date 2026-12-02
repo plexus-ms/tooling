@@ -27,11 +27,25 @@ if [ "${1:-}" = offline ]; then
   # A proxy that refuses everything: any call to a registry fails.
   export HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9
   "$0" check
-  exec "$0" test
+  "$0" test
+  # An invalid module, already set up, shows what is wrong with it and not
+  # the registry's refusal: a copy of every module with one reference broken.
+  copy=$(mktemp -d)
+  trap 'rm -rf "$copy"' EXIT
+  cp -a terraform/. "$copy"
+  printf 'output "broken" {\n  value = var.undeclared_by_the_offline_test\n}\n' >>"$copy/hcloud_ci_runner_host/outputs.tf"
+  if shown=$(TERRAFORM_MODULES_DIR=$copy "$0" check 2>&1); then
+    echo "terraform-modules: a module with an undeclared variable passed check" >&2
+    exit 1
+  fi
+  case $shown in
+    *undeclared_by_the_offline_test*) exit 0 ;;
+    *) printf '%s\n' "$shown" >&2; echo "terraform-modules: check offline did not show the validation error" >&2; exit 1 ;;
+  esac
 fi
 
 modules=
-for dir in terraform/*/; do
+for dir in "${TERRAFORM_MODULES_DIR:-terraform}"/*/; do
   ls "$dir"tests/*.tftest.hcl >/dev/null 2>&1 && modules="$modules ${dir%/}"
 done
 [ -n "$modules" ] || { echo "terraform-modules: no module under terraform/ has tests" >&2; exit 1; }
