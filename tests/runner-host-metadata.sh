@@ -20,11 +20,13 @@
 #
 # cloud-init on a later boot: boot the machine again without its seed disk,
 # its NoCloud seed served at http://169.254.169.254/seed/ with the first
-# boot's instance-id, as QEMU's user network can serve it (-netdev
-# user,net=169.254.0.0/16,host=169.254.0.2,guestfwd=tcp:169.254.169.254:80-tcp:<server>
-# and -smbios type=1,serial=ds=nocloud;s=http://169.254.169.254/seed/), then
-# run it with --cloud-init. It fails unless cloud-init is done, without
-# errors, from that seed.
+# boot's instance-id, as QEMU's user network can serve it: -netdev
+# user,net=169.254.0.0/16,host=169.254.0.2,guestfwd=tcp:169.254.169.254:80-cmd:socat - TCP:<server>
+# (cmd:, which forwards each connection; with a tcp: target cloud-init hung
+# on its third request) and
+# -smbios type=1,serial=ds=nocloud;s=http://169.254.169.254/seed/. Then run
+# it with --cloud-init. It fails unless cloud-init is done, without errors,
+# from that seed.
 set -eu
 if [ "${1:-}" = --cloud-init ]; then
   status=$(cloud-init status --long)
