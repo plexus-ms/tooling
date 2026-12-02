@@ -8,8 +8,8 @@ authors:
   - David Julian Albers
 description: >-
   The tenant's own CI capacity (§ 8 PLX-Delivery): actions_runners, the container slots of a
-  runner host, turbo_cache, its two Turbo remote cache servers, and the playbook plexus.ci.playbook that mounts it with the host baseline on the
-  inventory group ci.
+  runner host, turbo_cache, its two Turbo remote cache servers, and the playbook
+  plexus.ci.playbook that mounts it with the host baseline on the inventory group ci.
 license:
   - GPL-3.0-or-later
 repository: https://github.com/plexus-ms/tooling
