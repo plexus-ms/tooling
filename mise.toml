@@ -88,6 +88,7 @@ if [ -n "${usage_name:-}" ]; then
 fi
 mise run check ${usage_name:+"$usage_name"}
 mise run test-terraform
+mise run test-ansible
 # Below a directory of the run's own on disk, which it removes (newborns/scratch.ts).
 node newborns/scratch.ts turbo run test ${dir:+--filter="{./$dir}"}
 '''
@@ -163,6 +164,13 @@ hide = true
 # A module without tests is not held to this: the two older ones are not
 # reworked here, and validating them would need their providers' schemas.
 run = 'tests/terraform-modules.sh check'
+
+[tasks.test-ansible]
+description = "What the playbooks must do that their syntax check does not hold: the order of the tasks of plexus.ci.playbook (the vault's CLI after the jobs' user, before the first vault read)"
+hide = true
+run = './tests/runner-host-vault-cli.sh'
+# The collections path check-ops fills and reads, which `test` has run by then.
+env = { ANSIBLE_HOME = "{{config_root}}/.ansible", ANSIBLE_COLLECTIONS_PATH = "{{config_root}}/.ansible/collections" }
 
 [tasks.test-terraform]
 depends = ["check-terraform"]
