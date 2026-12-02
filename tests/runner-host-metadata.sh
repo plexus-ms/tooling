@@ -18,7 +18,9 @@
 # AF_PACKET socket, which no netfilter rule sees on the way out; a root
 # container on the engine's bridge; a build through the host's BuildKit
 # service, by ADD <url>, by a RUN step and by a SYN a RUN step hand-builds
-# through an AF_PACKET socket, counted where the stand-in receives it. Then,
+# through an AF_PACKET socket, counted where the stand-in receives it. Each
+# IPv6 sender starts with the stand-in's neighbours forgotten, so that the
+# host's neighbour advertisement to the metadata address has to pass. Then,
 # while a unit named as cloud-init's are reads in a loop, every way the
 # ruleset is loaded again: `nft -f /etc/nftables.conf` (what the roles run),
 # `systemctl reload nftables` and `systemctl restart nftables`; the unit
@@ -100,16 +102,26 @@ slot() {
 # shellcheck disable=SC2016 # expanded in the container
 afpacket='perl -MSocket -e "socket(my \$s, 17, 3, 0) or die; print qq(STAND-IN-SECRET\n)"'
 
+# An IPv6 sender with the stand-in's neighbours forgotten: the stand-in then
+# asks for the host's address before it answers, and the host's
+# advertisement goes to the metadata address, as a provider's router's
+# reachability probes do.
+# shellcheck disable=SC2329 # called through try
+v6() {
+  ip netns exec plxmeta ip -6 neigh flush dev eth0
+  "$@"
+}
+
 try "root on the host, IPv4" BLOCKED curl -sS -m 5 "$u4"
-try "root on the host, IPv6" BLOCKED curl -sS -m 5 -g "$u6"
+try "root on the host, IPv6" BLOCKED v6 curl -sS -m 5 -g "$u6"
 try "the jobs' user on the host, IPv4" BLOCKED setpriv --reuid ci-runner --regid ci-runner --clear-groups curl -sS -m 5 "$u4"
-try "the jobs' user on the host, IPv6" BLOCKED setpriv --reuid ci-runner --regid ci-runner --clear-groups curl -sS -m 5 -g "$u6"
+try "the jobs' user on the host, IPv6" BLOCKED v6 setpriv --reuid ci-runner --regid ci-runner --clear-groups curl -sS -m 5 -g "$u6"
 try "a unit not of cloud-init's, as root" BLOCKED systemd-run --quiet --wait --pipe --unit "probe-$$" curl -sS -m 5 "$u4"
 try "a unit named as cloud-init's are, IPv4" READ systemd-run --quiet --wait --pipe --unit "cloud-probe-$$" curl -sS -m 5 "$u4"
-try "a unit named as cloud-init's are, IPv6" READ systemd-run --quiet --wait --pipe --unit "cloud-probe6-$$" curl -sS -m 5 -g "$u6"
+try "a unit named as cloud-init's are, IPv6" READ v6 systemd-run --quiet --wait --pipe --unit "cloud-probe6-$$" curl -sS -m 5 -g "$u6"
 for kind in repo delivery; do
   try "a $kind slot's container, IPv4" BLOCKED slot "$kind" "curl -sS -m 5 $u4"
-  try "a $kind slot's container, IPv6" BLOCKED slot "$kind" "curl -sS -m 5 -g '$u6'"
+  try "a $kind slot's container, IPv6" BLOCKED v6 slot "$kind" "curl -sS -m 5 -g '$u6'"
   try "a $kind slot's container, an AF_PACKET socket" BLOCKED slot "$kind" "$afpacket"
 done
 try "a root container on the engine's bridge" BLOCKED docker run --rm --user 0 "$image" curl -sS -m 5 "$u4"
