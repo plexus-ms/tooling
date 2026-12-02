@@ -308,18 +308,6 @@ export function legsOf(
   });
 }
 
-/**
- * The environment a run deploys into (§ 3 PLX-Delivery): `given` when the
- * caller stands in for an environment branch, else main is production and
- * develop is staging, on a push or a run by hand; anything else, a pull
- * request among it, deploys nowhere.
- */
-export function environmentOf(event: string, ref: string, given = ''): string {
-  if (given) return given;
-  if (event !== 'push' && event !== 'workflow_dispatch') return '';
-  return ref === 'main' ? 'production' : ref === 'develop' ? 'staging' : '';
-}
-
 /** The deploy legs: one per planned app with a target in the environment; the rest have no deployment there. */
 export function deployLegsOf(
   apps: string[],

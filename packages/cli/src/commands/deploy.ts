@@ -1,4 +1,4 @@
-// plx deploy <host> <app>: launch a released artifact into an
+// plx deploy [<host> <app>]: launch a released artifact into an
 // execution environment (§ 6 PLX-Delivery), from a checkout of the app's
 // source repo.
 //
@@ -7,13 +7,22 @@
 // or not. An empty option value is the same as an absent one, so a mount can
 // always pass the flag. `-n` prints every ssh line the deploy would run.
 //
+// With neither host nor app, every app of the checkout that has a record in
+// the environment is deployed at once (lib's `deployEnvironment`, whose header
+// says how): the environment is --environment, else follows from the branch of
+// the forge's run (GITHUB_EVENT_NAME, GITHUB_REF_NAME), the images live at
+// IMAGE_PREFIX, else ghcr.io/<owner of GITHUB_REPOSITORY>, and the commit is
+// --commit, else the checkout's HEAD. Exit code 1 when any app failed.
+//
+//   plx deploy --environment staging --inventory ../operations/inventory
+//   plx deploy --inventory ../operations/inventory       # on a push to main or develop in a job of the forge
 //   plx deploy deploy@1.2.3.4 website --image ghcr.io/org/website:<sha>
 //   plx deploy deploy@1.2.3.4 beszel            # third-party: image pinned in the file
 //   plx deploy deploy@1.2.3.4 website -e staging --image …   # the staging deployment, /opt/stacks/website-staging
 //   plx deploy deploy@1.2.3.4 website --image … --display-version 1.4 --commit-sha <sha>
 //                                               # the app shows them, where its file uses ${PLEXUS_DISPLAY_VERSION} and ${PLEXUS_COMMIT_SHA}
 import { resolve } from 'node:path';
-import { type Deploy, deploy } from '@plexus-ms/lib';
+import { deploy, deployEnvironment, describeDeploy, environmentOf, imagePrefix, UsageError } from '@plexus-ms/lib';
 import type { Command } from 'commander';
 import { contextOf } from '../program.ts';
 
@@ -25,8 +34,25 @@ interface Opts {
   environment?: string;
   appDir?: string;
   source?: string;
+  inventory?: string;
+  commit?: string;
   dir: string;
 }
+
+/** The options of the form for one app only, by the key of the option and as typed. */
+const ONE_APP_FLAGS: [keyof Opts, string][] = [
+  ['image', '--image'],
+  ['displayVersion', '--display-version'],
+  ['commitSha', '--commit-sha'],
+  ['appDir', '--app-dir'],
+  ['source', '--source'],
+];
+
+/** The options of the form for a whole repo only. */
+const REPO_FLAGS: [keyof Opts, string][] = [
+  ['inventory', '--inventory'],
+  ['commit', '--commit'],
+];
 
 export function register(program: Command): void {
   program
@@ -34,8 +60,8 @@ export function register(program: Command): void {
     .description(
       'render the app’s compose file with the image pinned, stage it on the host, pull, migrate, swap, up, wait for the healthcheck, roll back on failure',
     )
-    .argument('<host>', 'ssh target, deploy@host')
-    .argument('<app>', 'the app, apps/<app> in the checkout')
+    .argument('[host]', 'ssh target, deploy@host; with no host and app, every app of the checkout')
+    .argument('[app]', 'the app, apps/<app> in the checkout')
     .option('--image <ref>', 'the image ref to pin; absent for a third-party app whose compose.yaml pins its own')
     .option(
       '--display-version <string>',
@@ -48,16 +74,53 @@ export function register(program: Command): void {
     .option('--retries <n>', 'looks at the app container’s health status, two seconds apart', '30')
     .option(
       '-e, --environment <name>',
-      'the environment deployed into; decides the app dir’s slug (default: production)',
+      'the environment deployed into; decides the app dir’s slug (default: production; for every app, from the branch)',
     )
     .option(
       '--app-dir <path>',
       'the app dir on the host (default: /opt/stacks/<app>, or <app>-<environment> outside production)',
     )
     .option('--source <path>', 'the app’s dir in the checkout (default: apps/<app>)')
+    .option('--inventory <dir>', 'with no host and app: the operations repo’s inventory, where each app’s target is')
+    .option(
+      '--commit <sha>',
+      'with no host and app: the commit whose images are deployed (default: the checkout’s HEAD)',
+    )
     .option('-C, --dir <dir>', 'the checkout to read', '.')
-    .action(async (host: string, app: string, opts: Opts, command: Command) => {
+    .action(async (host: string | undefined, app: string | undefined, opts: Opts, command: Command) => {
       const ctx = contextOf(command);
+      if (host === undefined && app === undefined) {
+        // An empty value is an absent one, so a mount can always pass the flag.
+        const stray = ONE_APP_FLAGS.filter(([key]) => opts[key]);
+        if (stray.length > 0)
+          throw new UsageError(
+            `deploying every app takes no ${stray.map(([, flag]) => flag).join(', ')}: each app’s image follows from the commit`,
+          );
+        if (!opts.inventory) throw new UsageError('deploying every app needs --inventory, the operations repo’s');
+        if (opts.commit && !/^[0-9a-f]{40}$/.test(opts.commit))
+          throw new UsageError(`--commit ${opts.commit}: a full commit hash, 40 hex digits in lower case`);
+        const env = process.env;
+        const environment = environmentOf(env.GITHUB_EVENT_NAME ?? '', env.GITHUB_REF_NAME ?? '', opts.environment);
+        if (!environment)
+          throw new UsageError('no environment: pass --environment, or run on a push to main or develop');
+        const result = await deployEnvironment(ctx, {
+          environment,
+          inventory: resolve(opts.inventory),
+          prefix: imagePrefix(env),
+          commit: opts.commit,
+          retries: Number(opts.retries),
+          dir: resolve(opts.dir),
+        });
+        ctx.result(result, () => '');
+        if (!result.ok) process.exitCode = 1;
+        return;
+      }
+      if (host === undefined || app === undefined) throw new UsageError('give both the host and the app, or neither');
+      const misplaced = REPO_FLAGS.filter(([key]) => opts[key]).map(([, flag]) => flag);
+      if (misplaced.length > 0)
+        throw new UsageError(
+          `${misplaced.join(', ')} belongs to the form for a whole repo, which takes no host and app (--commit-sha is the commit the one app shows)`,
+        );
       const result = await deploy(ctx, {
         host,
         app,
@@ -70,12 +133,7 @@ export function register(program: Command): void {
         source: opts.source,
         dir: resolve(opts.dir),
       });
-      ctx.result(result, renderDeploy);
+      ctx.result(result, describeDeploy);
       if (!result.healthy) process.exitCode = 1;
     });
-}
-
-export function renderDeploy(d: Deploy): string {
-  if (d.healthy) return d.live ?? '';
-  return d.rolledBack ? `rolled back to ${d.live ?? 'the previous compose.yaml'}` : 'not healthy';
 }
