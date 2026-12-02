@@ -1,0 +1,65 @@
+// plx-ci setup as a job of the forge runs it: a process with the forge's
+// variables and files, and fakes for the vault's CLI and every other tool on
+// the PATH (testing/job.ts).
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { runJob } from '../testing/job.ts';
+
+const KEY_REF = 'op://acme-ci/repo_web/server-actions-key';
+const KEY = 'c2VydmVyLWFjdGlvbnMta2V5LWZvci10ZXN0cw==';
+
+/** What the vault acme-ci holds for a repo job. */
+const VAULT = { [KEY_REF]: KEY };
+
+const CONNECT = { OP_CONNECT_HOST: 'http://localhost:8080', OP_CONNECT_TOKEN: 'connect-token' };
+const SERVICE_ACCOUNT = { OP_SERVICE_ACCOUNT_TOKEN: 'ops_service-account' };
+
+/** The vault's credentials each `op` call saw. */
+const credentialsOf = (calls: ReturnType<typeof runJob>['calls']) =>
+  calls
+    .filter((c) => c.tool === 'op')
+    .map((c) =>
+      Object.keys(c.seen)
+        .filter((k) => k.startsWith('OP_'))
+        .sort(),
+    );
+
+test('with the runner’s Connect server, the vault is read through it', () => {
+  const job = runJob(['repo'], { env: CONNECT, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(credentialsOf(job.calls), [['OP_CONNECT_HOST', 'OP_CONNECT_TOKEN']]);
+  assert.match(job.log, /through the runner’s Connect server/);
+});
+
+test('without one, the vault is read with the service account', () => {
+  const job = runJob(['repo'], { env: SERVICE_ACCOUNT, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(credentialsOf(job.calls), [['OP_SERVICE_ACCOUNT_TOKEN']]);
+  assert.match(job.log, /with the service account/);
+});
+
+test('with both, the Connect server alone: op never sees the service account’s token', () => {
+  const job = runJob(['repo'], { env: { ...CONNECT, ...SERVICE_ACCOUNT }, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(credentialsOf(job.calls), [['OP_CONNECT_HOST', 'OP_CONNECT_TOKEN']]);
+});
+
+test('a Connect server’s address without its token is no Connect server', () => {
+  const job = runJob(['repo'], { env: { OP_CONNECT_HOST: CONNECT.OP_CONNECT_HOST, ...SERVICE_ACCOUNT }, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(credentialsOf(job.calls), [['OP_SERVICE_ACCOUNT_TOKEN']]);
+});
+
+test('with neither, the job fails in one line that names both, and nothing is read', () => {
+  const job = runJob(['repo'], { vault: VAULT });
+  assert.equal(job.status, 1, job.log);
+  assert.deepEqual(credentialsOf(job.calls), []);
+  assert.match(job.log, /OP_CONNECT_HOST and OP_CONNECT_TOKEN/);
+  assert.match(job.log, /OP_SERVICE_ACCOUNT_TOKEN/);
+});
+
+test('an item the vault does not hold fails the job, naming the reference', () => {
+  const job = runJob(['repo'], { env: CONNECT, vault: {} });
+  assert.equal(job.status, 1, job.log);
+  assert.match(job.log, /op:\/\/acme-ci\/repo_web\/server-actions-key/);
+});
