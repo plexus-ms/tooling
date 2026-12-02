@@ -20,11 +20,11 @@
 //   plx-ci tag-display-version 1.4 "$GITHUB_SHA"
 import { appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { UsageError } from '@plexus-ms/lib';
+import { imagePrefix, UsageError } from '@plexus-ms/lib';
 import type { Command } from 'commander';
 import { displayVersions, tagDisplayVersion } from '../core/displayVersions.ts';
 import { contextOf } from '../program.ts';
-import { imagePrefix, need } from './shared.ts';
+import { need } from './shared.ts';
 
 /** The app names of _e2e.yml's output `deploys`. */
 export function appsOfDeploys(json: string): string[] {
@@ -57,7 +57,7 @@ export function register(program: Command): void {
         environment,
         sha,
         apps: appsOfDeploys(opts.deploys),
-        prefix: imagePrefix(),
+        prefix: imagePrefix(process.env),
       });
       ctx.result(result, (r) =>
         [

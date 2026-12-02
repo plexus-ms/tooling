@@ -22,11 +22,11 @@
 //   plx-ci plan --deploy --inventory operations/inventory
 import { appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { environmentOf, readDeployTargets, targetsIn } from '@plexus-ms/lib';
+import { environmentOf, imagePrefix, readDeployTargets, targetsIn } from '@plexus-ms/lib';
 import type { Command } from 'commander';
 import { appsOf, outputsOf, plan, readHashes } from '../core/plan.ts';
 import { contextOf } from '../program.ts';
-import { imagePrefix, need, settings, withStrategy } from './shared.ts';
+import { need, settings, withStrategy } from './shared.ts';
 
 interface Opts {
   strategy?: string;
@@ -62,7 +62,7 @@ export function register(program: Command): void {
         apps: all,
         hashes,
         strategy: s.strategy,
-        prefix: imagePrefix(),
+        prefix: imagePrefix(process.env),
         // Only hybrid names anything after the run: its instances.
         run:
           s.strategy === 'hybrid'
