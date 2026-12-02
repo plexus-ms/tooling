@@ -265,8 +265,28 @@ test('a host’s own value wins over the default, attribute by attribute, and an
   writeHosts(dir, USUAL.replace(/^ {2}location .*\n/m, ''), '  "ci-1" = {}');
   const missing = await run('plan', '-input=false');
   assert.equal(missing.ok, false);
-  assert.match(missing.output, /location/);
+  assert.match(flat(missing.output), /unknown: \[\], missing: \[location\]/);
+  // What is not an object, and a null where an attribute is left out to take the default, are refused in plain words, naming the host.
+  const refusal = async (defaults: string, hosts: string, words: RegExp) => {
+    writeHosts(dir, defaults, hosts);
+    const refused = await run('plan', '-input=false');
+    assert.equal(refused.ok, false, hosts);
+    assert.match(flat(refused.output), words, hosts);
+    assert.doesNotMatch(flat(refused.output), /Invalid function argument/, hosts);
+  };
+  await refusal(USUAL, '  "ci-1" = "nbg1"', /ci-1[^.]*not an object/);
+  await refusal(USUAL, '  "ci-1" = null', /ci-1[^.]*not an object/);
+  await refusal(USUAL, '  "ci-1" = {}\n  "ci-2" = { slots = null }', /ci-2\.slots is null/);
+  await refusal(USUAL.replace(/^ {2}slots .*\n/m, '  slots = null\n'), '  "ci-1" = {}', /defaults\.slots is null/);
+  writeFileSync(join(dir, 'ci', 'hosts.auto.tfvars'), `defaults = {\n${USUAL}\n}\nhosts = ["ci-1"]\n`);
+  const list = await run('plan', '-input=false');
+  assert.equal(list.ok, false);
+  assert.match(flat(list.output), /hosts is an object of host names, not a list/);
+  assert.doesNotMatch(flat(list.output), /Invalid function argument/);
 });
+
+/** Terraform's diagnostics, wrapped and boxed, on one line. */
+const flat = (output: string): string => output.replace(/[│╷╵]/g, ' ').replace(/\s+/g, ' ');
 
 /** A git repository of two tagged versions of this checkout's modules, `v1` and `v2`, which a root names as `git::file://…?ref=`. */
 async function moduleRepo(dir: string): Promise<string> {
