@@ -136,11 +136,14 @@ const PLX = join(WORKSPACE, 'packages', 'cli', 'dist', 'plx.js');
  * prints the same with a terminal and without.
  * NO_COLOR is not set in its place: Playwright gives each of its workers
  * FORCE_COLOR=1, and Node warns in every one of them that NO_COLOR is ignored.
+ * A newborn's verbs run outside a job of the forge, where these tests run too,
+ * unless a test says its command is one (GITHUB_ACTIONS=true): in a job a
+ * newborn's build, e2e and publish read no local cache.
  */
 function cleanEnv(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const local = execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).split('\n');
   const env = { ...process.env };
-  for (const name of [...local, 'TURBO_FORCE', 'FORCE_COLOR']) delete env[name];
+  for (const name of [...local, 'TURBO_FORCE', 'FORCE_COLOR', 'GITHUB_ACTIONS']) delete env[name];
   return { ...env, ...world?.env, ...extra };
 }
 
