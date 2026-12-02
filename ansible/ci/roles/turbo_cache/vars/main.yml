@@ -1,0 +1,20 @@
+---
+# The servers, each an instance of ci-turbo-cache@: the address it binds, its
+# port, bucket and keys, and the fixed token it takes, where it takes one (an
+# empty one the host generates). A pair bound to the overlay's address alone,
+# beside a loopback pair with generated tokens, would be two more entries.
+turbo_cache_instances:
+  - name: shared
+    host: "{{ '0.0.0.0' if turbo_cache_overlay else '127.0.0.1' }}"
+    port: 8585
+    bucket: "{{ turbo_cache_owner }}-ci-turbo"
+    access_key: "{{ turbo_cache_shared_access_key }}"
+    secret_key: "{{ turbo_cache_shared_secret_key }}"
+    token: "{{ turbo_cache_overlay_shared_token if turbo_cache_overlay else '' }}"
+  - name: trusted
+    host: "{{ '0.0.0.0' if turbo_cache_overlay else '127.0.0.1' }}"
+    port: 8586
+    bucket: "{{ turbo_cache_owner }}-ci-turbo-trusted"
+    access_key: "{{ turbo_cache_trusted_access_key }}"
+    secret_key: "{{ turbo_cache_trusted_secret_key }}"
+    token: "{{ turbo_cache_overlay_trusted_token if turbo_cache_overlay else '' }}"

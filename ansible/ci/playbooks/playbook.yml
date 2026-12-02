@@ -10,8 +10,9 @@
 #
 # Tags: every play carries its layer (`host`, `ci`) and every role its own
 # name. The slots mint their runner configs with the tenant's CI App and read
-# the registry buckets with the storage key, both from the environment the
-# wrapper resolves (secrets.env).
+# the registry buckets with the storage key, and the Turbo cache servers read
+# their buckets with their keys, all from the environment the wrapper
+# resolves (secrets.env).
 - name: Host baseline of the CI hosts
   hosts: ci
   become: true
@@ -44,6 +45,7 @@
       tags: [always]
   roles:
     - { role: plexus.ci.actions_runners, tags: [actions_runners] }
+    - { role: plexus.ci.turbo_cache, tags: [turbo_cache] }
 
 - name: Lock down the CI hosts
   hosts: ci
