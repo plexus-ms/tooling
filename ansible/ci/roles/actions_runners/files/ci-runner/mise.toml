@@ -4,7 +4,7 @@
 # system directory, which mise searches after its data directory and never
 # writes; a version a repo pins and the image lacks installs into the data
 # directory, which a runner host shares between its medium and large slots; in
-# a small slot or on an instance it stays in the job's container.
+# a small slot it stays in the job's container.
 [tools]
 # plx-ci at the Plexus version: the pin is written with each version, never by
 # the update bot (§ 1 PLX-Updates); allow_low_downloads only waives npm's
@@ -13,7 +13,7 @@
 # The vault's CLI, which load-secrets-action uses where it finds one.
 "aqua:1password/cli" = "2.42.0"
 # What the small jobs installed for themselves: gh for plx-update, crane for
-# the forge's registry, exo for the hybrid strategy's instances.
+# the forge's registry, exo for the sweep of the instances an earlier version launched.
 gh = "2.106.0"
 crane = "0.22.1"
 "github:exoscale/cli" = { version = "1.103.2", bin = "exo" }
