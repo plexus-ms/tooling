@@ -1,10 +1,8 @@
 # One CI runner host at Hetzner Cloud: a machine from the stock Debian 13
-# image, created by one `module` block and destroyed by removing it (§ 7.9,
-# § 7.12 and § 7.13 of the pipeline's decisions). A host is replaced, never
-# updated: a change to any variable that reaches the user-data, a new Plexus
-# version or a new slot config among them, is a new machine, and so is a
-# change to the user-data of the same text (the provider forces it, per the
-# documentation of hcloud 1.71).
+# image, created by one `module` block and destroyed by removing it. A host is
+# replaced, never updated: the provider forces a new machine on any change to
+# the user-data (hcloud 1.71, internal/server/resource.go), so a new Plexus
+# version or a new slot config is a new machine.
 #
 # The user-data does one thing: it installs the collections plexus.host and
 # plexus.ci at the Plexus version and runs plexus.ci.playbook on the machine
@@ -12,21 +10,23 @@
 # account token for the vault <owner>-ci-host, from which the playbook reads
 # the rest. The role is the implementation; the user-data holds no logic, and
 # is rendered by ../ci_runner_host_user_data, which a machine of another kind
-# can use alone. The user-data holds the token, so the caller's state and plan
-# files do too: keep them as secret as the token. The module marks the
-# user-data sensitive, which keeps it out of the plan's text.
+# can use alone. The user-data holds the token, so a plan file of the caller
+# does too, and the state keeps a hash of it: the module marks it sensitive,
+# which keeps it out of the plan's text, not out of the files.
 #
 # What the module creates: the machine, and a firewall attached to it at
 # creation. The firewall admits no inbound traffic at all, since the runner
-# polls the forge and the host is administered over the overlay, where it
-# joins one; ssh_source_ips opens TCP port 22 to the networks named, for a
-# host that has no overlay. Outbound traffic is not restricted by the firewall.
-# The host's own firewall (plexus.host) and its rule on the provider's
-# metadata addresses are the playbook's.
+# polls the forge and a host is administered over the overlay where it joins
+# one; ssh_source_ips opens TCP port 22 to the networks named, for a host that
+# has none. Hetzner's firewall is stateful and denies inbound traffic no rule
+# names; with no outbound rule, which the module does not give, all outbound
+# traffic is allowed (docs.hetzner.com/cloud/firewalls/faq). The host's own
+# firewall and its rule on the provider's metadata addresses are the
+# playbook's.
 #
-# It creates no DNS record, no vault item and no overlay policy. The version
-# is a variable and the module's own source ref is the caller's, so cutting a
-# Plexus version rewrites nothing here.
+# It creates no DNS record, no vault item and no overlay policy. The Plexus
+# version is a variable and the module's own source ref the caller's, so
+# cutting a version rewrites nothing here.
 locals {
   # The stock image the baseline (PLX-Host) is written for.
   image = "debian-13"

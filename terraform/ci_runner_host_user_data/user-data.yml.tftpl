@@ -61,6 +61,11 @@ apt:
         =+LeX
         -----END PGP PUBLIC KEY BLOCK-----
 
+# The vault's CLI package creates a group at the first free id, which on the
+# stock image is 1001, the jobs' gid that the playbook needs free.
+bootcmd:
+  - [cloud-init-per, once, onepassword-cli-group, groupadd, --system, onepassword-cli]
+
 package_update: true
 packages: [ansible-core, git, 1password-cli]
 
