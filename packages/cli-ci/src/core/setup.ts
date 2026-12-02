@@ -2,8 +2,9 @@
 import { createSign } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type Context, type Plan, run, write } from '@plexus-ms/lib';
+import { type Context, detailOf, orAbsent, type Plan, run, write } from '@plexus-ms/lib';
 import { need, ownerOf } from '../commands/shared.ts';
+import type { Overlay } from './strategy.ts';
 import { mask, vaultOf } from './vault.ts';
 
 export const JOBS = ['repo', 'deploy'] as const;
@@ -11,6 +12,8 @@ export type Job = (typeof JOBS)[number];
 
 export interface SetupOptions {
   job: Job;
+  /** How the job reaches the tenant's hosts: `netbird`, over the overlay, which a forge runner joins. */
+  overlay?: Overlay;
   /** The repo installs private packages from the forge's package registry. */
   privatePackages?: boolean;
   /** The tenant's operations repo, in the owner's organisation, whose inventory a deploy reads. */
@@ -20,19 +23,41 @@ export interface SetupOptions {
 /** The forge's registries, which the job's own token logs in to. */
 const IMAGE_REGISTRY = 'ghcr.io';
 const PACKAGE_REGISTRY = 'npm.pkg.github.com';
+/** The NetBird client a forge runner installs to join the overlay. */
+const NETBIRD_VERSION = '0.82.0';
+
+/**
+ * The tenant's cache host as the repo names it: its answer `turbo_cache_host`,
+ * which mise's environment hands every step of the job as
+ * PLX_TURBO_CACHE_HOST. Undefined where the repo names none.
+ */
+const cacheHostOf = (env: NodeJS.ProcessEnv): string | undefined => env.PLX_TURBO_CACHE_HOST?.trim() || undefined;
 
 export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const repository = need('GITHUB_REPOSITORY', env);
+  const owner = ownerOf(repository);
   const repo = repository.split('/')[1] ?? repository;
-  const vaultName = `${ownerOf(repository)}-ci`;
+  const vaultName = `${owner}-ci`;
   const temp = need('RUNNER_TEMP', env);
   const vault = vaultOf(ctx, env);
   const outputs: Record<string, string> = {};
   const variables: Record<string, string> = {};
   const plan: Plan = [];
+  // A slot of a runner host shares the host's network, which is on the overlay, and a repo slot carries its host's
+  // cache tokens: only a forge runner joins, and only for what it reaches there.
+  const cacheHost = cacheHostOf(env);
+  const overlay =
+    env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+    options.overlay === 'netbird' &&
+    (options.job === 'deploy' || cacheHost !== undefined);
+  const setupKey = overlay ? await vault.read(`op://${vaultName}/netbird/setup-key`) : undefined;
 
   if (options.job === 'repo') {
     outputs['server-actions-key'] = await vault.read(`op://${vaultName}/repo_${repo}/server-actions-key`);
+    if (overlay) {
+      variables.PLX_TURBO_SHARED_TOKEN = await vault.read(`op://${vaultName}/turbo-cache/shared-token`);
+      variables.PLX_TURBO_TRUSTED_TOKEN = await vault.read(`op://${vaultName}/turbo-cache/trusted-token`);
+    }
     const token = need('GITHUB_TOKEN', env);
     const docker = join(temp, 'docker');
     const auth = Buffer.from(`${need('GITHUB_ACTOR', env)}:${token}`).toString('base64');
@@ -53,12 +78,12 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
     const operations = options.operationsRepo || 'operations';
     const token = await operationsToken(ctx, {
       api: env.GITHUB_API_URL || 'https://api.github.com',
-      owner: ownerOf(repository),
+      owner,
       repo: operations,
       jwt: jwtOf(clientId, appKey),
     });
     if (token) outputs['operations-token'] = token;
-    else ctx.say(`[dry-run] a token of the tenant’s App that may read ${ownerOf(repository)}/${operations}`);
+    else ctx.say(`[dry-run] a token of the tenant’s App that may read ${owner}/${operations}`);
     const socket = join(temp, 'ssh-agent.sock');
     plan.push(
       run('ssh-agent', ['-a', socket]),
@@ -73,8 +98,68 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
       : `the vault ${vaultName}, with the service account`,
   );
   await ctx.apply(plan);
+  if (setupKey) {
+    try {
+      await joinOverlay(ctx, { setupKey, hostname: `ci-${need('GITHUB_RUN_ID', env)}`, waitFor: cacheHost });
+      outputs.joined = 'true';
+    } catch (error) {
+      // The cache spares work and is never a reason to fail: the verbs run without it, as turbow says.
+      if (options.job === 'deploy') throw error;
+      ctx.io.stdout.write(
+        `::warning::without the remote cache: the job did not join the overlay (${detailOf(error)})\n`,
+      );
+    }
+  }
   hand(ctx, 'the outputs of the step', () => need('GITHUB_OUTPUT', env), outputs);
   hand(ctx, 'the environment of the job', () => need('GITHUB_ENV', env), variables);
+}
+
+/**
+ * Join the tenant's overlay as a peer for the length of the job, as NetBird
+ * documents its client: from NetBird's Debian repository at a pinned version,
+ * up with the setup key in the environment (NB_SETUP_KEY), never on argv. The
+ * key's policy makes the peer ephemeral and lets it reach what the job needs.
+ * It counts as joined once the management server lists it as connected and,
+ * since names arrive with the network map some seconds later, once
+ * `waitFor` resolves, or without one once the map names any peer.
+ */
+async function joinOverlay(
+  ctx: Context,
+  { setupKey, hostname, waitFor }: { setupKey: string; hostname: string; waitFor?: string },
+): Promise<void> {
+  const keyring = '/usr/share/keyrings/netbird-archive-keyring.gpg';
+  const status = async () => await orAbsent(ctx.read('sudo', ['netbird', 'status']));
+  const key = ctx.dryRun ? '' : await ctx.read('curl', ['-fsSL', 'https://pkgs.netbird.io/debian/public.key']);
+  await ctx.apply([
+    run('sudo', ['gpg', '--dearmor', '-o', keyring], { input: key }),
+    run('sudo', ['tee', '/etc/apt/sources.list.d/netbird.list'], {
+      input: `deb [signed-by=${keyring}] https://pkgs.netbird.io/debian stable main\n`,
+    }),
+    run('sudo', ['apt-get', 'update', '-qq']),
+    run('sudo', ['apt-get', 'install', '-y', '-qq', `netbird=${NETBIRD_VERSION}`]),
+    run('sudo', ['--preserve-env=NB_SETUP_KEY', 'netbird', 'up', '--hostname', hostname], {
+      env: { NB_SETUP_KEY: setupKey },
+    }),
+  ]);
+  if (ctx.dryRun) return;
+  await until('the management server listing the peer as connected', 30, async () =>
+    /Management: Connected/.test((await status()) ?? ''),
+  );
+  if (waitFor)
+    await until(`${waitFor} resolving on the overlay`, 60, async () =>
+      Boolean(await orAbsent(ctx.read('getent', ['hosts', waitFor]))),
+    );
+  else await until('the overlay’s network map', 60, async () => /Peers count: \d+\/[1-9]/.test((await status()) ?? ''));
+  ctx.say(`joined the overlay as ${hostname}`);
+}
+
+/** Ask `ok` once a second, `seconds` times at most; an error naming `what` when it never answers yes. */
+async function until(what: string, seconds: number, ok: () => Promise<boolean>): Promise<void> {
+  for (let i = 0; i < seconds; i++) {
+    if (await ok()) return;
+    await new Promise((done) => setTimeout(done, 1000));
+  }
+  throw new Error(`no ${what} within ${seconds} s`);
 }
 
 /** Append `values` to a file the forge gives a step, one `name=value` line each; narrated by name alone. */

@@ -7,7 +7,8 @@
 // tsconfig).
 //
 //   op        `op read <ref>` answers from `vault`, else fails as op does
-//   curl      the forge's API: a repository's installation, and a token for it
+//   curl      the forge's API: a repository's installation, and a token for it;
+//             any other download, a key
 //   sudo      runs the rest of its arguments, its own options dropped
 //   netbird   `up` and `down` succeed unless `netbirdFails`; `status` is connected
 //   getent    every name resolves
@@ -36,7 +37,7 @@ const { appendFileSync, readFileSync } = require('node:fs');
 const { basename } = require('node:path');
 const tool = basename(process.argv[1]);
 const args = process.argv.slice(2);
-const input = ['ssh-add', 'curl', 'gpg', 'tee'].includes(tool) ? readFileSync(0, 'utf8') : undefined;
+const input = ['ssh-add', 'gpg', 'tee'].includes(tool) || args.includes('-K') ? readFileSync(0, 'utf8') : undefined;
 const seen = Object.fromEntries(${JSON.stringify(SEEN)}.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]));
 appendFileSync(process.env.FAKE_LOG, JSON.stringify({ tool, args, input, seen }) + '\\n');
 const fail = (message) => { process.stderr.write(message + '\\n'); process.exit(1); };
@@ -49,6 +50,10 @@ switch (tool) {
     break;
   }
   case 'curl': {
+    if (!input) {
+      process.stdout.write('-----BEGIN PGP PUBLIC KEY BLOCK-----\\nfake\\n-----END PGP PUBLIC KEY BLOCK-----\\n');
+      break;
+    }
     const url = /^url = "(.*)"$/m.exec(input)[1];
     if (url.endsWith('/installation')) process.stdout.write(JSON.stringify({ id: 42 }));
     else if (url.endsWith('/app/installations/42/access_tokens'))
@@ -57,7 +62,7 @@ switch (tool) {
     break;
   }
   case 'sudo': {
-    const rest = args.filter((a) => !a.startsWith('-'));
+    const rest = args.slice(args.findIndex((a) => !a.startsWith('-')));
     const run = require('node:child_process').spawnSync(rest[0], rest.slice(1), { stdio: 'inherit' });
     process.exit(run.status ?? 1);
   }
