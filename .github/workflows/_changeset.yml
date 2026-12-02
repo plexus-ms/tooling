@@ -30,7 +30,7 @@ on:
       strategy:
         description: >-
           Where the job runs (§ 8 PLX-Delivery): `github`, the forge's runners;
-          `byom`, a delivery slot of the tenant's runner hosts.
+          `byom`, a repo slot of the tenant's runner hosts.
         required: false
         type: string
         default: github
@@ -65,7 +65,7 @@ env:
 
 jobs:
   changeset:
-    runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || 'ci-delivery' }}
+    runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || 'ci-repo' }}
     # mise install points core.hooksPath at hk; its hooks would run the repo's
     # checks on this one commit, which the caller's test job already does.
     env:

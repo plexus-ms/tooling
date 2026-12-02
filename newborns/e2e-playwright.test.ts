@@ -19,8 +19,8 @@
 // that exits before the specs end fails the run, naming it. A run.ts that never
 // returns, returns what setup.ts does not take, or sets a name of the setup's,
 // fails the run with a message that names what is wrong.
-// Without Chromium in Playwright's shared cache the run fails, naming the
-// command that installs it, and that command does. The suite's own `e2e` fails
+// Where Playwright's shared cache holds no Chromium the suite's own `e2e`
+// downloads it before the tests, and a second run downloads nothing. It fails
 // without the build output and does not build it. Editing a spec moves the
 // hash of the suite's `e2e` and leaves the app's `build`; editing the app, or
 // giving it a `migrate` script, moves both. A run killed by SIGINT or SIGKILL
@@ -264,19 +264,25 @@ describe('a repo with two stateless apps, one name the end of the other, and the
     assert.match(marker, /^---\ntemplates: \[e2e-playwright\]\napp: "@acme\/stateless"\n---\n/);
   });
 
-  test('without Chromium in the shared cache, mise e2e fails naming the command that installs it, which does', async () => {
+  test('with no Chromium in the shared cache, mise e2e installs it before the tests, and a second run downloads nothing', async () => {
     const clone = await fresh(repo, 'stateless-browserless');
     const empty = join(here, 'no-browsers');
     mkdirSync(empty, { recursive: true });
-    const ran = await tryRun('mise', ['run', 'e2e', 'stateless'], clone, { PLAYWRIGHT_BROWSERS_PATH: empty });
-    assert.equal(ran.ok, false, ran.output);
-    const named = /install it with `([^`]+)` in (\S+)/.exec(ran.output);
-    assert.ok(named, ran.output);
-    const [, command, where] = named as unknown as [string, string, string];
-    assert.equal(where, join(clone, 'e2e', 'stateless'));
-    await sh('mise', ['exec', '--', 'sh', '-c', command], where, SHARED);
-    const again = await tryRun('mise', ['run', 'e2e', 'stateless'], clone, SHARED);
+    const first = await tryRun('mise', ['run', 'e2e', 'stateless'], clone, { PLAYWRIGHT_BROWSERS_PATH: empty });
+    assert.ok(first.ok, first.output);
+    assert.match(first.output, /Downloading Chrom/, 'the first run downloads the browser');
+    assert.ok(
+      readdirSync(empty).some((name) => name.startsWith('chromium')),
+      readdirSync(empty).join(' '),
+    );
+    // Turbo would replay the passed run: a changed spec makes the second one run for real.
+    put(clone, {
+      'e2e/stateless/specs/again.spec.ts': spec("test('again', async () => {", '  expect(1).toBe(1);', '});'),
+    });
+    const again = await tryRun('mise', ['run', 'e2e', 'stateless'], clone, { PLAYWRIGHT_BROWSERS_PATH: empty });
     assert.ok(again.ok, again.output);
+    assert.doesNotMatch(again.output, /Downloading/);
+    assert.match(again.output, /again/, 'the second run ran the tests');
   });
 
   describe('from a fresh clone', () => {
