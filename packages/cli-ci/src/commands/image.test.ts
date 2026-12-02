@@ -27,9 +27,9 @@ const write = (path: string, content: string) => {
 
 /**
  * A committed checkout with two apps: website from app-nextjs, its build output in place with the build ID `id`
- * (none where it is undefined), and solver with a Dockerfile of its own, its build ID where Next leaves it.
+ * (none where it is null), and solver with a Dockerfile of its own, its build ID where Next leaves it.
  */
-function checkout(id: string | undefined = HASH): { root: string; sha: string } {
+function checkout(id: string | null = HASH): { root: string; sha: string } {
   const root = mkdtempSync(join(tmpdir(), 'plx-ci-image-'));
   dirs.push(root);
   write(join(root, 'package.json'), JSON.stringify({ devDependencies: { turbo: '^2.9.0' } }));
@@ -38,7 +38,7 @@ function checkout(id: string | undefined = HASH): { root: string; sha: string } 
   write(join(root, 'apps/website/package.json'), JSON.stringify({ name: '@acme/website' }));
   write(join(root, 'apps/website/docker/Dockerfile'), 'FROM scratch\n');
   write(join(root, 'apps/website/.next/standalone/apps/website/server.js'), '\n');
-  if (id !== undefined) write(join(root, 'apps/website/.next/standalone/apps/website/.next/BUILD_ID'), id);
+  if (id !== null) write(join(root, 'apps/website/.next/standalone/apps/website/.next/BUILD_ID'), id);
   write(join(root, 'apps/solver/package.json'), JSON.stringify({ name: '@acme/solver' }));
   write(join(root, 'apps/solver/docker/Dockerfile'), 'FROM scratch\n');
   write(join(root, 'apps/solver/.next/BUILD_ID'), SOLVER);
@@ -173,7 +173,7 @@ test('with BUILDKIT_HOST the image is built by that BuildKit service, through a 
 });
 
 test('an output without BUILD_ID is refused before the registry is asked', () => {
-  const { root } = checkout(undefined);
+  const { root } = checkout(null);
   // Next's own BUILD_ID beside the output, which a build cached without it leaves stale, does not count.
   write(join(root, 'apps/website/.next/BUILD_ID'), HASH);
   const fake = fakeDocker(root);
