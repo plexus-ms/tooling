@@ -11,8 +11,9 @@
 // newborn's `plx doctor`, in its own `check`, is the plx being cut, and a
 // version whose packages are not on npm yet is tested all the same; `pass`
 // below asserts it of every newborn, whatever the machine has installed. `ship`
-// stamps the manifests of the packages and the pins of the templates with one
-// version in one commit; `open` fails if they differ.
+// stamps the manifests of the packages with one version in one commit; `open`
+// fails if they differ, and the newborn's pins are that version, which `plx new`
+// renders as the version it is.
 //
 // What is kept from the user's machine, and what is not. Scratch, so that a
 // version that exists only in the registry of this run is cached and installed
