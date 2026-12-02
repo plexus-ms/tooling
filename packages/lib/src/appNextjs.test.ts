@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { parse } from 'yaml';
 import { generatedFrom, pathsOf, renderBundled, textOf } from './testing/bundled.ts';
 
 const render = (answers: Record<string, unknown> = {}) =>
@@ -121,4 +122,12 @@ test('a generated file says its template lives in tooling', async () => {
       /^# Generated from plexus-ms\/tooling, templates\/app-nextjs(\.|: edit the template, never this file\.)$/,
       path,
     );
+});
+
+test('the compose file asks the deploy verb for the commit in the environment of web, and for nothing else there', async () => {
+  for (const profile of ['stateless', 'stateful']) {
+    const compose = textOf(await render({ profile }), 'docker/compose.yaml');
+    const web = parse(compose).services.web;
+    assert.deepEqual(Object.keys(web.environment), ['NODE_ENV', 'PLEXUS_COMMIT_SHA'], profile);
+  }
 });

@@ -344,6 +344,21 @@ test('the image already live, showing another display version, restarts nothing 
   assert.ok(first.commands.some((c) => c.endsWith('up -d --remove-orphans')));
 });
 
+test('a compose file that still pins the retired version placeholder fails with one line that names it, before any host is reached', async () => {
+  const old = COMPOSE + '    environment:\n      PLEXUS_DISPLAY_VERSION: ${PLEXUS_DISPLAY_VERSION:-}\n' + HEALTHCHECK;
+  const tree: Tree = { repo: { apps: { web: { docker: { 'compose.yaml': old } } } } };
+  const { ctx, commands } = harness(tree, host('ghcr.io/x/web:old'));
+  await assert.rejects(
+    deploy(ctx, { host: 'deploy@h', app: 'web', image: 'ghcr.io/x/web:new', dir: '/repo' }),
+    (error: Error) =>
+      error instanceof UsageError &&
+      !error.message.includes('\n') &&
+      error.message.includes('apps/web/docker/compose.yaml') &&
+      error.message.includes('${PLEXUS_DISPLAY_VERSION}'),
+  );
+  assert.deepEqual(commands, []);
+});
+
 test('no migrate service and a third-party file: fewer steps, nothing rendered', async () => {
   const h = host(undefined, { migrate: false });
   const tree: Tree = { repo: { apps: { beszel: { 'compose.yaml': PINNED + HEALTHCHECK } } } };
