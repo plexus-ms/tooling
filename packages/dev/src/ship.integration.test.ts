@@ -2380,6 +2380,7 @@ test('update: an app repo born on the reusable workflows takes the workflows in 
   );
   assert.equal(error, undefined, out);
   assert.deepEqual(FETCHED, [BEFORE_MOVE], 'the old side is the version the repo is on');
+  assert.deepEqual(result?.failed, [], out);
   assert.deepEqual(result?.conflicted, [], out);
 
   // Each workflow is the one the version renders for the repo's answers, byte for byte.
