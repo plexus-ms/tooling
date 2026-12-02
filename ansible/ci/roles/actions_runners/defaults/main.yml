@@ -10,11 +10,10 @@
 # The slots come in the three sizes the jobs ask for (ci-small, ci-medium,
 # ci-large), and a host carries any number of each: one host with every
 # size, or a host per slot. The strategy decides which sizes a tenant needs:
-# under on-prem all three, under hybrid small and medium, since the large
-# jobs then run on instances the plan launches.
+# under on-prem all three.
 #
 # Every slot, whatever its size, runs the same container of the environment
-# image (files/ci-runner), the one a launched instance runs too: no Docker
+# image (files/ci-runner): no Docker
 # socket, since no job needs a daemon and a socket would be root on this
 # host, no privileges, and the host's network, so that it reaches the
 # registry pair on localhost and the overlay's names the host resolves. The
@@ -138,8 +137,8 @@ actions_runners_runner_uid: 1001
 # and never count against the account's service-account limits, which a day
 # of CI exhausts on the smaller plans (§ 8 PLX-Delivery). The slots get the
 # server's address and token in their environment, and load-secrets-action
-# prefers them over the service account token the workflows set; a launched
-# instance and the forge's runners keep the service account. Created once
+# prefers them over the service account token the workflows set; the forge's
+# runners keep the service account. Created once
 # per tenant in 1Password (Developer tools, Infrastructure Secrets
 # Management): a Connect server with access to the CI vault, its
 # 1password-credentials.json, and an access token for that vault, both kept

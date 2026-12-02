@@ -1,3 +1,6 @@
+// Stays for the transition of the consumers that have not migrated; the issues
+// labelled Contraction track its removal.
+//
 // One mail through the tenant's SMTP relay, with curl (Scaleway TEM over
 // SMTP: the project id is the user, the key the password, the narrowest scope
 // a TEM key can have). The credentials go to curl as a config on stdin; the

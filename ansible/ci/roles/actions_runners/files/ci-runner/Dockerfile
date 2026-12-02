@@ -1,6 +1,5 @@
 # The environment image (§ 8 PLX-Delivery, actions_runners): the one machine
-# a CI job runs in, on a runner host's slots, on the hybrid strategy's
-# throwaway instances (plx-ci's user-data), and on an agent's Linux machine.
+# a CI job runs in, on a runner host's slots and on an agent's Linux machine.
 # One container runs one job and is removed after it; nothing here is a cache
 # or a secret, and the token for a tenant's private packages is the job's to
 # give. Built and pushed by runner-image.yml as ghcr.io/plexus-ms/ci-runner at
