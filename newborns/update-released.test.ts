@@ -217,6 +217,16 @@ for (const kind of ['app', 'operations'] as const) {
       new RegExp(`"npm:@plexus-ms/cli" = \\{ version = "${version.replaceAll('.', '\\.')}"`),
     );
     assert.deepEqual(taken.lines(from), [], `no line still names ${from}`);
+    // The job deploy of an app repo names the version itself, so the version moves it: the branch has the file at
+    // the new version, and nothing of the three-way merge is left in it.
+    if (kind === 'app') {
+      const push = taken.read('.github/workflows/on_push.yml');
+      assert.match(
+        push,
+        new RegExp(`npm:@plexus-ms/cli\\[allow_low_downloads=true\\]@${version.replaceAll('.', '\\.')}`),
+      );
+      assert.doesNotMatch(push, /^(<<<<<<<|=======|>>>>>>>)/m);
+    }
   };
 
   test(`${kind}: the released plx ${RELEASED} takes ${FIRST}, whose templates it can give no variable`, async () => {

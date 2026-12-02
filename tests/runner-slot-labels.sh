@@ -13,7 +13,9 @@ jit=ansible/ci/roles/actions_runners/files/ci-runner-jit
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 mkdir "$dir/etc" "$dir/run" "$dir/bin"
-sed -e "s|/etc/ci-runner/|$dir/etc/|g" -e "s|/run/ci-runner|$dir/run|g" -e 's/sleep [0-9]*/true/' "$jit" >"$dir/ci-runner-jit"
+sed -e "s|/etc/ci-runner/|$dir/etc/|g" -e "s|/run/ci-runner|$dir/run|g" -e 's/sleep [0-9]*/true/' \
+  -e "s|/usr/local/lib/ci-runner/forge|$dir/forge|" "$jit" >"$dir/ci-runner-jit"
+sed -e "s|/etc/ci-runner/|$dir/etc/|g" "$(dirname "$jit")/ci-runner-forge" >"$dir/forge"
 openssl genrsa -out "$dir/etc/app.pem" 2048 2>/dev/null
 printf 'APP_CLIENT_ID=client\n' >"$dir/etc/app.env"
 printf "SCOPE=org\nREPO=\nORG=acme\nGROUP='Default'\nHOST=runner-a\nEXTRA_LABELS=other\n" >"$dir/etc/runner.env"
@@ -67,4 +69,16 @@ for slot in small-1 medium-1 large-1 other-1; do
     failed=1
   fi
 done
+# A host without the App's key says so and waits, as any other failure of
+# minting does, rather than failing without a word and restarting at once.
+mv "$dir/etc/app.pem" "$dir/etc/app.pem.away"
+if out=$(PATH="$dir/bin:$PATH" bash "$dir/ci-runner-jit" repo-1 2>&1); then
+  echo "✗ a slot without the App's key registers" >&2
+  failed=1
+elif ! grep -q 'minting the config of runner-a-repo-1 failed' <<<"$out"; then
+  echo "✗ a slot without the App's key fails without saying so:" >&2
+  printf '%s\n' "$out" >&2
+  failed=1
+fi
+mv "$dir/etc/app.pem.away" "$dir/etc/app.pem"
 exit "$failed"

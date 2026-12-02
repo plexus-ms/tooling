@@ -17,7 +17,10 @@
 #              runs: mise's data, state and cache directories, where a repo's
 #              pins install (its node, its PostgreSQL), all three so that two
 #              jobs installing one version wait on mise's own lock;
-#              corepack's downloads of pnpm; and Playwright's browsers. And
+#              corepack's downloads of pnpm; and Playwright's browsers, which
+#              no install may remove (PLAYWRIGHT_SKIP_BROWSER_GC=1): an
+#              install otherwise removes every browser that no checkout it can
+#              see uses, and a job sees none but its own. And
 #              the addresses and tokens of the host's two cache servers,
 #              /etc/ci-turbo-cache/slot.env (plexus.ci.turbo_cache).
 #   delivery   neither
@@ -55,6 +58,7 @@ if [ "$kind" = repo ]; then
   set -- "$@" \
     --env-file /etc/ci-turbo-cache/slot.env \
     -e pnpm_config_store_dir=/cache/pnpm-store \
+    -e PLAYWRIGHT_SKIP_BROWSER_GC=1 \
     -v "$CACHE_DIR/pnpm-store:/cache/pnpm-store" \
     -v "$CACHE_DIR/mise/data:$home/.local/share/mise" \
     -v "$CACHE_DIR/mise/state:$home/.local/state/mise" \
