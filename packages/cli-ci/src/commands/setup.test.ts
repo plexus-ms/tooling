@@ -2,6 +2,7 @@
 // variables and files, and fakes for the vault's CLI and every other tool on
 // the PATH (testing/job.ts).
 import assert from 'node:assert/strict';
+import { createVerify, generateKeyPairSync } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -111,4 +112,98 @@ test('under --dry-run the vault is read and masked, and nothing is handed or wri
   assert.deepEqual(masksFirst(job.log), [`::add-mask::${KEY}`]);
   assert.deepEqual([job.output, job.env], [{}, {}]);
   assert.deepEqual(readdirSync(job.temp), []);
+});
+
+const SSH_KEY = [
+  '-----BEGIN OPENSSH PRIVATE KEY-----',
+  'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW',
+  'QyNTUxOQAAACDfakefakefakefakefakefakefakefakefakefakefakeAAAA',
+  '-----END OPENSSH PRIVATE KEY-----',
+].join('\n');
+const SSH_REF = 'op://acme-ci/deploy-ssh/private key?ssh-format=openssh';
+const APP = generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+});
+/** The App's client ID: as short and numeric as a port, which the old pipeline's masking found inside a hash. */
+const CLIENT_ID = '587';
+
+/** What the vault acme-ci holds for a deploy job. */
+const DEPLOY_VAULT = {
+  [SSH_REF]: SSH_KEY,
+  'op://acme-ci/github-app/client-id': CLIENT_ID,
+  'op://acme-ci/github-app/private-key': APP.privateKey.trim(),
+};
+
+test('a deploy job’s SSH agent holds the deploy key, and the agent’s socket is the one variable of the job', () => {
+  const job = runJob(['deploy'], { env: CONNECT, vault: DEPLOY_VAULT });
+  assert.equal(job.status, 0, job.log);
+  const socket = join(job.temp, 'ssh-agent.sock');
+  assert.deepEqual(job.env, { SSH_AUTH_SOCK: socket });
+  assert.deepEqual(job.calls.find((c) => c.tool === 'ssh-agent')?.args, ['-a', socket]);
+  const add = job.calls.find((c) => c.tool === 'ssh-add');
+  assert.deepEqual([add?.args, add?.seen.SSH_AUTH_SOCK, add?.input], [['-'], socket, `${SSH_KEY}\n`]);
+  for (const line of SSH_KEY.split('\n')) assert.ok(masksFirst(job.log).includes(`::add-mask::${line}`), line);
+  assert.ok(
+    !job.calls.some((c) => c.tool === 'op' && c.args[1] === KEY_REF),
+    'a deploy job reads no server-actions key',
+  );
+});
+
+test('a key pasted into a one-line field gets its lines back before the agent reads it', () => {
+  const vault = { ...DEPLOY_VAULT, [SSH_REF]: SSH_KEY.replaceAll('\n', ' ') };
+  const job = runJob(['deploy'], { env: CONNECT, vault });
+  assert.equal(job.status, 0, job.log);
+  assert.equal(job.calls.find((c) => c.tool === 'ssh-add')?.input, `${SSH_KEY}\n`);
+});
+
+/** The JWT a curl call authorized with, and the request's data. */
+const requestOf = (input = '') => ({
+  url: /^url = "(.*)"$/m.exec(input)?.[1],
+  method: /^request = "(.*)"$/m.exec(input)?.[1],
+  jwt: /^header = "Authorization: Bearer (.*)"$/m.exec(input)?.[1] ?? '',
+  data: /^data = (.*)$/m.exec(input)?.[1],
+});
+
+test('a deploy job is handed a token of the tenant’s App that may read the operations repo, and nothing more', () => {
+  const job = runJob(['deploy'], { env: SERVICE_ACCOUNT, vault: DEPLOY_VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(job.output, { 'operations-token': 'ghs_operations' });
+  assert.ok(masksFirst(job.log).includes('::add-mask::ghs_operations'));
+  const [installation, token] = job.calls.filter((c) => c.tool === 'curl').map((c) => requestOf(c.input));
+  assert.deepEqual(
+    [installation?.method, installation?.url],
+    ['GET', 'https://api.github.com/repos/acme/operations/installation'],
+  );
+  assert.deepEqual(
+    [token?.method, token?.url, JSON.parse(JSON.parse(token?.data ?? '""'))],
+    [
+      'POST',
+      'https://api.github.com/app/installations/42/access_tokens',
+      { repositories: ['operations'], permissions: { contents: 'read' } },
+    ],
+  );
+  for (const { jwt } of [installation, token]) {
+    const [header = '', payload = '', signature = ''] = jwt.split('.');
+    assert.ok(
+      createVerify('RSA-SHA256').update(`${header}.${payload}`).verify(APP.publicKey, signature, 'base64url'),
+      'signed with the App’s key',
+    );
+    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    assert.equal(claims.iss, CLIENT_ID);
+    assert.ok(claims.exp - claims.iat <= 600, 'no longer than GitHub allows');
+  }
+});
+
+test('the operations repo is the one the tenant names', () => {
+  const job = runJob(['deploy', '--operations-repo', 'ops'], { env: CONNECT, vault: DEPLOY_VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.match(job.calls.find((c) => c.tool === 'curl')?.input ?? '', /\/repos\/acme\/ops\/installation/);
+});
+
+test('the App’s client ID is read as no secret and is not masked, as the port of a relay should have been', () => {
+  const job = runJob(['deploy'], { env: CONNECT, vault: DEPLOY_VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.ok(!job.log.includes(`::add-mask::${CLIENT_ID}\n`), job.log);
 });
