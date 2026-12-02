@@ -50,6 +50,11 @@
       flush chain inet ci_metadata forward
       {% for address in actions_runners_metadata_addresses %}
       {% set family = 'ip6' if ':' in address else 'ip' %}
+      {% if family == 'ip6' %}
+      # The host's neighbour discovery to the address, which carries no data:
+      # dropped, the endpoint could not reach the host to answer anyone.
+      add rule inet ci_metadata output ip6 daddr {{ address }} icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
+      {% endif %}
       add rule inet ci_metadata output {{ family }} daddr {{ address }} socket cgroupv2 level 2 @cloud_init accept
       add rule inet ci_metadata output {{ family }} daddr {{ address }} drop
       add rule inet ci_metadata forward {{ family }} daddr {{ address }} drop
