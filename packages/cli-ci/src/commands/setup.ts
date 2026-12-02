@@ -13,7 +13,8 @@ export function register(program: Command): void {
     .command('setup')
     .description('prepare a job: read what it needs from the vault, log it in, and hand later steps what they need')
     .addArgument(new Argument('<job>', 'what the job is for: repo, the repo verbs; deploy, plx deploy').choices(JOBS))
-    .action(async (job: Job, _opts: Record<string, never>, command: Command) => {
-      await setup(contextOf(command), { job });
+    .option('--private-packages', 'the repo installs private packages from the forge’s package registry')
+    .action(async (job: Job, opts: { privatePackages?: boolean }, command: Command) => {
+      await setup(contextOf(command), { job, privatePackages: opts.privatePackages });
     });
 }

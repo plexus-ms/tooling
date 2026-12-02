@@ -7,19 +7,33 @@
 // alone: `op` is started without the service account's token, so that no read
 // spends the account's budget or depends on which of the two `op` prefers.
 // Nothing else in plx-ci or plx reads the vault in a job.
+//
+// A value read as a secret is masked in the job's log as soon as it is read,
+// so that nothing the caller prints afterwards can show it. A value read as
+// no secret is not masked: the forge hides every occurrence of a masked
+// string, and a short one, as the port of a relay, turns up inside hashes and
+// hides them too.
 import type { Context } from '@plexus-ms/lib';
 
 export type VaultAccess = 'connect' | 'service account';
 
 export interface Vault {
   access: VaultAccess;
-  /** The value at `ref`, an `op://` reference, without the newline `op` ends it with. */
-  read(ref: string): Promise<string>;
+  /** The value at `ref`, an `op://` reference, without the newline `op` ends it with; masked unless `secret` is false. */
+  read(ref: string, options?: { secret?: boolean }): Promise<string>;
 }
 
 const CONNECT = ['OP_CONNECT_HOST', 'OP_CONNECT_TOKEN'] as const;
 
-/** The vault as this runner reaches it; a usage error naming both ways where it reaches it neither way. */
+/**
+ * Hide `value` in the job's log: the forge's `::add-mask::` command on stdout,
+ * once per line, since a command is one line and a key in the vault is many.
+ */
+export function mask(ctx: Context, value: string): void {
+  for (const line of value.split('\n').map((l) => l.trim())) if (line) ctx.io.stdout.write(`::add-mask::${line}\n`);
+}
+
+/** The vault as this runner reaches it; an error naming both ways where it reaches it neither way. */
 export function vaultOf(ctx: Context, env: NodeJS.ProcessEnv = process.env): Vault {
   const connect = CONNECT.every((name) => env[name]);
   if (!connect && !env.OP_SERVICE_ACCOUNT_TOKEN)
@@ -31,6 +45,10 @@ export function vaultOf(ctx: Context, env: NodeJS.ProcessEnv = process.env): Vau
   else for (const name of CONNECT) delete opEnv[name];
   return {
     access: connect ? 'connect' : 'service account',
-    read: async (ref) => (await ctx.read('op', ['read', ref], { env: opEnv })).replace(/\n$/, ''),
+    read: async (ref, { secret = true } = {}) => {
+      const value = (await ctx.read('op', ['read', ref], { env: opEnv })).replace(/\n$/, '');
+      if (secret) mask(ctx, value);
+      return value;
+    },
   };
 }
