@@ -104,9 +104,16 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The job runs nothing of the repo's code: mise installs what plx and plx-ci run on, at the repo's pins, and
+      # neither the repo's hooks nor its [env] run here.
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           cache: ${{ runner.environment == 'github-hosted' }}
+          install_args: node npm:@plexus-ms/cli npm:@plexus-ms/cli-ci
+          monorepo: false
+        env:
+          MISE_NO_HOOKS: '1'
+          MISE_NO_ENV: '1'
       - id: setup{% endraw %}{% if ci_service_account %}{% raw %}
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}{% endraw %}{% endif %}
