@@ -53,6 +53,15 @@ questions:
     # value but the default is refused.
     validator: "{% if ci_jobs_strategy != ('byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy) %}follows ci_strategy and is never answered{% endif %}"
 
+  # The node the repo's mise.toml pins and the job deploy installs: never asked, so in no marker and no answers, and
+  # written once here for both files. A person's value would move one pin away from the other, so none is accepted.
+  # The operations repo and the Dockerfiles keep their own node versions.
+  node_version:
+    type: str
+    when: false
+    default: "24"
+    validator: "{% if node_version != '24' %}is the template's and never answered{% endif %}"
+
   ci_overlay:
     type: str
     help: "How a deploy reaches the app hosts (§ 8 PLX-Delivery): none, as the inventory names them; netbird, over the tenant's overlay, which a job on the forge's runners joins for its length"

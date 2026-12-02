@@ -2,4 +2,4 @@
 - What the app's run needs beyond that, environment for migrate, seed, the server, further processes and the specs, environment for the server alone, PostgreSQL's settings and further processes from the build output, goes in `run.ts`, which is the suite's own, like the specs; `setup.ts` is generated, and `plx update` merges it.
 - It runs with `mise e2e <app>` at the repo's root, `<app>` being the app's directory name, which builds the app first (the suite's own name is no name the verb takes); the suite's `e2e` script never builds, and fails without the build output.
 - Its `check` type-checks the specs, `setup.ts`, `run.ts` and what they import of the app; `mise check` runs it at the repo's root, given no name.
-- Chromium comes from Playwright's shared cache, into which `pnpm exec playwright install chromium`, run in this directory, installs it.
+- The suite's `e2e` script installs Chromium into Playwright's shared cache before it runs the tests, and downloads nothing where the cache holds it.

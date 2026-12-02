@@ -141,13 +141,14 @@ test('on_push deploys after the job repo, in a job of its own: checkout, mise, s
     assert.deepEqual(stepsOf(deploy), [
       'actions/checkout',
       'jdx/mise-action',
+      `mise use -g node@24 'npm:@plexus-ms/cli[allow_low_downloads=true]@${CURRENT}' 'npm:@plexus-ms/cli-ci[allow_low_downloads=true]@${CURRENT}'`,
       'plx-ci setup deploy --overlay none',
       'actions/checkout',
       'plx deploy --inventory operations/inventory',
     ]);
-    assert.equal(deploy?.steps?.[2]?.id, 'setup');
+    assert.equal(deploy?.steps?.[3]?.id, 'setup');
     // The tenant's operations repo, with the token that setup minted for it alone.
-    assert.deepEqual(deploy?.steps?.[3]?.with, {
+    assert.deepEqual(deploy?.steps?.[4]?.with, {
       repository: '${{ github.repository_owner }}/operations',
       token: '${{ steps.setup.outputs.operations-token }}',
       path: 'operations',
@@ -170,9 +171,53 @@ test('the mise step is the action pinned by the template, with its cache on the 
     for (const job of Object.values(workflows[name].workflow.jobs)) {
       const mise = job.steps?.[1];
       assert.equal(mise?.uses, 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92', name);
-      assert.deepEqual(mise?.with, { cache: "${{ runner.environment == 'github-hosted' }}" }, name);
       assert.equal(mise?.if, undefined, name);
+      // The job repo installs the repo's whole mise.toml; the job deploy's step is the next test's.
+      if (job !== workflows[name].workflow.jobs.deploy) {
+        assert.deepEqual(mise?.with, { cache: "${{ runner.environment == 'github-hosted' }}" }, name);
+        assert.equal(mise?.env, undefined, name);
+      }
     }
+});
+
+/** The version the render of this test is at: the Plexus version of the templates, which only the job deploy names. */
+const VERSION = '7.8.9';
+
+test('the job deploy reads no mise.toml of the repo: its config paths are ignored and its tools are given by version in one step', async () => {
+  for (const answers of SHAPES) {
+    const result = await renderBundled(['repo-turbo'], { tenant: 'acme', ...answers }, VERSION);
+    assert.deepEqual(result.errors, []);
+    const deploy = (parse(textOf(result, '.github/workflows/on_push.yml')) as Workflow).jobs.deploy;
+    // Job-level, so that every step of the job, the later ones through mise's shims too, ignores the checkout's config.
+    assert.deepEqual(deploy?.env, { MISE_IGNORED_CONFIG_PATHS: '${{ github.workspace }}' });
+    // The action sets mise up and installs nothing: what it would install is read from the repo's config.
+    assert.equal(deploy?.steps?.[1]?.uses, 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92');
+    assert.deepEqual(deploy?.steps?.[1]?.with, { install: false, cache: false, export_path: false });
+    assert.equal(deploy?.steps?.[1]?.env, undefined);
+    // node at the version the repo's own mise.toml gets from the same variable, plx and plx-ci at the Plexus version.
+    const node = /^node = "([^"]+)"$/m.exec(textOf(result, 'mise.toml'))?.[1];
+    assert.ok(node, 'mise.toml pins node');
+    const tool = (name: string) => `'npm:@plexus-ms/${name}[allow_low_downloads=true]@${VERSION}'`;
+    assert.equal(deploy?.steps?.[2]?.['working-directory'], '${{ runner.temp }}');
+    assert.equal(deploy?.steps?.[2]?.run, `mise use -g node@${node} ${tool('cli')} ${tool('cli-ci')}`);
+    assert.deepEqual(
+      stepsOf(deploy)
+        .slice(0, 3)
+        .map((step) => step.split(' ').slice(0, 2).join(' ')),
+      ['actions/checkout', 'jdx/mise-action', 'mise use'],
+    );
+    // Neither the switches that covered hooks and [env] alone, nor the monorepo input, have a use left.
+    for (const step of deploy?.steps ?? []) assert.doesNotMatch(JSON.stringify(step), /MISE_NO_|monorepo/);
+  }
+});
+
+test('the Plexus version is named in the job deploy of on_push and in no other workflow of an app repo', async () => {
+  const result = await renderBundled(['repo-turbo'], { tenant: 'acme', ci_strategy: 'byom' }, VERSION);
+  for (const name of ['on_commit', 'on_pr'] as const)
+    assert.ok(!textOf(result, `.github/workflows/${name}.yml`).includes(VERSION), name);
+  const push = textOf(result, '.github/workflows/on_push.yml');
+  assert.equal(push.split(VERSION).length - 1, 2, 'plx and plx-ci, in one line');
+  assert.doesNotMatch(push, /plexus-ms\/tooling/);
 });
 
 test('setup alone is handed the service account token where the repo answers ci_service_account, and no workflow mentions it where it does not', async () => {
@@ -194,7 +239,7 @@ test('the job repo’s setup is handed the job’s own token, for the forge’s 
   const workflows = await appRepo();
   for (const name of APP)
     assert.equal(workflows[name].workflow.jobs.repo?.steps?.[2]?.env?.GITHUB_TOKEN, '${{ github.token }}', name);
-  assert.equal(workflows.on_push.workflow.jobs.deploy?.steps?.[2]?.env?.GITHUB_TOKEN, undefined);
+  assert.equal(workflows.on_push.workflow.jobs.deploy?.steps?.[3]?.env?.GITHUB_TOKEN, undefined);
 });
 
 test('the server-actions key reaches the build and publish steps alone, from the setup step’s output', async () => {
@@ -210,7 +255,12 @@ test('the server-actions key reaches the build and publish steps alone, from the
       assert.equal(workflow.env, undefined, name);
       const keyed: string[] = [];
       for (const job of Object.values(workflow.jobs)) {
-        assert.equal(job.env, undefined, name);
+        // The one job-level environment is the job deploy's ignoring of the repo's mise config, which holds no key.
+        assert.equal(
+          Object.keys(job.env ?? {}).join(),
+          job === workflow.jobs.deploy ? 'MISE_IGNORED_CONFIG_PATHS' : '',
+          name,
+        );
         for (const step of job.steps ?? []) {
           if (!JSON.stringify(step.env ?? {}).includes('SERVER_ACTIONS')) continue;
           assert.deepEqual(step.env, {
@@ -275,7 +325,7 @@ test('setup takes the overlay and the private packages from the answers, and a j
       assert.equal(steps.filter((s) => s.run === leave.run).length, turbo_cache_host ? 1 : 0, name);
     }
     const deploy = workflows.on_push.workflow.jobs.deploy?.steps ?? [];
-    assert.equal(deploy[2]?.run, 'plx-ci setup deploy --overlay netbird');
+    assert.equal(deploy[3]?.run, 'plx-ci setup deploy --overlay netbird');
     assert.deepEqual(deploy.at(-1), leave);
   }
   for (const name of APP) assert.doesNotMatch((await appRepo())[name].text, /netbird/, name);
@@ -325,6 +375,8 @@ test('a step of an app repo’s workflows is one command, and the only expressio
       runner(ci_strategy, 'ci-delivery'),
       "${{ runner.environment == 'github-hosted' }}",
       '${{ github.ref }}',
+      '${{ github.workspace }}',
+      '${{ runner.temp }}',
       '${{ github.token }}',
       '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}',
       '${{ steps.setup.outputs.server-actions-key }}',
@@ -360,7 +412,7 @@ test.before(async () => {
   updates = await readTree(join(templatesRoot(), 'updates'));
 });
 
-test('no workflow of an app repo names plexus-ms/tooling or a Plexus version, whatever the answers', () => {
+test('no workflow of an app repo names plexus-ms/tooling, and only on_push, in its job deploy, a Plexus version, whatever the answers', () => {
   const shapes = distinct({ ...CHOICES['repo-turbo'], publishes_packages: [false] }, (answers: Answers) =>
     renderAt([repoTurbo], answers),
   );
@@ -369,7 +421,7 @@ test('no workflow of an app repo names plexus-ms/tooling or a Plexus version, wh
     for (const name of APP) {
       const text = textOf(result, `.github/workflows/${name}.yml`);
       assert.doesNotMatch(text, /plexus-ms\/tooling/, `${name} ${JSON.stringify(answers)}`);
-      assert.ok(!text.includes(CURRENT), `${name} carries ${CURRENT}`);
+      assert.equal(text.includes(CURRENT), name === 'on_push', `${name} and ${CURRENT}`);
     }
 });
 
@@ -459,7 +511,7 @@ const LABELS: Record<string, string> = {
   '_check.yml': 'ci-repo',
   '_publish-package.yml': 'ci-repo',
   '_plx-update.yml': 'ci-repo',
-  '_changeset.yml': 'ci-delivery',
+  '_changeset.yml': 'ci-repo',
   '_deploy-targets.yml': 'ci-delivery',
   '_deploy.yml': 'ci-delivery',
   '_housekeeping.yml': 'ci-delivery',
@@ -477,7 +529,11 @@ test('each reusable workflow takes github or byom and asks for the forge’s run
     const workflow = reusable(name);
     const strategy = workflow.on.workflow_call.inputs?.strategy;
     assert.equal(strategy?.default, 'github', name);
-    assert.match(strategy?.description ?? '', /`github`, the forge's runners;\s+`byom`, a (repo|delivery) slot/, name);
+    assert.match(
+      strategy?.description ?? '',
+      new RegExp(`\`github\`, the forge's runners;\\s+\`byom\`, a ${label.replace('ci-', '')} slot`),
+      name,
+    );
     for (const [job, { 'runs-on': runsOn }] of Object.entries(workflow.jobs))
       assert.equal(runsOn, `\${{ inputs.strategy == 'github' && 'ubuntu-latest' || '${label}' }}`, `${name} ${job}`);
   }

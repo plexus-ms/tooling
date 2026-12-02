@@ -102,11 +102,21 @@ jobs:
     concurrency:
       group: on_push-deploy-${{ github.ref }}
       cancel-in-progress: false
+    # The job holds the deploy key and runs nothing of the repo's code: mise ignores every config file of the
+    # checkout, and installs plx and what it runs on from the versions named here.
+    # The install step runs outside the checkout, whose file tasks mise would have to trust; the action puts no
+    # tool directory of the runner image ahead of the shims, so the tools run are the ones installed here.
+    env:
+      MISE_IGNORED_CONFIG_PATHS: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          cache: ${{ runner.environment == 'github-hosted' }}
+          install: false
+          cache: false
+          export_path: false
+      - working-directory: ${{ runner.temp }}
+        run: mise use -g node@{% endraw %}{{ node_version }}{% raw %} 'npm:@plexus-ms/cli[allow_low_downloads=true]@{% endraw %}{{ _plexus_version }}{% raw %}' 'npm:@plexus-ms/cli-ci[allow_low_downloads=true]@{% endraw %}{{ _plexus_version }}{% raw %}'
       - id: setup{% endraw %}{% if ci_service_account %}{% raw %}
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}{% endraw %}{% endif %}
