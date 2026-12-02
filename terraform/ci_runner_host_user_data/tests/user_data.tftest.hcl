@@ -64,7 +64,7 @@ run "names_the_slots_as_given" {
   command = plan
 
   assert {
-    condition     = jsondecode([for f in yamldecode(output.user_data).write_files : f.content if f.path == "/etc/plexus-ci/values.yml"][0]).actions_runners_slots == var.slots
+    condition     = jsonencode(jsondecode([for f in yamldecode(output.user_data).write_files : f.content if f.path == "/etc/plexus-ci/values.yml"][0]).actions_runners_slots) == jsonencode(var.slots)
     error_message = "The values file must carry the slots by kind, each with its count and memory."
   }
 
@@ -74,7 +74,7 @@ run "names_the_slots_as_given" {
   }
 
   assert {
-    condition     = jsondecode([for f in yamldecode(output.user_data).write_files : f.content if f.path == "/etc/plexus-ci/values.yml"][0]).iam_admins == var.iam_admins
+    condition     = jsonencode(jsondecode([for f in yamldecode(output.user_data).write_files : f.content if f.path == "/etc/plexus-ci/values.yml"][0]).iam_admins) == jsonencode(var.iam_admins)
     error_message = "The values file must carry the admins with their keys."
   }
 
