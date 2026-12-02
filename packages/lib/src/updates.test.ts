@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
-import { type Answers, readTree, render } from '@plexus-ms/cli-template';
+import { type Answers, readTree } from '@plexus-ms/cli-template';
 import { templatesRoot } from './templatesRoot.ts';
-import { generatedFrom, renderBundled, textOf } from './testing/bundled.ts';
+import { generatedFrom, renderAt, renderBundled, textOf } from './testing/bundled.ts';
 import { CHOICES, distinct } from './testing/shapes.ts';
 
 const REPOS = ['repo-turbo', 'repo-operations'] as const;
@@ -125,12 +125,12 @@ test('each repo template renders without updates in every answer shape, and no f
   for (const repo of REPOS) {
     const alone = [await readTree(join(templatesRoot(), repo))];
     const both = [...alone, await readTree(join(templatesRoot(), 'updates'))];
-    const shapes = distinct(CHOICES[repo], (answers: Answers) => render(alone, answers));
+    const shapes = distinct(CHOICES[repo], (answers: Answers) => renderAt(alone, answers));
     assert.ok(shapes.length > 10, `${repo}: ${shapes.length} shapes`);
     for (const { answers, result } of shapes) {
       const shape = `${repo} ${JSON.stringify(answers)}`;
       assert.deepEqual(result.errors, [], shape);
-      const missing = [...render(both, answers).files.keys()].filter((path) => !result.files.has(path));
+      const missing = [...renderAt(both, answers).files.keys()].filter((path) => !result.files.has(path));
       assert.deepEqual(missing.sort(), FILES, shape);
       for (const [path, { bytes }] of result.tree)
         for (const gone of missing)
