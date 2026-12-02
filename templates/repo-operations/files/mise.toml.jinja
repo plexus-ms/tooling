@@ -55,6 +55,7 @@ run = [
     '''
     shown=$(terraform -chdir=ci validate 2>&1) && { printf '%s\n' "$shown"; exit 0; }
     printf '%s\n' "$shown" | grep -Eq 'terraform init|there is no package for' || { printf '%s\n' "$shown" >&2; exit 1; }
+    printf 'validate asks for init:\n%s\n' "$shown" >&2
     terraform -chdir=ci init -backend=false -input=false && terraform -chdir=ci validate
     ''',
 ]
