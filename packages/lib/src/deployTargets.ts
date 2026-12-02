@@ -7,7 +7,7 @@
 // `environment` (`production` when absent). The verb maps every deployment,
 // an app in an environment, of a file that names a target to that target. A
 // deployment whose file carries no target is left out of the map, so the app
-// has no target in that environment, and `plx-ci plan` deploys nothing for
+// has no target in that environment, and `plx deploy` deploys nothing for
 // it. `--apps` asks for the apps a platform repo holds itself and is
 // stricter: an app under <dir> whose record in the environment sits in a
 // file without a target is an error that names the app and the file, since
