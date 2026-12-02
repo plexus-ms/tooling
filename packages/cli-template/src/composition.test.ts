@@ -347,7 +347,8 @@ test('a variable that a template uses and that is no non-empty string is an erro
   }
   const fine = render([crated], {}, { _stamp: 's', _dir: 'd', _typo: 'x' });
   assert.deepEqual(fine.errors, []);
-  assert.deepEqual(fine.unused, ['_typo']);
+  assert.deepEqual(fine.unusedVariables, ['_typo']);
+  assert.deepEqual(fine.unused, [], 'which are no unused answers');
   assert.deepEqual(
     render([crated], {}, { _stamp: 's' }).errors.map((e) => e.message).length,
     1,

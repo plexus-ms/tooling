@@ -226,6 +226,7 @@ test('render takes the names that start with _ in its answers as variables of th
     const printed = JSON.parse(run.stdout);
     assert.deepEqual(printed.answers, { fruit: 'pear' });
     assert.deepEqual(printed.unused, ['colour']);
+    assert.deepEqual(printed.unusedVariables, []);
   } finally {
     s.remove();
   }
@@ -261,8 +262,9 @@ test('a variable a template uses must be a non-empty string, or the error names 
   }
 });
 
-test('a variable no template uses is listed as unused, as a mistyped one is', () => {
+test('a variable no template uses is listed apart from the unused answers, as a mistyped one is', () => {
   const run = stamped('{"_stamp": "7", "_stmap": "7", "colour": "red"}');
   assert.equal(run.code, 0, run.stderr);
-  assert.deepEqual(JSON.parse(run.stdout).unused, ['_stmap', 'colour']);
+  assert.deepEqual(JSON.parse(run.stdout).unused, ['colour']);
+  assert.deepEqual(JSON.parse(run.stdout).unusedVariables, ['_stmap']);
 });
