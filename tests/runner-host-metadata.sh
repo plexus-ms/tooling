@@ -23,8 +23,10 @@
 # host's neighbour advertisement to the metadata address has to pass. Then,
 # while a unit named as cloud-init's are reads in a loop, every way the
 # ruleset is loaded again: `nft -f /etc/nftables.conf` (what the roles run),
-# `systemctl reload nftables` and `systemctl restart nftables`; the unit
-# must read throughout and root must not after each. A boot is the
+# `systemctl reload nftables`, three restarts, a stop and a start of it; the
+# unit must read throughout, the jobs' user, trying to connect every 2 ms,
+# must connect at no moment of any of them, and root must not read after
+# each. A boot is the
 # --cloud-init check below. Each line prints READ or BLOCKED; the script
 # fails unless each is what it should be. Needs the host's BuildKit service
 # and the runner image of /etc/ci-runner/slot.env; pulls busybox and
@@ -190,25 +192,54 @@ try "a build's RUN step, a SYN through an AF_PACKET socket" BLOCKED syn_build
 sed 's/^/    /' "$work/syn.out"
 
 # Every load of the ruleset, whoever starts it, while a unit of cloud-init's
-# reads in a loop: it never stops reading, and root on the host never reads.
-# The log is appended to, so that emptying it between two loads leaves no
-# hole the loop's next line would land behind.
+# reads in a loop and the jobs' user tries to connect every 2 ms: the unit
+# never stops reading, and the jobs' user never connects, during the load
+# (the table absent included) or after it. The log is appended to, so that
+# emptying it between two loads leaves no hole the loop's next line would
+# land behind.
 systemd-run --quiet --unit cloud-probe-loop -p StandardOutput=append:/run/plxmeta-loop.log \
   sh -c "while :; do curl -s -m 1 -o /dev/null -w '%{http_code}\n' $u4 || echo 000; sleep 0.05; done"
 sleep 2
+cat >"$work/sample.py" <<'PY'
+import socket, sys, time
+end, connected, tries = time.time() + float(sys.argv[1]), 0, 0
+while time.time() < end:
+    s = socket.socket()
+    s.settimeout(0.002)
+    tries += 1
+    try:
+        s.connect(("169.254.169.254", 80))
+        connected += 1
+    except OSError:
+        pass
+    finally:
+        s.close()
+print(connected, tries)
+PY
+chmod 0755 "$work"
+chmod 0644 "$work/sample.py"
 # shellcheck disable=SC2329 # called through try
 reloaded() {
   : >/run/plxmeta-loop.log
+  setpriv --reuid ci-runner --regid ci-runner --clear-groups python3 "$work/sample.py" 4 >"$work/sampled" &
+  sampler=$!
+  sleep 1
   "$@" >/dev/null
-  sleep 3
+  wait "$sampler"
+  sleep 1
+  echo "the jobs' user, connected of tried: $(cat "$work/sampled")" >&2
   if grep -q 200 /run/plxmeta-loop.log && ! grep -qv 200 /run/plxmeta-loop.log &&
-    ! curl -sS -m 5 "$u4" >/dev/null 2>&1; then
+    [ "$(cut -d' ' -f1 "$work/sampled")" = 0 ] && ! curl -sS -m 5 "$u4" >/dev/null 2>&1; then
     echo STAND-IN-SECRET
   fi
 }
-try "nft -f /etc/nftables.conf: cloud-init's reads throughout, root not" READ reloaded nft -f /etc/nftables.conf
+try "nft -f /etc/nftables.conf: cloud-init's reads throughout, no one else" READ reloaded nft -f /etc/nftables.conf
 try "systemctl reload nftables: the same" READ reloaded systemctl reload nftables
 try "systemctl restart nftables: the same" READ reloaded systemctl restart nftables
+try "systemctl restart nftables, again: the same" READ reloaded systemctl restart nftables
+try "systemctl restart nftables, a third time: the same" READ reloaded systemctl restart nftables
+try "systemctl stop nftables: the same" READ reloaded systemctl stop nftables
+try "systemctl start nftables: the same" READ reloaded systemctl start nftables
 systemctl stop cloud-probe-loop
 
 nft list table inet ci_metadata 2>/dev/null || echo "no table inet ci_metadata"

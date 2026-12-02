@@ -239,6 +239,7 @@ describe('a runner host from one playbook run on itself', () => {
       ['a kind without memory', slots({ count: 1 }), TOKEN, /repo.*memory/],
       ['a key of a kind no kind has', slots({ count: 1, memory: '1g', labels: ['x'] }), TOKEN, /repo.*labels/],
       ['a count that is no number', slots({ count: 'two', memory: '1g' }), TOKEN, /repo.*count/],
+      ['a count below 0', slots({ count: -1, memory: '1g' }), TOKEN, /repo\.count is below 0/],
       [
         'a flag as a string, from -e key=value',
         values(),
@@ -368,7 +369,7 @@ describe('a runner host from one playbook run on itself', () => {
 
   test('the host is closed', closed);
 
-  test('a load of the ruleset, by hand, by a start, a reload or a restart of nftables, keeps a running cloud-init unit in the set', async () => {
+  test('a load of the ruleset, by hand, by a start, a reload, a restart or a stop of nftables, never opens the addresses and keeps a running cloud-init unit in the set', async () => {
     await onHost('systemd-run', '--quiet', '--unit', 'cloud-probe', 'sleep', 'infinity');
     try {
       // nft names an element by the cgroup's path while the cgroup exists.
@@ -383,12 +384,16 @@ describe('a runner host from one playbook run on itself', () => {
         ['systemctl', 'start', 'nftables'],
         ['systemctl', 'reload', 'nftables'],
         ['systemctl', 'restart', 'nftables'],
+        ['systemctl', 'stop', 'nftables'],
+        ['systemctl', 'start', 'nftables'],
       ]) {
-        // Watched while it runs: never is the drop rule in force while the set lacks the unit.
+        // Watched while it runs: never is the drop rule missing, the table
+        // absent included, which opens the addresses to every sender; never
+        // is it in force while the set lacks the unit.
         const watch = await onHost(
           'sh',
           '-c',
-          `( ${load.join(' ')} ) & pid=$!; n=0; while kill -0 $pid 2>/dev/null || [ $n -lt 20 ]; do t=$(nft list table inet ci_metadata 2>/dev/null); case $t in *'"${unit}"'*) ;; *drop*) echo missing ;; esac; n=$((n+1)); done; wait $pid`,
+          `( ${load.join(' ')} ) & pid=$!; n=0; while kill -0 $pid 2>/dev/null || [ $n -lt 20 ]; do t=$(nft list table inet ci_metadata 2>/dev/null); case $t in *drop*) case $t in *'"${unit}"'*) ;; *) echo missing ;; esac ;; *) echo open ;; esac; n=$((n+1)); done; wait $pid`,
         );
         assert.equal(watch.trim(), '', `after ${load.join(' ')}`);
         assert.ok(await inSet(), `after ${load.join(' ')}`);
