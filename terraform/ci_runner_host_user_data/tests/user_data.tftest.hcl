@@ -283,14 +283,66 @@ run "refuses_a_token_that_would_break_a_shell_line" {
   expect_failures = [var.op_service_account_token]
 }
 
-# The vault's CLI package takes the first free group id of the host, which on
-# the stock image is 1001, the jobs' uid and gid the playbook needs free and
-# refuses to run without. A system group created before the package leaves it.
-run "creates_the_vault_cli_group_as_a_system_group_before_its_package" {
+# The playbook installs the vault's CLI itself, after the jobs' user exists:
+# the user-data installs only what it needs to run the playbook, and holds
+# no repository, key or group of the vault's CLI.
+run "installs_only_what_the_playbook_needs_to_run" {
   command = plan
 
   assert {
-    condition     = contains([for c in yamldecode(output.user_data).bootcmd : join(" ", c)], "cloud-init-per once onepassword-cli-group groupadd --system onepassword-cli")
-    error_message = "A system group onepassword-cli must exist before the vault's CLI is installed, so that it does not take gid 1001."
+    condition     = toset(yamldecode(output.user_data).packages) == toset(["ansible-core", "git"])
+    error_message = "The user-data installs ansible-core and git and nothing else."
+  }
+
+  assert {
+    condition     = !can(yamldecode(output.user_data).apt) && !can(yamldecode(output.user_data).bootcmd) && !strcontains(output.user_data, "1password")
+    error_message = "The vault's CLI, its repository and its group are the playbook's, not the user-data's."
+  }
+}
+
+run "keeps_the_values_file_to_root_and_installs_collections_where_ansible_looks" {
+  command = plan
+
+  assert {
+    condition = (
+      [for f in yamldecode(output.user_data).write_files : f.permissions if f.path == "/etc/plexus-ci/values.yml"] == ["0600"]
+      && [for f in yamldecode(output.user_data).write_files : f.owner if f.path == "/etc/plexus-ci/values.yml"] == ["root:root"]
+    )
+    error_message = "values.yml carries the admins' names: root-only."
+  }
+
+  assert {
+    condition     = strcontains(join(" ", flatten(yamldecode(output.user_data).runcmd)), "-p /usr/share/ansible/collections")
+    error_message = "The collections must go where ansible-core looks for system-wide collections."
+  }
+}
+
+run "marks_the_token_sensitive" {
+  command = plan
+
+  assert {
+    condition     = issensitive(var.op_service_account_token) && issensitive(output.user_data)
+    error_message = "The token's variable and the output that holds it are sensitive."
+  }
+}
+
+run "refuses_an_owner_that_is_no_organisation" {
+  command = plan
+
+  variables {
+    owner = "-not_an_org"
+  }
+
+  expect_failures = [var.owner]
+}
+
+# A function whose value changes from one plan to the next would give a new
+# text, and so a new machine, with nothing else changed.
+run "uses_nothing_that_changes_between_plans" {
+  command = plan
+
+  assert {
+    condition     = output.user_data != "" && !anytrue([for f in fileset(".", "*.{tf,tftpl}") : can(regex("(timestamp|uuid|uuidv5|bcrypt|timeadd|rsadecrypt)\\(", file(f)))])
+    error_message = "The module's files use a function whose value changes between plans."
   }
 }
