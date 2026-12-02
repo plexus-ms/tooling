@@ -56,7 +56,7 @@
 // apply` renders; otherwise the three are skipped and a hint says why (the
 // version against the pin is reported beside, as before).
 //
-// The repo's verbs are the five of VERBS, root mise tasks: PLX-Repo/Verbs
+// The repo's verbs are the six of VERBS, root mise tasks: PLX-Repo/Verbs
 // reports each that is missing, and a task `verify`, which no repo has any
 // more, with the tasks that replace it. Only the names of the tasks are read,
 // never what a task runs: the order of the gates (`check`, `test`, `build`,
@@ -168,6 +168,7 @@ const VERBS: Readonly<Record<string, string>> = {
   check: "add one that runs the repo's static checks",
   test: "add one that runs `check` and then the repo's tests",
   e2e: NO_USE,
+  publish: NO_USE,
 };
 
 function repoMarker(repo: RepoFacts): string[] {
