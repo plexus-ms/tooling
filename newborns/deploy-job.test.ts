@@ -12,7 +12,8 @@
 // checkout comes from a file of the repo. The cases are a hook and an [env] entry, the postinstall
 // option of the tool node and of plx, node and plx as `path:` versions, an asdf plugin for node, the
 // settings that send node's download elsewhere, a .miserc.toml that undoes the job's ignoring of the
-// repo's config, and a tool option of a nested project. The step of the job repo, run the same way, is
+// repo's config, and a tool option of a nested project; and, with a system config as a runner image has it, the
+// plx-ci the later steps run and the file tasks of the checkout. The step of the job repo, run the same way, is
 // the control: it runs the hook, exports the variable and installs the other tool, which is what shows
 // that a probe can fire.
 //
@@ -36,6 +37,7 @@ interface Step {
   id?: string;
   uses?: string;
   run?: string;
+  'working-directory'?: string;
   with?: Record<string, unknown>;
   env?: Record<string, string>;
 }
@@ -94,11 +96,12 @@ after(async () => {
 });
 
 /** The expressions the workflow's inputs and environment hold; any other fails here. */
-function evaluated(value: unknown, workspace: string): string {
+function evaluated(value: unknown, workspace: string, temp = ''): string {
   if (typeof value !== 'string' || !value.includes('${{')) return String(value);
   const known: Record<string, string> = {
     "${{ runner.environment == 'github-hosted' }}": 'false',
     '${{ github.workspace }}': workspace,
+    '${{ runner.temp }}': join(temp, 'temp'),
   };
   const found = known[value];
   assert.ok(found !== undefined, `an expression this test does not know: ${value}`);
@@ -162,7 +165,8 @@ function actionEnv(dir: string, temp: string, inputs: Record<string, unknown>): 
   const { inputs: declared } = parse(readFileSync(join(action, 'action.yml'), 'utf8'));
   for (const [input, { default: value }] of Object.entries<{ default?: unknown }>(declared))
     env[`INPUT_${input.toUpperCase()}`] = typeof value === 'string' && !value.includes('${{') ? value : '';
-  for (const [input, value] of Object.entries(inputs)) env[`INPUT_${input.toUpperCase()}`] = evaluated(value, dir);
+  for (const [input, value] of Object.entries(inputs))
+    env[`INPUT_${input.toUpperCase()}`] = evaluated(value, dir, temp);
   return {
     ...env,
     GITHUB_ACTIONS: 'true',
@@ -190,8 +194,8 @@ interface After {
 }
 
 /** The steps, as a job runs them in `dir` up to its setup step, then what a later step finds. */
-async function run(dir: string, job: Job, name: string): Promise<After> {
-  const world = worldOf(name);
+async function run(dir: string, job: Job, name: string, extra: NodeJS.ProcessEnv = {}): Promise<After> {
+  const world = { ...worldOf(name), ...extra };
   const temp = join(here, 'cases', name, 'runner');
   const jobEnv = Object.fromEntries(Object.entries(job.env ?? {}).map(([key, value]) => [key, evaluated(value, dir)]));
   const files = { env: join(temp, 'env'), path: join(temp, 'path') };
@@ -209,7 +213,9 @@ async function run(dir: string, job: Job, name: string): Promise<After> {
       const ran = await tryRun('node', [join(action, 'dist', 'index.js')], dir, env);
       assert.ok(ran.ok, ran.output);
     } else {
-      const ran = await tryRun('sh', ['-c', step.run ?? ''], dir, { ...next(), ...step.env });
+      const cwd = step['working-directory'] ? evaluated(step['working-directory'], dir, temp) : dir;
+      mkdirSync(cwd, { recursive: true });
+      const ran = await tryRun('sh', ['-c', step.run ?? ''], cwd, { ...next(), ...step.env });
       assert.ok(ran.ok, `${step.run}\n${ran.output}`);
     }
   }
@@ -294,6 +300,50 @@ for (const [what, make] of Object.entries(CASES))
     // What mise resolves in the checkout, whoever the machine is: nothing of it comes from a file of the repo.
     const resolved = await later(after, 'mise ls --current --json');
     assert.ok(!resolved.includes(dir), `a tool is resolved from the repo:\n${resolved}`);
+  });
+
+/**
+ * A slot's system mise config, as the runner image has it in /etc/mise/config.toml: `plx-ci` pinned at a version of its
+ * own, installed in the system directory and so on the path the action exports first, and `paranoid = ["config"]`.
+ * The environment of the steps that name it.
+ */
+function slotSystem(name: string): NodeJS.ProcessEnv {
+  const root = join(here, 'cases', name);
+  mkdirSync(join(root, 'system', 'installs'), { recursive: true });
+  const bin = join(root, 'system', 'installs', 'npm-plexus-ms-cli-ci', IMAGE_VERSION, 'node_modules', '.bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'plx-ci'), `#!/bin/sh\necho ${IMAGE_VERSION}\n`);
+  chmodSync(join(bin, 'plx-ci'), 0o755);
+  const config = join(root, 'system-mise.toml');
+  writeFileSync(config, `[settings]\nparanoid = ["config"]\n\n[tools]\n"npm:@plexus-ms/cli-ci" = "${IMAGE_VERSION}"\n`);
+  return { MISE_SYSTEM_CONFIG_FILE: config };
+}
+
+/** The version the image's own plx-ci is, which no workflow names. */
+const IMAGE_VERSION = '9.9.9';
+
+test('on a slot the plx-ci the later steps run is the one the workflow names, not the runner image’s', async () => {
+  const name = 'image-plx-ci';
+  const dir = copyOf(name);
+  const after = await run(dir, deploy, name, slotSystem(name));
+  assert.equal(await later(after, 'plx-ci --version'), builtVersion());
+  assert.equal(await later(after, 'plx --version'), builtVersion());
+});
+
+// A file task in the checkout is a config file mise must trust before it reads it, and a job that ignores the
+// checkout's config cannot trust it: the step failed on the slot, whose image sets `paranoid = ["config"]` (tried: the
+// same repo passed on a host with no such setting, and failed there with MISE_PARANOID=1), so a repo's author could
+// fail every deploy. The step runs outside the checkout, which it needs nothing of.
+for (const directory of ['.mise/tasks', 'mise-tasks', '.config/mise/tasks'])
+  test(`on a slot a file task in ${directory} of the repo does not fail the step that installs plx`, async () => {
+    const name = `task-${directory.replace(/\W+/g, '-')}`;
+    const dir = copyOf(name);
+    mkdirSync(join(dir, directory), { recursive: true });
+    writeFileSync(join(dir, directory, 'x'), `#!/bin/sh\ntouch ${probe(name)}\n`);
+    chmodSync(join(dir, directory, 'x'), 0o755);
+    const after = await run(dir, deploy, name, slotSystem(name));
+    assert.ok(!existsSync(probe(name)), 'the task ran');
+    assert.equal(await later(after, 'plx --version'), builtVersion());
   });
 
 test('the control: the job repo’s mise step, with no inputs of its own, runs the hook, exports the [env] entry and installs the other tool', async () => {
