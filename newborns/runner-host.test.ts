@@ -24,7 +24,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { close, open, put, sh, tryRun } from './helpers.ts';
+import { close, open, put, sh, tryRun, until } from './helpers.ts';
 
 const WORKSPACE = join(import.meta.dirname, '..');
 const NAME = 'runner-a';
@@ -166,7 +166,13 @@ before(async () => {
   ).match(/^[0-9a-f]{64}$/m);
   host = started?.[0] ?? '';
   if (!host) throw new Error('docker run printed no container id');
-  await tryRun('docker', ['exec', host, 'systemctl', 'is-system-running', '--wait'], here);
+  // Until systemd has set up its bus, systemctl fails at once rather than wait;
+  // and the boot mounts a tmpfs on /tmp, which hides what a command wrote there
+  // before (update-ca-certificates' temporary file among them).
+  await until('the host to finish booting', async () => {
+    const state = await tryRun('docker', ['exec', host, 'systemctl', 'is-system-running', '--wait'], here);
+    return /^(running|degraded)$/m.test(state.output);
+  });
   await onHost('sh', '-c', CERTIFICATE);
   await onHost('systemd-run', '--unit', 'forge-stand-in', 'python3', '/stand-in/forge.py');
   await onHost('sh', '-c', 'openssl genrsa -out /stand-in/vault/acme-ci-host/github-app/private-key 2048 2>/dev/null');
