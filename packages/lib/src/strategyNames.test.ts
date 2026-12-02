@@ -45,3 +45,36 @@ test('repo-turbo asks no alerts_email any more', async () => {
   assert.ok(result.unused.includes('alerts_email'), `${result.unused}`);
   assert.ok(!('alerts_email' in result.answers));
 });
+
+const operations = (answers: Answers = {}) => renderBundled(['repo-operations'], { tenant: 'acme', ...answers });
+const HOUSEKEEPING = '.github/workflows/housekeeping.yml';
+
+test('an operations repo mounts the housekeeping only where it answers housekeeping, off by default', async () => {
+  for (const ci_strategy of ['github', 'byom', 'on-prem']) {
+    const result = await operations({ ci_strategy });
+    assert.ok(!result.files.has(HOUSEKEEPING), ci_strategy);
+    assert.equal(result.answers.housekeeping, false, ci_strategy);
+    assert.ok(!('alerts_email' in result.answers), `${ci_strategy} asks no address while it sweeps nothing`);
+  }
+  for (const ci_strategy of ['github', 'byom']) {
+    const result = await operations({ ci_strategy, housekeeping: true, alerts_email: 'ops@acme.example' });
+    assert.deepEqual(result.errors, []);
+    const text = textOf(result, HOUSEKEEPING);
+    assert.match(text, /^ {6}alerts-email: 'ops@acme\.example'$/m, ci_strategy);
+    assert.match(
+      text,
+      new RegExp(`strategy: \\$\\{\\{ vars\\.CI_STRATEGY \\|\\| '${ci_strategy}' \\}\\}`),
+      ci_strategy,
+    );
+  }
+});
+
+test('an operations repo that answered hybrid keeps its housekeeping, with the answer set for it', async () => {
+  const result = await operations({ ci_strategy: 'hybrid', alerts_email: 'ops@acme.example' });
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.answers.housekeeping, true);
+  assert.match(textOf(result, HOUSEKEEPING), /^ {6}alerts-email: 'ops@acme\.example'$/m);
+  assert.match(textOf(result, HOUSEKEEPING), /vars\.CI_STRATEGY \|\| 'byom'/, 'the strategy it names is byom');
+  const declined = await operations({ ci_strategy: 'hybrid', housekeeping: false });
+  assert.ok(!declined.files.has(HOUSEKEEPING), 'an answer given outranks the default');
+});
