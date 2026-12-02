@@ -432,7 +432,7 @@ describe('a runner host takes its runners off the forge before it is destroyed',
       const output = async () => (await shellOnHost('cat /tmp/unregister.out')).output;
       await until(
         'the command to say what it waits for',
-        async () => /waiting for repo-1/.test(await output()),
+        async () => /waiting for the jobs of repo-1/.test(await output()),
         30_000,
       );
       // The idle slots are gone, the busy one runs with its runner listed, and the command has not ended.
