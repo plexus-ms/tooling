@@ -8,6 +8,7 @@ name: updates
 # repo-operations.
 reads:
   ci_strategy:
+  ci_jobs_strategy:
   publishes_packages:
     default: false
   private_packages_scope:

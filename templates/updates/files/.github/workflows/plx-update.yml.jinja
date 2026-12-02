@@ -23,7 +23,7 @@ jobs:
       version: ${{ inputs.version || '' }}
       now: ${{ github.event_name == 'workflow_dispatch' }}
       gh-client-id: ${{ vars.GH_CLIENT_ID }}
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
+      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}' }}
     secrets:
       gh-private-key: ${{ secrets.GH_PRIVATE_KEY }}
       op-service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}

@@ -1,7 +1,7 @@
 // The commander program of plx-ci: the global options plx has, and the CI
 // commands. plx-ci is the CI half of the Plexus tooling (PLX-Delivery,
-// Maintaining): what a pipeline runs on a forge's runner or on a throwaway
-// instance, kept apart from plx so that a CI strategy can change in one
+// Maintaining): what a pipeline runs on a forge's runner or on a slot of a
+// runner host, kept apart from plx so that a CI strategy can change in one
 // tenant without moving every tenant's plx. Same shape as plx: argv in, a
 // lib Context is the only way a command touches the world, the logic lives
 // under core/ and is tested there with a fake Io. Adding a command is one

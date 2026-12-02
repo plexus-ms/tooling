@@ -1,14 +1,13 @@
 name: runner-image
 
-# Builds the environment image a CI job runs in on a runner host's slots and
-# on plx-ci's instances (the Dockerfile actions_runners ships,
+# Builds the environment image a CI job runs in on a runner host's slots (the
+# Dockerfile actions_runners ships,
 # ansible/ci/roles/actions_runners/files/ci-runner, § 8 PLX-Delivery), and
 # pushes it to ghcr.io/plexus-ms/ci-runner with a provenance attestation. On
 # the version's GitHub release it is tagged with the version number, which is
-# the pin actions_runners carries and the image plx-ci's instances pull; run
-# by hand on a branch it is tagged `sha-<commit>`, which is how a host or an
-# instance (RUNNER_IMAGE) tries an unreleased image before the version (the
-# role's `actions_runners_image`). A tag already in the registry is pushed
+# the pin actions_runners carries; run by hand on a branch it is tagged
+# `sha-<commit>`, which is how a host tries an unreleased image before the
+# version (the role's `actions_runners_image`). A tag already in the registry is pushed
 # again, from the same source: the Plexus version names one commit.
 
 on:
@@ -81,7 +80,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.description=The environment a CI job runs in, on the slots of actions_runners and on plx-ci's instances
+            org.opencontainers.image.description=The environment a CI job runs in, on the slots of actions_runners
             org.opencontainers.image.licenses=GPL-3.0-or-later
       - uses: actions/attest-build-provenance@v4
         with:

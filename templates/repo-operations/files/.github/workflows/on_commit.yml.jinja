@@ -19,6 +19,6 @@ jobs:
   check:
     uses: plexus-ms/tooling/.github/workflows/_check.yml@{% endraw %}{{ _plexus_version }}{% raw %}
     with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
+      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}' }}
       tasks: test
 {% endraw %}

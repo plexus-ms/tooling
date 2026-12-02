@@ -371,6 +371,8 @@ const KEPT = (version: string) => `Kept although ${version} drops them, since th
 
 const REMOVED = (version: string) => `Removed from the markers, since no template asks or reads them at ${version}`;
 
+const SET = (version: string) => `Set in the markers, the defaults of the questions ${version} asks`;
+
 /** The marker of the site at `dir`, relative to the repo. */
 const markerAt = (dir: string): string => (dir === '.' ? MARKER_FILE : `${dir}/${MARKER_FILE}`);
 
@@ -378,8 +380,10 @@ const markerAt = (dir: string): string => (dir === '.' ? MARKER_FILE : `${dir}/$
  * The message of the commit by which a repo takes the version: its subject,
  * then for each site the paths left conflicted with their markers and the
  * files the version drops that were edited here, kept without markers, one
- * block each, and one block of the answers removed from the markers, a line
- * per marker and key. A later run reads the second and the third kind back
+ * block each, one block of the answers removed from the markers, a line per
+ * marker and key, and one of the answers set in them, the defaults of
+ * questions the version asks, a line per marker, key and value, which only
+ * the commit names. A later run reads the second and the third kind back
  * (`keptIn`, `removedIn`), since nothing on the branch shows them; the first
  * it finds by the detector.
  */
@@ -387,6 +391,7 @@ export function commitMessage(
   version: string,
   sites: readonly { dir: string; conflicts?: readonly string[]; kept?: readonly string[] }[],
   removed: Readonly<Record<string, readonly string[]>> = {},
+  set: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {},
 ): string {
   const block = (head: string, paths: readonly string[] | undefined) =>
     paths && paths.length > 0 ? [`${head}:\n${paths.map((p) => `- ${p}`).join('\n')}`] : [];
@@ -399,6 +404,15 @@ export function commitMessage(
     ...block(
       REMOVED(version),
       Object.entries(removed).flatMap(([dir, keys]) => keys.map((key) => `${markerAt(dir)}: ${key}`)),
+    ),
+    ...block(
+      SET(version),
+      Object.entries(set).flatMap(([dir, answers]) =>
+        Object.entries(answers).map(
+          ([key, value]) =>
+            `${markerAt(dir)}: ${key}: ${typeof value === 'string' && value !== '' ? value : JSON.stringify(value)}`,
+        ),
+      ),
     ),
   ].join('\n\n');
 }
