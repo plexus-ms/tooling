@@ -11,7 +11,18 @@
 // is GITHUB_ACTIONS=true; CI alone is any machine's.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -36,6 +47,8 @@ let answering = '';
 let silent = '';
 /** The stand-in cache host: an address of 127.0.0.0/8 with a stand-in on 8585 and on 8586. */
 let host = '';
+/** A PATH of the stub turbo and of what turbow and the stub run besides, without node. */
+let noNode = '';
 
 /** A stand-in that answers Turbo's status request: 200 with a token it takes, 401 otherwise. */
 async function standIn(address: string, port: number): Promise<number> {
@@ -80,6 +93,23 @@ before(async () => {
     ].join('\n'),
   );
   chmodSync(join(scratch, 'bin', 'turbo'), 0o755);
+  mkdirSync(join(scratch, 'no-node'));
+  for (const tool of ['git', 'tr', 'sed', 'env', 'grep']) {
+    const found = (process.env.PATH ?? '')
+      .split(':')
+      .map((dir) => join(dir, tool))
+      .find((path) => {
+        try {
+          accessSync(path, constants.X_OK);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+    if (!found) throw new Error(`no ${tool} on PATH`);
+    symlinkSync(found, join(scratch, 'no-node', tool));
+  }
+  noNode = `${join(scratch, 'bin')}:${join(scratch, 'no-node')}`;
   answering = `http://127.0.0.1:${await standIn('127.0.0.1', 0)}`;
   silent = `http://127.0.0.1:${await freePort()}`;
   // An address of its own, so that a server the machine runs on 127.0.0.1:8585 is never in the way.
@@ -333,6 +363,23 @@ test('where the server does not answer, or refuses the token, the verb runs with
   assert.equal(trusted.status, 0, trusted.said.join('\n'));
   assert.deepEqual(trusted.turbo?.env, uncached('remote:rw'));
   assert.deepEqual(trusted.said, [`turbow: without a remote cache: nothing answers at ${silent}`]);
+});
+
+test('where no node is on PATH to ask the server with, the verb runs without a remote cache and says so in one line, in a job too', async () => {
+  const dir = checkout(REMOTE);
+  for (const [cache, where, url, setting] of [
+    ['shared', {}, hostShared(), 'local:rw'],
+    ['trusted', JOB, hostTrusted(), 'remote:rw'],
+  ] as const) {
+    const ran = await turbowIn(dir, cache, { ...where, ...HOST(), ...TOKENS, PATH: noNode });
+    assert.equal(ran.status, 0, ran.said.join('\n'));
+    assert.deepEqual(ran.turbo?.env, uncached(setting));
+    assert.equal(ran.said.length, 1, ran.said.join('\n'));
+    assert.match(
+      ran.said[0] ?? '',
+      new RegExp(`^turbow: without a remote cache: no node .*${url.replaceAll('.', '\\.')}`),
+    );
+  }
 });
 
 test('outside a job, a shared server without a token is no remote cache, and the line names the variable', async () => {
