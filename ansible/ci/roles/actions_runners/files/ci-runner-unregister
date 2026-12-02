@@ -61,6 +61,14 @@ case "${1:-}" in
 esac
 [ $# -le 1 ] || { echo "usage: ci-runner-unregister [--now]" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "ci-runner-unregister: run as root" >&2; exit 1; }
+say() { echo "ci-runner-unregister: $*"; }
+# One run at a time: the drop-in below is shared by every slot, and a second
+# run's end would turn the restarts back on under the first.
+exec 9>/run/ci-runner-unregister.lock
+flock -n 9 || {
+  say "another ci-runner-unregister is running on this host" >&2
+  exit 1
+}
 # shellcheck source=/dev/null
 . /etc/ci-runner/runner.env
 # shellcheck source=/dev/null
@@ -69,7 +77,6 @@ esac
 . /usr/local/lib/ci-runner/forge
 
 poll=${POLL:-5}
-say() { echo "ci-runner-unregister: $*"; }
 
 dropin=/run/systemd/system/ci-runner@.service.d/unregister.conf
 unset_dropin() {
@@ -231,7 +238,7 @@ while :; do
       say "waiting for the jobs of${waiting% }"
       announced=$waiting
     fi
-    sleep "$poll"
+    sleep "$poll" 9>&-
     continue
   fi
   if ! $acted && ! $stopped; then break; fi
