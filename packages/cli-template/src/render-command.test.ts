@@ -210,3 +210,80 @@ test('render prints its result only after everything is written: a failed write 
     }
   });
 });
+
+test('render gives a template the variables of the variables.json in its directory, and they are no answers', () => {
+  const s = scratch();
+  try {
+    put(s.dir, {
+      'basket/template.yml': 'name: basket\nquestions:\n  fruit:\n    type: str\n',
+      'basket/variables.json': '{"_stamp": "7"}',
+      'basket/files/README.md.jinja': '{{ fruit }} at {{ _stamp }}\n',
+      'answers.json': '{"fruit": "pear", "colour": "green"}',
+    });
+    const out = s.path('out');
+    const run = plxTemplate(['render', '--answers', s.path('answers.json'), out, s.path('basket')]);
+    assert.equal(run.code, 0, run.stderr);
+    assert.deepEqual(read(out), { 'README.md': 'pear at 7\n' });
+    const printed = JSON.parse(run.stdout);
+    assert.deepEqual(printed.answers, { fruit: 'pear' });
+    assert.deepEqual(printed.unused, ['colour']);
+    assert.equal('unusedVariables' in printed, false);
+  } finally {
+    s.remove();
+  }
+});
+
+/** A scratch template `stamp` that reads `_stamp`, with the `variables.json` `json` beside its manifest where there is one. */
+function stamped(json?: string) {
+  const s = scratch();
+  put(s.dir, {
+    'stamp/template.yml': 'name: stamp\n',
+    'stamp/files/stamp.txt.jinja': 'at {{ _stamp }}\n',
+    'answers.json': '{}',
+    ...(json === undefined ? {} : { 'stamp/variables.json': json }),
+  });
+  const run = plxTemplate(['render', '--answers', s.path('answers.json'), s.path('out'), s.path('stamp')]);
+  s.remove();
+  return run;
+}
+
+test('a render that meets an undefined variable names it in its error', () => {
+  const run = stamped();
+  assert.equal(run.code, 3);
+  assert.match(run.stderr, /plx-template: error: .*`_stamp`/);
+  assert.match(
+    run.stderr,
+    /`_stamp` not given; a template's variables are in the variables\.json beside its template\.yml/,
+    'the line says where the variable would come from',
+  );
+  assert.equal(JSON.parse(run.stdout).errors[0].path, 'files/stamp.txt.jinja');
+  assert.equal(stamped('{"_other": "7"}').code, 3);
+});
+
+test('a variable a template uses must be a non-empty string, or the error names it in one line', () => {
+  for (const value of ['""', 'null', '3', '[]']) {
+    const run = stamped(`{"_stamp": ${value}}`);
+    assert.equal(run.code, 3, value);
+    const lines = run.stderr.split('\n').filter((l) => l.startsWith('plx-template: error: '));
+    assert.equal(lines.length, 1, `${value}: ${run.stderr}`);
+    assert.match(lines[0] ?? '', /`_stamp`.*non-empty string/, value);
+  }
+});
+
+test('an answers file gives no variable: a name that starts with _ in it is an unused answer', () => {
+  const s = scratch();
+  try {
+    put(s.dir, {
+      'stamp/template.yml': 'name: stamp\n',
+      'stamp/variables.json': '{"_stamp": "7"}',
+      'stamp/files/stamp.txt.jinja': 'at {{ _stamp }}\n',
+      'answers.json': '{"_stamp": "9"}',
+    });
+    const run = plxTemplate(['render', '--answers', s.path('answers.json'), s.path('out'), s.path('stamp')]);
+    assert.equal(run.code, 0, run.stderr);
+    assert.deepEqual(read(s.path('out')), { 'stamp.txt': 'at 7\n' });
+    assert.deepEqual(JSON.parse(run.stdout).unused, ['_stamp']);
+  } finally {
+    s.remove();
+  }
+});

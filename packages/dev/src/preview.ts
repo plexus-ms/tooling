@@ -10,18 +10,22 @@
 // sites step `plx update` takes, `renderSites`: at every site, the templates
 // of the version the repo is on (its root marker's, fetched from the registry
 // with the engine of that version) against the templates of the checkout being
-// cut, read from its working tree (`templates/` of tooling in the workspace),
-// rendered by this build's engine and merged, so the conflicts show before a
-// tag exists. The run is a dry run: nothing is written to the clone but the
-// workflow refs, and nothing is committed to an origin, pushed or opened. The
-// templates are read as the working tree holds them, with the pins the version
-// has yet to stamp, so a conflict on a stamped line does not show, and the
-// lockfile refresh is not previewed either, since no file is written. A
-// repo that cannot be taken (one that has not crossed over, a version whose
-// templates cannot be fetched) is reported with why. The scratch work goes
-// through `Context.stage`: performed although the run is a dry run, since
-// nothing the operator owns changes. What each consumer came to is folded into
-// one summary here.
+// cut, read from its working tree (`templates/` of tooling in the workspace)
+// and copied with the version being cut as the build of plx writes it into
+// the templates it packs, rendered by this build's engine and merged, so the
+// conflicts show before a tag exists. The run is a dry run: nothing is written
+// to the clone but the workflow refs, and nothing is committed to an origin,
+// pushed or opened. The templates are read as the working tree holds them and
+// rendered at the version being cut, as a repo that takes it will have them
+// (templateVersion.ts of @plexus-ms/lib), and the lockfile refresh is not
+// previewed, since no file is written. A repo that cannot be taken (one that
+// has not crossed over, a version whose templates cannot be fetched) is
+// reported with why. The scratch work goes through `Context.stage`: performed
+// although the run is a dry run, since nothing the operator owns changes; the
+// copy of the templates is the one scratch write that does not, made in the
+// scratch directory by this process. What each consumer came to is folded
+// into one summary here.
+import { cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -39,6 +43,7 @@ import {
   takeVersion,
   templatesOf,
   versionOn,
+  writeVersionFiles,
 } from '@plexus-ms/lib';
 import { TOOLING, UPSTREAM } from './version.ts';
 
@@ -53,11 +58,22 @@ export async function previewConsumers(
   version: string,
   options: PreviewOptions = {},
 ): Promise<Summary> {
-  const unreleased = { root: join(workspace, UPSTREAM, TOOLING, 'templates') };
   const outcomes: Outcome[] = [];
   const consumers = await findRepos(ctx, await overview(ctx, workspace));
   if (consumers.length === 0) ctx.say(`• no repo generated from the templates found under ${workspace}`);
   const scratch = (await ctx.stage(run('mktemp', ['-d', join(tmpdir(), 'plx-preview.XXXXXX')])))?.trim() ?? '';
+  if (scratch === '') throw new Error('mktemp gave no scratch directory for the preview');
+  // The checkout's templates, copied once a consumer needs them and given the version being cut, as the build of plx gives the templates it packs.
+  const unreleased = { root: join(scratch, 'unreleased') };
+  let copied = false;
+  const unreleasedTemplates = () => {
+    if (!copied) {
+      cpSync(join(workspace, UPSTREAM, TOOLING, 'templates'), unreleased.root, { recursive: true });
+      writeVersionFiles(unreleased.root, version);
+      copied = true;
+    }
+    return unreleased;
+  };
   try {
     for (const consumer of consumers) {
       if (consumer.skipped || !consumer.origin) {
@@ -91,7 +107,7 @@ export async function previewConsumers(
                 scratch: versions,
                 ...(options.fetch ? { fetch: options.fetch } : {}),
               }),
-              new: unreleased,
+              new: unreleasedTemplates(),
             })),
         };
         outcomes.push({
@@ -107,7 +123,7 @@ export async function previewConsumers(
       }
     }
   } finally {
-    if (scratch) await ctx.stage(run('rm', ['-rf', scratch]));
+    await ctx.stage(run('rm', ['-rf', scratch]));
   }
   return summarize(outcomes, ctx.dryRun, version);
 }

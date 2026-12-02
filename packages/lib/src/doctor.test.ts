@@ -1517,6 +1517,29 @@ test('a repo-turbo marker passes with and without turbo_cache_host, and a URL th
   ]);
 });
 
+test('the Plexus version a template reads is no answer: a marker that names it is an unknown key, and one that does not passes', async () => {
+  const real: Bundled = {
+    trees: new Map([
+      ['repo-turbo', await readTree(join(templatesRoot(), 'repo-turbo'))],
+      ['repo-operations', await readTree(join(templatesRoot(), 'repo-operations'))],
+    ]),
+    render,
+  };
+  for (const [template, answers] of [
+    ['repo-turbo', { tenant: 'acme' }],
+    ['repo-operations', { tenant: 'acme' }],
+  ] as const) {
+    const marker = (extra: Record<string, unknown>) =>
+      findings(
+        crossed([site('.', { version: '0.131.0', templates: [template], answers: { ...answers, ...extra } })], {
+          templates: real,
+        }),
+      );
+    assert.deepEqual(marker({}), [], template);
+    assert.deepEqual(marker({ _plexus_version: '0.131.0' }), [{ problem: UNKNOWN_ROOT('_plexus_version') }], template);
+  }
+});
+
 test('a marker that still holds ci_registry, a question no template asks any more, is an unknown key', async () => {
   const names = ['repo-turbo', 'repo-operations'];
   const real: Bundled = {

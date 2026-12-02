@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { type Answers, readTree, render } from '@plexus-ms/cli-template';
 import { planSync, type Source } from './index.ts';
+import { resolvedAnswers } from './sync.ts';
 import { quietContext, repoWith, scratchDir, templatesAt, text } from './testing/siteRepo.ts';
 
 const scratch = scratchDir('sync');
@@ -103,10 +104,11 @@ test('planSync writes the version into a root marker that renders nothing, and n
   const repo = repoWith(scratch.fresh('repo'), { 'PLEXUS.md': marker('version: 0.1.0\n') });
   const none: Source = { templates: [], answers: {} };
   const sites = [{ dir: '.', old: none, new: none, contextOnly: true }];
-  const dry = await planSync(quietContext({ yes: true, dryRun: true }), repo, root, sites, { version: '0.2.0' });
+  const sides = { old: { root, version: '0.1.0' }, new: { root, version: '0.2.0' } };
+  const dry = await planSync(quietContext({ yes: true, dryRun: true }), repo, sides, sites, { version: '0.2.0' });
   await dry.perform();
   assert.equal(text(repo, 'PLEXUS.md'), marker('version: 0.1.0\n'));
-  const plan = await planSync(quietContext(), repo, root, sites, { version: '0.2.0' });
+  const plan = await planSync(quietContext(), repo, sides, sites, { version: '0.2.0' });
   assert.deepEqual(plan.sites, [], 'the root is no site of the plan');
   await plan.perform();
   assert.equal(text(repo, 'PLEXUS.md'), marker('version: 0.2.0\n'));
@@ -194,4 +196,48 @@ test('planSync names the paths a version drops that the user edited, which are k
     { path: 'old.txt', outcome: 'conflicted' },
   ]);
   assert.deepEqual(plan.dropped, { '.': ['old.txt'] }, 'the edited file the version drops, not the text conflict');
+});
+
+test('planSync renders each side with the variables its templates carry, in this process', async () => {
+  const stamped = {
+    manifest: ['name: basket', 'questions:', '  fruit:', '    type: str', ''].join('\n'),
+    files: { 'list.txt.jinja': '{{ fruit }}s\nfresh\nat {{ _plexus_version }}\n' },
+  };
+  const [old, next] = [
+    templatesAt(scratch.fresh('v1'), { basket: { ...stamped, variables: { _plexus_version: '0.1.0' } } }),
+    templatesAt(scratch.fresh('v2'), { basket: { ...stamped, variables: { _plexus_version: '0.2.0' } } }),
+  ];
+  const repo = repoWith(scratch.fresh('repo'), { 'PLEXUS.md': ROOT, 'list.txt': 'apples\nfresh\nat 0.1.0\n' });
+  const plan = await planSync(quietContext(), repo, { old: { root: old }, new: { root: next } }, [
+    { dir: '.', old: basket, new: basket },
+  ]);
+  await plan.perform();
+  assert.equal(text(repo, 'list.txt'), 'apples\nfresh\nat 0.2.0\n', 'the one line the version moves');
+  assert.equal(plan.conflicted, 0);
+});
+
+test('a render in this process of templates that carry no variables fails naming the variable the template reads', async () => {
+  const stamped = {
+    manifest: ['name: basket', 'questions:', '  fruit:', '    type: str', ''].join('\n'),
+    files: { 'list.txt.jinja': '{{ fruit }}s at {{ _plexus_version }}\n' },
+  };
+  const root = templatesAt(scratch.fresh('templates'), { basket: stamped });
+  const repo = repoWith(scratch.fresh('repo'), { 'PLEXUS.md': ROOT, 'list.txt': 'apples at 0.1.0\n' });
+  await assert.rejects(
+    planSync(quietContext(), repo, { old: { root }, new: { root } } as never, [{ dir: '.', old: basket, new: basket }]),
+    /`_plexus_version`/,
+  );
+});
+
+test('resolvedAnswers renders with the variables the templates carry, so that the answers of a template that reads one resolve', async () => {
+  const stamped = {
+    manifest: ['name: basket', 'questions:', '  fruit:', '    type: str', '  count:', '    default: 3', ''].join('\n'),
+    files: { 'list.txt.jinja': '{{ fruit }}s at {{ _plexus_version }}\n' },
+  };
+  const carrying = templatesAt(scratch.fresh('carrying'), {
+    basket: { ...stamped, variables: { _plexus_version: '0.1.0' } },
+  });
+  assert.deepEqual(await resolvedAnswers(carrying, basket), { fruit: 'apple', count: 3 });
+  const bare = templatesAt(scratch.fresh('bare'), { basket: stamped });
+  assert.deepEqual(await resolvedAnswers(bare, basket), { fruit: 'apple' }, 'without them the render fails');
 });

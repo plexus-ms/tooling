@@ -11,14 +11,21 @@
 // The templates of `tooling` (templates/ at its root, outside this package)
 // are copied to dist/templates, so that `dist`, the one directory the package
 // publishes, holds them; `templatesRoot` of @plexus-ms/lib finds them beside
-// the bundle. A copy that keeps modes, dotfiles included. The output directory
-// is `dist`, or the argument: a test builds into a scratch directory so that it
-// never writes where a concurrent build does.
-import { cpSync, rmSync } from 'node:fs';
+// the bundle. A copy that keeps modes, dotfiles included. Each template of the
+// copy then gets a `variables.json` with the version of this package, which is
+// the Plexus version the templates are (lib's templateVersion.ts says what it is
+// for); it is written into the copy and into no tracked directory. The output
+// directory is `dist`, or the argument: a test builds into a scratch directory
+// so that it never writes where a concurrent build does. The version is that of
+// the package.json beside the output directory, which is the package's own for
+// `dist`, and the scratch copy's for a scratch directory.
+import { cpSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { build } from 'esbuild';
+import { writeVersionFiles } from '../lib/src/templateVersion.ts';
 
 const out = process.argv[2] ?? 'dist';
+const { version } = JSON.parse(readFileSync(join(out, '..', 'package.json'), 'utf8'));
 
 await build({
   entryPoints: ['src/bin.ts'],
@@ -39,3 +46,4 @@ await build({
 
 rmSync(join(out, 'templates'), { recursive: true, force: true });
 cpSync('../../templates', join(out, 'templates'), { recursive: true });
+writeVersionFiles(join(out, 'templates'), version);
