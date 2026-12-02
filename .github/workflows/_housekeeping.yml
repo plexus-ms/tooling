@@ -1,25 +1,20 @@
 name: _housekeeping
 
-# The daily housekeeping of a tenant's CI (§ 8 PLX-Delivery), mounted on a
-# schedule where the thing kept lives. Logic lives in plx-ci
-# (@plexus-ms/cli-ci, pinned in the caller's mise.toml), never here.
-#
-#   hybrid   the last layer under the instances: delete every one that is stopped or
-#            past its death deadline and mail about it; one kept after a missed boot
-#            is spared, mailed about again after seven days, deleted after fourteen
-#
-# The instances are the tenant's, not one app repo's, so the operations repo
-# mounts it. Outside `hybrid` the workflow does nothing.
+# The daily sweep of the throwaway cloud instances that the pipelines of
+# app repos on an earlier version launch (§ 8 PLX-Delivery), mounted on a
+# schedule by the operations repo: it deletes every instance that is stopped
+# or past its death deadline and mails about it; one kept after a missed boot
+# is spared, mailed about again after seven days, deleted after fourteen.
+# Logic lives in plx-ci (@plexus-ms/cli-ci, pinned in the caller's
+# mise.toml), never here.
 
 on:
   workflow_call:
     inputs:
       strategy:
         description: >-
-          Where the jobs run (§ 8 PLX-Delivery): `github`, the forge's runners;
-          `on-prem`, the slots of the tenant's runner hosts (actions_runners)
-          for every size; `hybrid`, slots for the small and medium jobs and a
-          throwaway cloud instance for each large one.
+          Where the job runs (§ 8 PLX-Delivery): `github`, the forge's runners;
+          `byom`, a delivery slot of the tenant's runner hosts.
         required: false
         type: string
         default: github
@@ -38,17 +33,9 @@ on:
         required: false
         type: boolean
         default: false
-      tooling-ref:
-        description: >-
-          A trial of unreleased tooling: plx-ci and plx are built from a
-          checkout of plexus-ms/tooling at this ref instead of the caller's
-          pins. Empty for the pins.
-        required: false
-        type: string
-        default: ''
     secrets:
       op-service-account-token:
-        description: The vault's service account token; needed under hybrid.
+        description: The vault's service account token, where the runner has no Connect server.
         required: false
 
 permissions:
@@ -56,13 +43,12 @@ permissions:
 
 env:
   EXO_VERSION: 1.103.2
-  CI_STRATEGY: ${{ inputs.strategy }}
   VAULT: ${{ inputs.vault || format('{0}-ci', github.repository_owner) }}
   MAIL_TO: ${{ inputs.alerts-email }}
 
 jobs:
   housekeeping:
-    runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || 'ci-small' }}
+    runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || 'ci-delivery' }}
     steps:
       # How the job reads the vault (§ 8 PLX-Delivery): a slot of a runner host
       # carries its Connect server's address and token (actions_runners), and
@@ -84,31 +70,14 @@ jobs:
       # instance (actions_runners), which carries mise and the common tools,
       # from its ci-mise-install.
       - uses: jdx/mise-action@v5
-        if: ${{ inputs.tooling-ref == '' && runner.environment == 'github-hosted' }}
+        if: ${{ runner.environment == 'github-hosted' }}
         with:
           install_args: node npm:@plexus-ms/cli-ci
-      - if: ${{ inputs.tooling-ref == '' && runner.environment != 'github-hosted' }}
+      - if: ${{ runner.environment != 'github-hosted' }}
         env:
           MISE_GITHUB_TOKEN: ${{ github.token }}
         run: ci-mise-install node npm:@plexus-ms/cli-ci
-      - uses: actions/checkout@v7
-        if: ${{ inputs.tooling-ref != '' }}
-        with:
-          repository: plexus-ms/tooling
-          ref: ${{ inputs.tooling-ref }}
-          path: .plx-ci
-      - uses: actions/setup-node@v7
-        if: ${{ inputs.tooling-ref != '' }}
-        with:
-          node-version-file: .plx-ci/mise.toml
-      - name: plx-ci from the unreleased tooling
-        if: ${{ inputs.tooling-ref != '' }}
-        run: |
-          cd .plx-ci && corepack enable && pnpm install --frozen-lockfile --ignore-scripts >/dev/null
-          pnpm --filter @plexus-ms/cli-ci... run build >/dev/null
-          mkdir -p bin && ln -sf "$PWD/packages/cli-ci/dist/plx-ci.js" bin/plx-ci && echo "$PWD/bin" >> "$GITHUB_PATH"
       - name: Load the cloud's key and the relay from the vault
-        if: ${{ inputs.strategy == 'hybrid' }}
         uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5.0.1
         with:
           export-env: true
@@ -123,10 +92,9 @@ jobs:
       # On the forge's runners only: the environment image of a slot or an
       # instance carries it (actions_runners).
       - name: Install exo
-        if: ${{ runner.environment == 'github-hosted' && inputs.strategy == 'hybrid' }}
+        if: ${{ runner.environment == 'github-hosted' }}
         run: |
           mkdir -p "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           curl -fsSL "https://github.com/exoscale/cli/releases/download/v${EXO_VERSION}/exoscale-cli_${EXO_VERSION}_linux_amd64.tar.gz" | tar -xz -C "$HOME/.local/bin" exo
       - name: Sweep the instances
-        if: ${{ inputs.strategy == 'hybrid' }}
         run: plx-ci ${{ inputs.dry-run && '-n' || '' }} hybrid sweep-instances

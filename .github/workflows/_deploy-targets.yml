@@ -16,7 +16,7 @@ on:
       strategy:
         description: >-
           Where the job runs (§ 8 PLX-Delivery): `github`, the forge's runners;
-          `on-prem` or `hybrid`, a small slot of the tenant's runner host.
+          `byom`, a delivery slot of the tenant's runner hosts.
         required: false
         type: string
         default: github
@@ -30,7 +30,7 @@ permissions:
 
 jobs:
   deploy-targets:
-    runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || 'ci-small' }}
+    runs-on: ${{ inputs.strategy == 'github' && 'ubuntu-latest' || 'ci-delivery' }}
     outputs:
       matrix: ${{ steps.run.outputs.matrix }}
     steps:

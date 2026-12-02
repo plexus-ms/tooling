@@ -1,7 +1,7 @@
 name: runner-image
 
-# Builds the environment image a CI job runs in, on a runner host's slots and
-# on the hybrid strategy's instances (the Dockerfile actions_runners ships,
+# Builds the environment image a CI job runs in on a runner host's slots and
+# on plx-ci's instances (the Dockerfile actions_runners ships,
 # ansible/ci/roles/actions_runners/files/ci-runner, § 8 PLX-Delivery), and
 # pushes it to ghcr.io/plexus-ms/ci-runner with a provenance attestation. On
 # the version's GitHub release it is tagged with the version number, which is
