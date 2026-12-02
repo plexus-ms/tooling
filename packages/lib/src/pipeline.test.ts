@@ -205,7 +205,7 @@ test('the job deploy reads no mise.toml of the repo: its config paths are ignore
         .map((step) => step.split(' ').slice(0, 2).join(' ')),
       ['actions/checkout', 'jdx/mise-action', 'mise use'],
     );
-    // Said where it is read: no step of the job carries the old switches.
+    // Neither the switches that covered hooks and [env] alone, nor the monorepo input, have a use left.
     for (const step of deploy?.steps ?? []) assert.doesNotMatch(JSON.stringify(step), /MISE_NO_|monorepo/);
   }
 });
