@@ -47,10 +47,14 @@ cat "$file"
 `;
 /**
  * The forge. Runners are kept per scope (`orgs/acme`, `repos/acme/shop`); a
- * runner is busy while /stand-in/busy/<name> exists; a removal is refused
- * while the runner's name is in /stand-in/refuse. Control paths, for the test:
- * /__reset, /__add {base, names}, /__state, and /__ended {name}, which is the
- * forge dropping the registration of a runner whose job has ended.
+ * runner is busy while /stand-in/busy/<name> exists. A token it issues is
+ * valid until /__expire, the hour passing. What the test arranges in files of
+ * /stand-in: fail-list (every listing answers 500); for a name on a line of
+ * refuse, a removal is refused (422); of ghost, the runner is gone (404); of
+ * hangup, nothing answers; of race, the runner has just taken a job, so that
+ * the removal is refused. Control paths: /__reset, /__add {base, names},
+ * /__state, /__expire, and /__ended {name}, which is the forge dropping the
+ * registration of a runner whose job has ended.
  */
 const FORGE = `import http.server, json, os, re, ssl, threading, urllib.parse
 LOCK = threading.Lock()
@@ -58,6 +62,11 @@ RUNNERS = {}
 DELETED = []
 REGISTERED = []
 NEXT = [1000]
+TOKENS = [0]
+VALID_FROM = [1]
+UNAUTHORIZED = [0]
+def names_in(path):
+    return open(path).read().split() if os.path.exists(path) else []
 def add(base, name, labels):
     NEXT[0] += 1
     RUNNERS.setdefault(base, []).append({"id": NEXT[0], "name": name, "labels": labels})
@@ -77,18 +86,22 @@ class Api(http.server.BaseHTTPRequestHandler):
         match = re.fullmatch(r"/((?:orgs/[^/]+)|(?:repos/[^/]+/[^/]+))/actions/runners(?:/([^/]+))?", url.path)
         return match.groups() if match else (None, None)
     def authorized(self):
-        return self.headers.get("Authorization") == "Bearer t"
+        token = re.fullmatch(r"Bearer t(\\d+)", self.headers.get("Authorization", ""))
+        if token and int(token.group(1)) >= VALID_FROM[0]: return True
+        UNAUTHORIZED[0] += 1
+        return False
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(url.query)
         with LOCK:
             if url.path == "/__state":
-                return self.answer(200, {"runners": {b: [r["name"] for r in rs] for b, rs in RUNNERS.items()}, "deleted": DELETED, "registered": REGISTERED})
+                return self.answer(200, {"runners": {b: [r["name"] for r in rs] for b, rs in RUNNERS.items()}, "deleted": DELETED, "registered": REGISTERED, "tokens": TOKENS[0], "unauthorized": UNAUTHORIZED[0]})
             if url.path.endswith("/installation"): return self.answer(200, {"id": 1})
             if "/runner-groups" in url.path: return self.answer(200, {"runner_groups": [{"id": 1, "name": "Default"}]})
             base, _ = self.runners(url)
             if base is None: return self.answer(404, {})
             if not self.authorized(): return self.answer(401, {})
+            if os.path.exists("/stand-in/fail-list"): return self.answer(500, {})
             per_page = min(int(query.get("per_page", ["30"])[0]), 100)
             page = int(query.get("page", ["1"])[0])
             every = sorted(RUNNERS.get(base, []), key=lambda r: r["id"])
@@ -113,7 +126,12 @@ class Api(http.server.BaseHTTPRequestHandler):
             if url.path == "/__ended":
                 for rs in RUNNERS.values(): rs[:] = [r for r in rs if r["name"] != body["name"]]
                 return self.answer(200, {})
-            if url.path.endswith("/access_tokens"): return self.answer(201, {"token": "t"})
+            if url.path == "/__expire":
+                VALID_FROM[0] = TOKENS[0] + 1
+                return self.answer(200, {})
+            if url.path.endswith("/access_tokens"):
+                TOKENS[0] += 1
+                return self.answer(201, {"token": "t%d" % TOKENS[0]})
             base, what = self.runners(url)
             if what == "generate-jitconfig" and self.authorized():
                 add(base, body["name"], body["labels"])
@@ -128,8 +146,17 @@ class Api(http.server.BaseHTTPRequestHandler):
             if not self.authorized(): return self.answer(401, {})
             found = [r for r in RUNNERS.get(base, []) if str(r["id"]) == what]
             if not found: return self.answer(404, {})
-            refused = open("/stand-in/refuse").read().split() if os.path.exists("/stand-in/refuse") else []
-            if found[0]["name"] in refused: return self.answer(422, {"message": "Validation Failed"})
+            name = found[0]["name"]
+            if name in names_in("/stand-in/hangup"):
+                self.close_connection = True
+                return
+            if name in names_in("/stand-in/race"):
+                for kind in ("jobs", "busy"): open("/stand-in/%s/%s" % (kind, name), "w").close()
+                return self.answer(422, {"message": "Validation Failed"})
+            if name in names_in("/stand-in/refuse"): return self.answer(422, {"message": "Validation Failed"})
+            if name in names_in("/stand-in/ghost"):
+                RUNNERS[base].remove(found[0])
+                return self.answer(404, {})
             RUNNERS[base].remove(found[0])
             DELETED.append(found[0]["name"])
             self.send_response(204)
@@ -291,15 +318,23 @@ before(async () => {
 
 after(async () => {
   // What the stand-ins made as root in the shared directory, which the test's own user could not remove.
-  if (host) await shellOnHost('rm -rf /stand-in/jobs /stand-in/busy /stand-in/refuse /stand-in/keep');
+  if (host)
+    await shellOnHost(
+      'rm -rf /stand-in/jobs /stand-in/busy /stand-in/refuse /stand-in/keep /stand-in/fail-list /stand-in/race /stand-in/ghost /stand-in/hangup',
+    );
   if (host) await tryRun('docker', ['rm', '-f', '-v', host], here);
   await close();
 });
 
 const unit = (slot: string) => `ci-runner@${slot}.service`;
 const names = (listed: string[] | undefined) => [...(listed ?? [])].sort();
-const state = async (): Promise<{ runners: Record<string, string[]>; deleted: string[]; registered: string[] }> =>
-  JSON.parse(await forge('/__state'));
+const state = async (): Promise<{
+  runners: Record<string, string[]>;
+  deleted: string[];
+  registered: string[];
+  tokens: number;
+  unauthorized: number;
+}> => JSON.parse(await forge('/__state'));
 /** The slots that are running, as systemd has them. */
 async function running() {
   const active: string[] = [];
@@ -316,7 +351,7 @@ async function running() {
  */
 async function fresh(others: string[] = OTHERS, base = ORG) {
   await shellOnHost(
-    'systemctl stop "ci-runner@*"; rm -rf /stand-in/jobs /stand-in/busy /stand-in/refuse /stand-in/keep; mkdir -p /stand-in/jobs /stand-in/busy',
+    'systemctl stop "ci-runner@*"; rm -rf /stand-in/jobs /stand-in/busy /stand-in/refuse /stand-in/keep /stand-in/fail-list /stand-in/race /stand-in/ghost /stand-in/hangup; mkdir -p /stand-in/jobs /stand-in/busy',
   );
   await forge('/__reset', {});
   await forge('/__add', { base, names: others });
@@ -406,6 +441,64 @@ describe('a runner host takes its runners off the forge before it is destroyed',
       30_000,
     );
   }
+
+  /** The command started in the background, as an operator leaves it waiting; its output and exit code are files on the host. */
+  async function startInBackground(poll = 1) {
+    await onHost('rm', '-f', '/tmp/unregister.out', '/tmp/unregister.rc');
+    await tryRun(
+      'docker',
+      [
+        'exec',
+        '-d',
+        host,
+        'sh',
+        '-c',
+        `POLL=${poll} ci-runner-unregister >/tmp/unregister.out 2>&1; echo $? >/tmp/unregister.rc`,
+      ],
+      here,
+    );
+  }
+  const printed = async () => (await shellOnHost('cat /tmp/unregister.out')).output;
+  const exited = async () => (await shellOnHost('test -e /tmp/unregister.rc')).ok;
+  const exitCode = async () => (await onHost('cat', '/tmp/unregister.rc')).trim();
+  const waitsFor = (slot: string) =>
+    until(
+      'the command to say what it waits for',
+      async () => new RegExp(`waiting for the jobs of ${slot}`).test(await printed()),
+      30_000,
+    );
+
+  test('a listing the forge fails during the wait is an error: the command says so, stops nothing for it, exits non-zero, and the job runs on', async () => {
+    await fresh();
+    await jobOnRepo1();
+    await startInBackground();
+    await waitsFor('repo-1');
+    await onHost('touch', '/stand-in/fail-list');
+    await until('the command to end', exited, 60_000);
+    assert.notEqual(await exitCode(), '0');
+    const said = await printed();
+    assert.match(said, /^ci-runner-unregister: the forge's listing answered HTTP 500$/m);
+    assert.doesNotMatch(said, /stopped repo-1|still listed/);
+    assert.deepEqual(await running(), ['repo-1']);
+    assert.equal((await shellOnHost(`test -e /stand-in/busy/${NAME}-repo-1`)).ok, true);
+    await onHost('rm', '-f', '/stand-in/fail-list', `/stand-in/jobs/${NAME}-repo-1`);
+  });
+
+  test('a token the forge has expired during the wait is replaced by a new login, and the wait goes on to the end of the job', async () => {
+    await fresh();
+    await jobOnRepo1();
+    await startInBackground();
+    await waitsFor('repo-1');
+    const issued = (await state()).tokens;
+    await forge('/__expire', {});
+    await until('the command to log in again', async () => (await state()).tokens > issued, 30_000);
+    assert.equal(await exited(), false, await printed());
+    assert.deepEqual(await running(), ['repo-1']);
+    await onHost('rm', `/stand-in/jobs/${NAME}-repo-1`);
+    await until('the command to end', exited, 60_000);
+    assert.equal(await exitCode(), '0', await printed());
+    assert.equal(last(await printed()), 'ci-runner-unregister: runner-a: removed 2, still listed 0');
+  });
 
   for (const [keeps, what] of [
     [false, 'the forge drops it as the job ends'],
