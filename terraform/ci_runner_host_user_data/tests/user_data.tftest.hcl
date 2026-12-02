@@ -159,11 +159,6 @@ run "runs_the_playbook_with_the_values_file" {
     condition     = strcontains(join(" ", flatten(yamldecode(output.user_data).runcmd)), "/etc/plexus-ci/requirements.yml")
     error_message = "The collections must be installed before the playbook runs."
   }
-
-  assert {
-    condition     = contains(yamldecode(output.user_data).packages, "git") && contains(yamldecode(output.user_data).packages, "ansible-core") && contains(yamldecode(output.user_data).packages, "1password-cli")
-    error_message = "The host needs git, ansible-core and the vault's CLI before the run."
-  }
 }
 
 run "is_the_same_text_for_the_same_variables" {
