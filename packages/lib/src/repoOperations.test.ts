@@ -43,10 +43,27 @@ test('an infrastructure layer adds its playbook', async () => {
   assert.match(textOf(result, 'inventory/hosts.yml'), /^proxmox:$/m);
 });
 
-test('runners of the tenant’s own add the CI playbook', async () => {
+test('runner hosts of the tenant’s own add the CI playbook only for a tenant that still runs one by playbook', async () => {
   const byom = await render({ ci_strategy: 'byom' });
   assert.deepEqual(byom.errors, []);
-  assert.deepEqual(pathsOf(byom), [...COMMON, 'ci.yml'].sort());
+  assert.ok(!pathsOf(byom).includes('ci.yml'));
+  const kept = await render({ ci_strategy: 'byom', ci_playbook: true });
+  assert.deepEqual(kept.errors, []);
+  assert.ok(pathsOf(kept).includes('ci.yml'));
+});
+
+test('the task ci, the group ci and the syntax check of ci.yml follow the same answer', async () => {
+  const had = (result: Awaited<ReturnType<typeof render>>) => ({
+    task: tasksOf(textOf(result, 'mise.toml')).includes('ci'),
+    group: /^ci:$/m.test(textOf(result, 'inventory/hosts.yml')),
+    syntax: textOf(result, 'mise.toml').includes('--syntax-check ci.yml'),
+    marker: textOf(result, 'PLEXUS.md').includes('`mise :ci`'),
+  });
+  const all = (on: boolean) => ({ task: on, group: on, syntax: on, marker: on });
+  assert.deepEqual(had(await render({ ci_strategy: 'byom' })), all(false));
+  assert.deepEqual(had(await render({ ci_strategy: 'byom', ci_playbook: true })), all(true));
+  assert.deepEqual(had(await render({ ci_strategy: 'hybrid' })), all(true), 'an old name keeps what it has');
+  assert.deepEqual(had(await render()), all(false));
 });
 
 test('no file holds anything of the registry pair or its question', async () => {
