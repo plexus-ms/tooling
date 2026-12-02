@@ -6,8 +6,6 @@
 import type { Context } from '@plexus-ms/lib';
 import { ExecError, orAbsent } from '@plexus-ms/lib';
 
-export const imageName = (prefix: string, app: string): string => `${prefix.toLowerCase().replace(/\/$/, '')}/${app}`;
-
 /** crane's answer that the registry holds no such manifest, or no such repository. */
 const craneNotFound = (error: ExecError): boolean => /MANIFEST_UNKNOWN|NAME_UNKNOWN|\b404\b/.test(error.stderr);
 

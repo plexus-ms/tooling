@@ -18,9 +18,9 @@
 // the jobs: a run's publish of an app follows that run's test and e2e jobs.
 import { join } from 'node:path';
 import type { Context } from '@plexus-ms/lib';
-import { run, UsageError } from '@plexus-ms/lib';
+import { imageRef, run, UsageError } from '@plexus-ms/lib';
 import { build, type ImageContext } from './build.ts';
-import { craneDigest, imageName } from './registry.ts';
+import { craneDigest } from './registry.ts';
 
 export interface PublishOptions {
   app: string;
@@ -85,8 +85,8 @@ async function restoreOutput(ctx: Context, options: PublishOptions): Promise<str
 
 export async function publish(ctx: Context, options: PublishOptions): Promise<Published> {
   const { app, hash, sha } = options;
-  const image = imageName(options.prefix, app);
-  const target = `${image}:build-${hash}`;
+  const target = imageRef(options.prefix, app, `build-${hash}`);
+  const image = target.slice(0, target.lastIndexOf(':'));
   if ((await craneDigest(ctx, target)) !== undefined) {
     ctx.say(`publish: ${target} is there already, tagging it ${sha}`);
     await ctx.apply([run('crane', ['tag', target, sha])]);
@@ -98,6 +98,11 @@ export async function publish(ctx: Context, options: PublishOptions): Promise<Pu
     `publish: ${target} is missing, building it from ${context === 'output' ? 'the build output' : 'a pruned context'}`,
   );
   const output = context === 'output' ? await restoreOutput(ctx, options) : '';
-  const built = await build(ctx, { ...options, root: options.dir, refs: [target, `${image}:${sha}`], output });
+  const built = await build(ctx, {
+    ...options,
+    root: options.dir,
+    refs: [target, imageRef(options.prefix, app, sha)],
+    output,
+  });
   return { app, image, built: true, tags: [`build-${hash}`, sha], ...(built.digest ? { digest: built.digest } : {}) };
 }

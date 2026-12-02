@@ -33,9 +33,6 @@ export function githubOf(ctx: Context, env: NodeJS.ProcessEnv = process.env): Gi
   return env.RUNNER_TOKEN ? new GitHubRunners(ctx, need('GITHUB_REPOSITORY', env), env.RUNNER_TOKEN) : undefined;
 }
 
-/** The owner of the repo, the default prefix of the image names. */
-export const ownerOf = (repo: string): string => repo.split('/')[0] ?? repo;
-
 /** The option every universal command takes; the environment answers without it. */
 export function withStrategy(command: Command): Command {
   return command.option('--strategy <strategy>', 'github, on-prem or hybrid (default: CI_STRATEGY, else github)');
@@ -44,9 +41,4 @@ export function withStrategy(command: Command): Command {
 /** The repo's two answers: --strategy before CI_STRATEGY, then CI_OVERLAY. */
 export function settings(opts: { strategy?: string }, env: NodeJS.ProcessEnv = process.env): Settings {
   return settingsOf(env, opts.strategy);
-}
-
-/** Where the published images live: IMAGE_PREFIX, else ghcr.io/<owner of GITHUB_REPOSITORY>. */
-export function imagePrefix(env: NodeJS.ProcessEnv = process.env): string {
-  return env.IMAGE_PREFIX || `ghcr.io/${ownerOf(need('GITHUB_REPOSITORY', env))}`;
 }

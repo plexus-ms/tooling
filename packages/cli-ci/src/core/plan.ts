@@ -57,9 +57,9 @@
 // app's build hash). Without PLX_PLATFORM the plan refuses: its hash would be
 // one no build ever has.
 import type { Context, EnvironmentTargets } from '@plexus-ms/lib';
-import { ExecError, MARKER_FILE, parseMarkerConfig, run as step, UsageError, write } from '@plexus-ms/lib';
+import { ExecError, imageRef, MARKER_FILE, parseMarkerConfig, run as step, UsageError, write } from '@plexus-ms/lib';
 import { type ImageContext, packageName, turboOf } from './build.ts';
-import { craneDigest, imageName } from './registry.ts';
+import { craneDigest } from './registry.ts';
 import { runnerOf, type Strategy } from './strategy.ts';
 
 /** Whether the trusted cache holds an app's build, and the e2e of every one of its suites (true where it has none). */
@@ -292,7 +292,7 @@ export function deployLegsOf(
   for (const app of apps) {
     const host = targets[app];
     if (host === undefined) without.push(app);
-    else legs.push({ app, host, image: `${imageName(prefix, app)}:${sha}` });
+    else legs.push({ app, host, image: imageRef(prefix, app, sha) });
   }
   return { legs, without };
 }
@@ -322,7 +322,7 @@ export async function plan(ctx: Context, dir: string, options: PlanOptions): Pro
   const { apps, hashes, strategy, prefix, run } = options;
   const result: Plan = { legs: [], environment: options.deploy?.environment ?? '', deploys: [] };
   for (const leg of legsOf(apps, hashes, strategy, run)) {
-    const ref = `${imageName(prefix, leg.app)}:build-${leg.hash}`;
+    const ref = imageRef(prefix, leg.app, `build-${leg.hash}`);
     const build = (await craneDigest(ctx, ref)) === undefined;
     ctx.say(`${leg.app}: ${ref} ${build ? 'is missing; publish builds it' : 'exists; publish tags it'}`);
     const context = await imageContextOf(ctx, dir, leg.app);

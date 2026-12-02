@@ -18,12 +18,12 @@
 //   plx-ci publish website 0f2a3f35123dfd73 "$GITHUB_SHA" --context output
 import { appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { imagePrefix } from '@plexus-ms/lib';
 import type { Command } from 'commander';
 import { Option } from 'commander';
 import type { ImageContext } from '../core/build.ts';
 import { publish } from '../core/publish.ts';
 import { contextOf } from '../program.ts';
-import { imagePrefix } from './shared.ts';
 
 export function register(program: Command): void {
   program
@@ -54,7 +54,7 @@ export function register(program: Command): void {
           app,
           hash,
           sha,
-          prefix: imagePrefix(),
+          prefix: imagePrefix(process.env),
           dir: resolve(opts.dir),
           context: opts.context,
           encryptionKey: env.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY ?? '',
