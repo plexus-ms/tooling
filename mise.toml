@@ -190,6 +190,7 @@ run = [
     './tests/all-roles-listed.sh',
     './tests/runner-image-base.sh',
     './tests/runner-image-commands.sh',
+    './tests/runner-slot-mounts.sh',
     './tests/runner-slot-buildkit.sh',
     './tests/runner-slot-labels.sh',
     './tests/buildkit-subnet.sh',

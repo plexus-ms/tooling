@@ -1,0 +1,18 @@
+#!/bin/sh
+# Makes the set of cloud-init's units and puts into it the cgroup of every
+# unit named cloud-*.service that runs now, as NFTSet= in their drop-in
+# would (ExecStartPre of nftables.service, from its drop-in ci-metadata.conf;
+# tasks/metadata.yml). A restart of nftables flushes the whole ruleset before
+# it loads /etc/nftables.conf again, and systemd adds a unit only as it
+# starts; this runs between the two, so the rule that admits the set loads
+# with the set already full. At boot no such unit runs yet, and it only makes
+# the set. Each element goes in alone: a unit that ends meanwhile fails its
+# own and no other. Managed by Ansible (actions_runners). Hand-runnable as
+# root: ci-metadata-set
+set -u
+nft add table inet ci_metadata
+nft add set inet ci_metadata cloud_init '{ type cgroupsv2; }'
+for cgroup in /sys/fs/cgroup/system.slice/cloud-*.service; do
+  [ -d "$cgroup" ] || continue
+  nft add element inet ci_metadata cloud_init "{ \"system.slice/${cgroup##*/}\" }" || true
+done

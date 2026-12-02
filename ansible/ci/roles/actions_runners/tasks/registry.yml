@@ -1,4 +1,20 @@
 ---
+- name: Create the registry's configuration directory
+  ansible.builtin.file:
+    path: /etc/ci-registry
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Install the registry's refresh
+  ansible.builtin.copy:
+    src: ci-registry-refresh
+    dest: /usr/local/sbin/ci-registry-refresh
+    owner: root
+    group: root
+    mode: "0755"
+
 # The registry pair's storage key, root-only, as the env file the two
 # containers read; written when the run has the key, kept when it does not.
 - name: Write the registry's storage key

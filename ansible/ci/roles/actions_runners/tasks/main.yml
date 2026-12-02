@@ -21,14 +21,13 @@
     name: [curl, jq, openssl]
     state: present
 
-- name: Create the configuration directories
+- name: Create the configuration directory
   ansible.builtin.file:
-    path: "{{ item }}"
+    path: /etc/ci-runner
     state: directory
     owner: root
     group: root
     mode: "0700"
-  loop: [/etc/ci-runner, /etc/ci-registry]
 
 # The App's credentials: written when the run has them, kept when it does
 # not, required once.
@@ -91,7 +90,7 @@
     owner: root
     group: root
     mode: "0755"
-  loop: [ci-runner-jit, ci-runner-slot, ci-registry-refresh, ci-connect-refresh, ci-runner-housekeeping]
+  loop: [ci-runner-jit, ci-runner-slot, ci-connect-refresh, ci-runner-housekeeping]
 
 - name: Create the shared caches
   ansible.builtin.file:
@@ -103,7 +102,7 @@
   loop: ["", pnpm-store, mise, mise/data, mise/state, mise/cache, corepack, ms-playwright]
 
 - name: Pull the runner image
-  when: not actions_runners_image_build
+  when: not actions_runners_image_build | bool
   ansible.builtin.command:
     cmd: docker pull {{ actions_runners_image }}
   register: actions_runners_pull
@@ -111,7 +110,7 @@
   notify: Restart the slots
 
 - name: Build the runner image on the host
-  when: actions_runners_image_build
+  when: actions_runners_image_build | bool
   block:
     - name: Copy the image's build context
       ansible.builtin.copy:
@@ -138,15 +137,33 @@
       notify: Restart the slots
 
 - name: The registry pair
-  when: actions_runners_registry
+  when: actions_runners_registry | bool
   ansible.builtin.include_tasks: registry.yml
 
+# A host that does not ask for the pair has nothing of it, and one that no
+# longer does loses it.
+- name: No registry pair
+  when: not actions_runners_registry | bool
+  block:
+    - name: Stop the registry pair
+      ansible.builtin.command:
+        cmd: docker rm --force ci-registry ci-registry-previous
+      register: actions_runners_registry_removed
+      changed_when: actions_runners_registry_removed.stdout | length > 0
+      failed_when: false
+
+    - name: Remove the registry's files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: [/etc/ci-registry, /usr/local/sbin/ci-registry-refresh]
+
 - name: The Connect server
-  when: actions_runners_connect
+  when: actions_runners_connect | bool
   ansible.builtin.include_tasks: connect.yml
 
 - name: No Connect server
-  when: not actions_runners_connect
+  when: not actions_runners_connect | bool
   block:
     # Without Connect the slots read with the workflow's service account token.
     - name: Remove the slots' Connect token
@@ -253,7 +270,7 @@
       [Service]
       Type=oneshot
       Environment=IMAGE={{ actions_runners_image }}
-      Environment=PULL={{ (not actions_runners_image_build) | lower }}
+      Environment=PULL={{ (not actions_runners_image_build | bool) | lower }}
       Environment=REGISTRY={{ actions_runners_registry | bool | lower }}
       Environment=REGISTRY_IMAGE={{ actions_runners_registry_image }}
       Environment=DISK_ALERT_PERCENT={{ actions_runners_disk_alert_percent }}

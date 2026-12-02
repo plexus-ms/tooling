@@ -9,29 +9,44 @@
 # values and secrets come from.
 #
 # The slots come in two kinds, named for the jobs they run and cut by what
-# those jobs may hold, and a host carries any number of each:
+# those jobs may hold, and a host carries any number of each. Every slot runs
+# the same container of the environment image (files/ci-runner), as the
+# image's user runner, whose uid the host gives a user of its own, ci-runner,
+# with no login, before any admin is created (tasks/host.yml), so that the
+# caches are that user's and no admin's. What a slot's container holds, by
+# kind (files/ci-runner-slot; tests/runner-slot-mounts.sh holds it):
 #
-#   repo       runs a repo's own code: mounts the caches the repo slots share (below) and holds the
-#              addresses and tokens of the host's two cache servers
-#              (plexus.ci.turbo_cache); never the deploy key
-#   delivery   runs the jobs that hold the deploy key: mounts nothing
-#              another job can write and holds no cache token
+#   every slot  the job's single-use runner config; its kind's memory limit;
+#               the host's network, on which it reaches what listens on the
+#               host's loopback, which takes no token there but where named:
+#               the BuildKit service, whose address it is told
+#               (BUILDKIT_HOST), the two cache servers, the registry pair
+#               where it runs and the Connect server where it runs; and the
+#               overlay's names, where the host has joined it. With
+#               actions_runners_connect, the Connect server's address and
+#               token (OP_CONNECT_HOST, OP_CONNECT_TOKEN), and so every
+#               secret of the vault the Connect server serves, in a repo
+#               slot as in a delivery slot. And what its job brings: the
+#               forge's token for the job and the secrets the job reads
+#   repo        runs a repo's own code, and besides: the caches the repo
+#               slots share, mounted read-write (actions_runners_cache_dir),
+#               and the addresses and tokens of the host's two cache servers
+#               (plexus.ci.turbo_cache); never the deploy key
+#   delivery    runs the jobs that hold the deploy key, and besides nothing:
+#               it mounts no directory another job can write and holds no
+#               cache token
+#
+# No slot holds a capability, which also keeps sudo, which the image grants,
+# from working; nor the Docker socket, since no job needs a daemon and the
+# socket would be root on this host; nor the App's key, the host vault's
+# token, a bucket's key or the registry's storage key, which are root's on
+# the host. Every slot holds its job's secrets in flight like any runner: one
+# host serves one tenant and runs nothing else (§ 1 PLX-Tenancy).
 #
 # A slot registers as <host>-<kind>-<n>, after the host's own name, with the
 # one label ci-<kind>, which is what a job asks for. Two hosts of one name
 # remove each other's registrations, since a slot frees its name before it
-# registers: the name is the user-data's to make unique.
-#
-# Every slot runs the same container of the environment image
-# (files/ci-runner): no Docker socket, since no job needs a daemon and a
-# socket would be root on this host, no privileges, and the host's network,
-# so that it reaches the cache servers, the BuildKit service and the Connect
-# server on localhost and the overlay's names the host resolves. The
-# container runs as the image's user runner, whose uid the host gives a user
-# of its own, ci-runner, with no login, before any admin is created
-# (tasks/host.yml): the caches are that user's, and no admin's. Every slot
-# holds the job's secrets in flight like any runner: one host serves one
-# tenant and runs nothing else (§ 1 PLX-Tenancy).
+# registers: every host needs a name of its own.
 #
 # No sender on the host reaches the provider's metadata addresses, where the
 # user-data with the host's one secret is served, but cloud-init's own units
@@ -41,7 +56,10 @@
 # forwarded from its bridge, and lets through only the sockets of the units
 # whose names begin with `cloud-`, whose cgroups systemd puts into a set as
 # they start (NFTSet=). The table is a fragment of the host firewall
-# (plexus.host.firewall), so that it loads at boot before cloud-init starts.
+# (plexus.host.firewall), so that it loads at boot before cloud-init starts,
+# and every load of the ruleset keeps the set full. It is a netfilter rule:
+# a raw socket on the host's network passes no hook on its way out, which no
+# slot can open without CAP_NET_RAW.
 #
 # The host needs Docker before this role (docker), and the cache servers'
 # file a repo slot reads (turbo_cache). The role opens no port: the runner
@@ -63,14 +81,15 @@ actions_runners_repo: ""
 # organisation can use what registers here.
 actions_runners_runner_group: Default
 
-# The slots, by kind: `repo: { count: 2 }` is the units ci-runner@repo-1 and
-# ci-runner@repo-2, each registering with the label ci-repo. `memory` is the
-# limit of one slot's container, as `docker run --memory` takes it; under it
+# The slots, by kind: `repo: { count: 2, memory: 8g }` is the units
+# ci-runner@repo-1 and ci-runner@repo-2, each registering with the label
+# ci-repo. `memory` is the limit of one slot's container, as `docker run --memory` takes it; under it
 # a job is killed rather than the host starved, and it covers everything the
-# job starts, a browser and a test database included. Empty, or left out, is
-# no limit. A kind with count 0, or dropped, stops and disables its units.
-# The sum of count × memory is the host's to afford. Any other key, a size of
-# earlier slots among them, fails the run before it changes anything.
+# job starts, a browser and a test database included; empty is no limit.
+# Both keys are required. A kind with count 0, or dropped, stops and disables
+# its units. The sum of count × memory is the host's to afford. Any other
+# kind, a size of earlier slots among them, a kind without count or memory,
+# and any other key of a kind fail the run before it changes anything.
 actions_runners_slots:
   repo: { count: 1, memory: 8g }
   delivery: { count: 1, memory: 2g }
@@ -169,8 +188,9 @@ actions_runners_metadata_addresses: [169.254.169.254, "fe80::a9fe:a9fe"]
 # without it the jobs read the CI vault with the service account the
 # workflows hand them, which serves any number of hosts, whereas whether one
 # Connect server's credentials serve several hosts at once is untried. With
-# it every slot, a repo slot too, holds a token that reads whatever the
-# Connect server's vault holds.
+# it every slot of both kinds holds a token that reads whatever the Connect
+# server's vault holds: a repo slot, which runs a repo's own code, then reads
+# the deploy key too, which the CI vault holds for the delivery jobs.
 actions_runners_connect: false
 actions_runners_connect_credentials: ""
 actions_runners_connect_token: ""

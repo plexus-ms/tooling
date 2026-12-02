@@ -2,13 +2,31 @@
 # The provider's metadata addresses closed to every sender on the host but
 # cloud-init's units (defaults: actions_runners_metadata_addresses). A table
 # of its own, a fragment of the host firewall, so that nftables.service loads
-# it at boot, before cloud-init's first unit starts (the drop-in below), and
-# every load replaces it whole. Its set holds the cgroups of the units whose
-# names begin with `cloud-`; systemd adds each as the unit starts and removes
-# it as the unit ends (NFTSet=), and ignores a set it cannot fill, so a
-# cloud-init without the table runs as before. A socket in such a cgroup, or
-# below it, is matched at level 2 of the cgroup tree (system.slice/<unit>).
-# Runs after the firewall role, whose load empties the set.
+# it at boot, before cloud-init's first unit starts (the drop-in below). Its
+# set holds the cgroups of the units whose names begin with `cloud-`; systemd
+# adds each as the unit starts and removes it as the unit ends (NFTSet=), and
+# ignores a set it cannot fill, so a cloud-init without the table runs as
+# before. A socket in such a cgroup, or below it, is matched at level 2 of
+# the cgroup tree (system.slice/<unit>). The rule covers what passes
+# netfilter: a raw socket (AF_PACKET) on the host passes no hook on its way
+# out, which is why a slot's container holds no capability (ci-runner-slot).
+#
+# systemd only adds and removes elements; the set must outlive every load of
+# the ruleset, since an emptied set is filled again by nothing but
+# `systemctl daemon-reload` (systemd.resource-control(5), NFTSet=):
+#
+#   nft -f /etc/nftables.conf     what the firewall's tasks and
+#   systemctl reload nftables     ExecReload run: the fragment declares the
+#                                 table and the set, which keeps the set and
+#                                 its elements, and replaces the rules of its
+#                                 two chains, all in the one transaction
+#   systemctl restart nftables    ExecStop flushes the whole ruleset first:
+#   a boot                        before ExecStart loads it again, the
+#                                 drop-in's ExecStartPre makes the set and
+#                                 puts the running units of cloud-init into
+#                                 it (files/ci-metadata-set), so the rule
+#                                 never loads before the set is full
+
 - name: Write the metadata rule
   ansible.builtin.include_role:
     name: plexus.host.firewall
@@ -16,26 +34,54 @@
   vars:
     firewall_fragment_name: ci-metadata
     firewall_fragment_rules: |
-      table inet ci_metadata
-      delete table inet ci_metadata
+      # Declared, not replaced: the set keeps its elements across a load.
       table inet ci_metadata {
           set cloud_init {
               type cgroupsv2
           }
           chain output {
               type filter hook output priority filter; policy accept;
-      {% for address in actions_runners_metadata_addresses %}
-              {{ 'ip6' if ':' in address else 'ip' }} daddr {{ address }} socket cgroupv2 level 2 @cloud_init accept
-              {{ 'ip6' if ':' in address else 'ip' }} daddr {{ address }} drop
-      {% endfor %}
           }
           chain forward {
               type filter hook forward priority filter; policy accept;
-      {% for address in actions_runners_metadata_addresses %}
-              {{ 'ip6' if ':' in address else 'ip' }} daddr {{ address }} drop
-      {% endfor %}
           }
       }
+      flush chain inet ci_metadata output
+      flush chain inet ci_metadata forward
+      {% for address in actions_runners_metadata_addresses %}
+      {% set family = 'ip6' if ':' in address else 'ip' %}
+      add rule inet ci_metadata output {{ family }} daddr {{ address }} socket cgroupv2 level 2 @cloud_init accept
+      add rule inet ci_metadata output {{ family }} daddr {{ address }} drop
+      add rule inet ci_metadata forward {{ family }} daddr {{ address }} drop
+      {% endfor %}
+
+- name: Install what fills the set before a load
+  ansible.builtin.copy:
+    src: ci-metadata-set
+    dest: /usr/local/sbin/ci-metadata-set
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the drop-in directory of nftables
+  ansible.builtin.file:
+    path: /etc/systemd/system/nftables.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Fill the set before every start of nftables
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/nftables.service.d/ci-metadata.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Written by plexus.ci.actions_runners: a restart flushes the ruleset,
+      # so the set is made and filled before the rules load again.
+      [Service]
+      ExecStartPre=-/usr/local/sbin/ci-metadata-set
 
 # A prefix drop-in, which systemd applies to every unit named cloud-*.service.
 - name: Create the drop-in directory of cloud-init's units
@@ -61,9 +107,9 @@
       [Service]
       NFTSet=cgroup:inet:ci_metadata:cloud_init
 
-# On every run, not from a handler: a reload puts the units running now
-# into the set, the one that runs this playbook on a first boot among them,
-# after the load above emptied it.
+# On every run, not from a handler: systemd reads both drop-ins, and puts
+# the units running now into the set, the one that runs this playbook on a
+# first boot among them, which started before the drop-in existed.
 - name: Fill the set with the running units of cloud-init
   ansible.builtin.systemd_service:
     daemon_reload: true

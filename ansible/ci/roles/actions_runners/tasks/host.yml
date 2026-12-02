@@ -31,6 +31,23 @@
       `{ count: <n>, memory: <limit> }`, e.g. `repo: { count: 2, memory: 8g }`.
     quiet: true
 
+# A kind without count would carry no slot and pass: a typo is refused here.
+- name: Require each kind's count and memory, and no other key
+  ansible.builtin.assert:
+    that: actions_runners_slot_problems | default('', true) | trim | length == 0
+    fail_msg: >-
+      actions_runners_slots: {{ actions_runners_slot_problems | default('', true) | trim }} a kind takes count,
+      a whole number, and memory, a limit or empty for none, e.g. `repo: { count: 2, memory: 8g }`.
+    quiet: true
+  vars:
+    actions_runners_slot_problems: >-
+      {% for kind, slot in actions_runners_slots.items() %}
+      {% for key in ['count', 'memory'] if key not in slot %}{{ kind }} has no {{ key }};{% endfor %}
+      {% for key in slot if key not in ['count', 'memory'] %}{{ kind }}.{{ key }} is no key of a kind;{% endfor %}
+      {% if slot.count is defined and (slot.count is not integer or slot.count is boolean or slot.count < 0) %}{{ kind }}.count is no whole number;{% endif %}
+      {% if slot.memory is defined and slot.memory is not string %}{{ kind }}.memory is no limit;{% endif %}
+      {% endfor %}
+
 - name: Read the account and the group that have the image's uid
   ansible.builtin.command:
     cmd: getent {{ item }} {{ actions_runners_runner_uid }}

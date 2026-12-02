@@ -3,10 +3,14 @@
 # ci-runner@.service). Managed by Ansible (actions_runners). Every kind gets
 # the same container of the environment image (files/ci-runner): the host's
 # network (the cache servers, the BuildKit service and the Connect server on
-# localhost, the overlay's names), no Docker socket, no privileges, since no
-# job needs a Docker daemon. The kind is the part of the slot's name before
-# the last dash and decides the memory limit and what else the container
-# holds:
+# localhost, the overlay's names), no Docker socket, since no job needs a
+# Docker daemon, and no capability (--cap-drop ALL): the runner, a job's
+# steps and buildx against the BuildKit service need none, and without
+# CAP_NET_RAW no process in it opens a raw socket, which on the host's
+# network would pass the metadata rule, a netfilter rule, unseen; sudo,
+# which the image grants, fails here. The kind is the part of the slot's
+# name before the last dash and decides the memory limit and what else the
+# container holds:
 #
 #   repo       the caches bind-mounted from CACHE_DIR: the pnpm store, and
 #              the directories of executables a job installs and a later job
@@ -45,7 +49,7 @@ MEMORY=
 . "/etc/ci-runner/kind-$kind.env"
 
 home=/home/runner
-set -- --rm --init --name "ci-runner-$instance" --network host \
+set -- --rm --init --name "ci-runner-$instance" --network host --cap-drop ALL \
   --env-file "/run/ci-runner/$instance.env"
 if [ "$kind" = repo ]; then
   set -- "$@" \
