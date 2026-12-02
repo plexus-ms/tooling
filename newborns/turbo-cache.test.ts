@@ -10,7 +10,7 @@
 //
 // By default both servers run as units of the template ci-turbo-cache@, on the
 // host's loopback alone, each with a token the host generated; their files are
-// root's alone, the servers run as no user of the host, and the file a slot is
+// root's alone, each server runs as a user of its own, and the file a slot is
 // handed holds the two addresses and tokens and no bucket key. A second run
 // changes nothing and keeps the tokens. With turbo_cache_overlay the servers
 // listen on every address with the fixed tokens of the run's environment, and
@@ -256,8 +256,13 @@ describe('a runner host’s two cache servers', () => {
     assert.equal(await statusOnHost(8586, trusted), '200');
     assert.equal(await statusOnHost(8585, trusted), '401');
     assert.equal(await statusOnHost(8586, shared), '401');
-    // A server runs as no user of the host's own, and root least of all.
-    for (const pid of await mainPids()) assert.notEqual((await onHost('stat', '-c', '%u', `/proc/${pid}`)).trim(), '0');
+    // Each server runs as a user of its own, no user of the host's and root least of all, so that the shared one
+    // cannot read the trusted one's keys.
+    const users = await Promise.all(
+      (await mainPids()).map(async (pid) => (await onHost('stat', '-c', '%u', `/proc/${pid}`)).trim()),
+    );
+    assert.ok(!users.includes('0'), `${users}`);
+    assert.notEqual(users[0], users[1]);
   });
 
   test('a second run changes nothing: the same tokens, the servers not restarted', async () => {
