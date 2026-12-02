@@ -30,6 +30,19 @@ const VARS_DIRS = ['group_vars', 'host_vars'];
 /** The environment a record without one is in. */
 export const DEFAULT_ENVIRONMENT = 'production';
 
+/**
+ * The environment a run deploys into (§ 3 PLX-Delivery): `given` when the
+ * caller stands in for an environment branch, else main is production and
+ * develop is staging, on a push or a run by hand; anything else, a pull
+ * request among it, deploys nowhere (the empty string). The one place the
+ * rule is written, for `plx` and `plx-ci`.
+ */
+export function environmentOf(event: string, ref: string, given = ''): string {
+  if (given) return given;
+  if (event !== 'push' && event !== 'workflow_dispatch') return '';
+  return ref === 'main' ? DEFAULT_ENVIRONMENT : ref === 'develop' ? 'staging' : '';
+}
+
 /** App name → environment → deploy target. */
 export type DeployTargets = Record<string, Record<string, string>>;
 

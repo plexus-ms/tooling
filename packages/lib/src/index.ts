@@ -57,6 +57,7 @@ export {
   deployLegs,
   deploymentSlug,
   type EnvironmentTargets,
+  environmentOf,
   type InventoryFile,
   parseInventoryFile,
   readDeployTargets,
