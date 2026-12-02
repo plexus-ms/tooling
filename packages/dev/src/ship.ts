@@ -8,11 +8,13 @@
 //   still yielding the citable index tooling was tagged with, and no
 //   bookkeeping left to write in a repo already tagged)
 //   → phase one: tooling's bookkeeping (galaxy versions, the Plexus-versioned
-//     packages' manifests, the runner image pin, its own workflow refs, the
-//     citable index read from the compendium), commit, tag, push, GitHub
-//     release — which locks the tag and runs tooling's release workflow
+//     packages' manifests, the runner image's tag, the plx and plx-ci pins of
+//     every `mise.toml` and the reusable-workflow refs of every `.yml` and
+//     `.yaml` outside `templates/`, the citable index read from the
+//     compendium), commit, tag, push, GitHub release — which locks the tag and
+//     runs tooling's release workflow
 //   → wait until the packages are on npm at the Plexus version
-//   → phase two: the compendium's bookkeeping (plx pin, workflow refs, the
+//   → phase two: the compendium's bookkeeping (the same pins and refs, the
 //     map's version and timestamp), commit, tag, push, release
 //
 // and there it ends. Cutting a version and a repo taking it are separate events

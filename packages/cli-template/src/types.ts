@@ -164,6 +164,8 @@ export interface RenderResult {
   readonly answers: Answers;
   /** The names of given answers that no template owns or reads. */
   readonly unused: readonly string[];
+  /** The names of the variables the caller passed that no template's file text or name uses. */
+  readonly unusedVariables: readonly string[];
   /** Every path of `tree`, with its owner and policy. */
   readonly files: ReadonlyMap<string, Origin>;
   /** In the order the templates were given, each template's in its manifest's order. */

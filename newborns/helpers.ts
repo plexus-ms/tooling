@@ -252,9 +252,9 @@ interface World {
 let world: World | undefined;
 
 /**
- * The version of the packages this workspace publishes, and a newborn's plx
- * pin with it; throws, saying which, if one differs, since a newborn would
- * then pin a plx this workspace does not serve.
+ * The version of the packages this workspace publishes; throws, saying which,
+ * if one differs, since a newborn, which pins the version of the plx that
+ * creates it, would then pin a plx this workspace does not serve.
  */
 export function builtVersion(workspace = WORKSPACE): string {
   const versions = PUBLISHED.map((name) => {

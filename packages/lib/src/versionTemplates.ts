@@ -88,6 +88,7 @@ export async function templatesOf(ctx: Context, version: string, options: Versio
   }
   return {
     root: fetched.templates,
+    version,
     render: renderBy(ctx, version, fetched, join(options.scratch, `${version}-renders`)),
   };
 }

@@ -714,7 +714,7 @@ async function templateFacts(
   }
   return {
     templates: await bundledTemplates(),
-    ...(root
+    ...(root?.version
       ? {
           rootAnswers: await resolvedAnswers(
             templatesRoot(),

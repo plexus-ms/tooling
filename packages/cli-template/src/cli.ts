@@ -5,12 +5,19 @@
 //
 // An update by hand, in three commands. A directory `project` was rendered
 // from version 1 of the templates, and its owner has edited it since. Version
-// 1 of the templates is in `v1/`, version 2 in `v2/`, and `answers.json`
-// holds the answers the project was rendered with:
+// 1 of the templates is in `v1/`, version 2 in `v2/`, and `old.json` holds the
+// answers the project was rendered with:
 //
-//   plx-template render --answers answers.json old v1/basket v1/shelf
-//   plx-template render --answers answers.json new v2/basket v2/shelf
+//   plx-template render --answers old.json old v1/basket v1/shelf
+//   plx-template render --answers new.json new v2/basket v2/shelf
 //   plx-template merge old new project
+//
+// `new.json` is `old.json` with what changed between the versions. Where a
+// template reads a variable, a name that starts with `_`, each render is given
+// the one of its own side, in its own answers file: the templates that Plexus
+// ships read `_plexus_version`, so `old.json` holds the version the project is
+// on and `new.json` the version it takes, and each render fails, naming the
+// variable, where its file lacks one. The engine attaches no meaning to the name.
 //
 // The first two write the two renders, `old` and `new`, which must not exist
 // yet or be empty; the third changes `project` and prints what it did to each
@@ -88,7 +95,7 @@
 // applied; the report is not printed then, since it would claim the rest.
 //
 // Standard output carries only JSON, messages for people go to standard error.
-//   render prints { answers, unused, files, birth, errors }: the core's result
+//   render prints { answers, unused, unusedVariables, files, birth, errors }: the core's result
 //          without the tree, `files` and `answers` by name. `files` maps each
 //          path, an empty directory too, to { template, policy }; `birth` lists
 //          { template, command } as the templates declare them. `errors` is
@@ -171,12 +178,18 @@ parent of \`.\` or of a temporary directory, and an existing one is overwritten.
                       standard input. Without it there are none: the command
                       never asks.
                       A name that starts with _ is no answer but a variable
-                      every template sees, as the core's render takes them
-                      (render.ts); it is listed nowhere in the output.
+                      every template sees (render.ts). A template that uses
+                      one needs it given, as a non-empty string, in the
+                      answers of each render: the templates of Plexus use
+                      _plexus_version, the version they are rendered at, so a
+                      project's old render and new render are given the two
+                      versions. A variable no template uses is listed in
+                      \`unusedVariables\`.
 
 Standard output is one JSON object:
   answers   the resolved answers, defaults of new questions included
   unused    the names of given answers no template owns or reads
+  unusedVariables  the names of variables no template uses
   files     each rendered path with its template and policy
   birth     the birth commands the templates declare, never run: { template, command }
   errors    every error: { message, template?, path?, question?, other? }
@@ -268,6 +281,7 @@ function renderJson(result: RenderResult | undefined, errors: readonly RenderErr
   return {
     answers: result?.answers ?? {},
     unused: result?.unused ?? [],
+    unusedVariables: result?.unusedVariables ?? [],
     files: Object.fromEntries(result?.files ?? []),
     birth: result?.birth ?? [],
     errors,

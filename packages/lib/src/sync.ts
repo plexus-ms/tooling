@@ -92,8 +92,8 @@ export interface Templates {
   readonly root: string;
   /** Renders the templates below the root; default: this plx's engine. */
   readonly render?: RenderTemplates;
-  /** The Plexus version these templates are rendered at, which this plx's engine passes them; none where `render` brings its own. */
-  readonly version?: string;
+  /** The Plexus version these templates are rendered at, which this plx's engine passes them. */
+  readonly version: string;
 }
 
 /** The templates of each side. */
@@ -197,20 +197,15 @@ async function renderSource(
   return { tree: result.tree, policies: result.files, answers: result.answers };
 }
 
-/**
- * The merge of each of `sites` into the repo at `repo`, as the header says;
- * `templates` is the root of templates both sides are rendered from, or each
- * side's own.
- */
+/** The merge of each of `sites` into the repo at `repo`, as the header says; `sides` holds the templates each side is rendered from. */
 export async function planSync(
   ctx: Context,
   repo: string,
-  templates: string | TemplateSides,
+  sides: TemplateSides,
   sites: readonly SiteSides[],
   options: SyncOptions = {},
 ): Promise<SyncPlan> {
   const { planMerge } = await engine();
-  const sides = typeof templates === 'string' ? { old: { root: templates }, new: { root: templates } } : templates;
   const labels = options.labels ?? { old: 'old side', new: 'new side' };
   const errors = new Errors();
   const rendered: { site: SiteSides; old: Rendered; new: Rendered; given: Answers }[] = [];
@@ -335,13 +330,7 @@ async function doubledKeys(
  * them: what a nested site reads of the root. A render that fails gives the
  * given answers alone; the error is the plan's to report.
  */
-export async function resolvedAnswers(root: string, source: Source, version?: string): Promise<Answers> {
-  const side = await renderSource(
-    { root, ...(version === undefined ? {} : { version }) },
-    '.',
-    source,
-    '',
-    new Errors(),
-  );
+export async function resolvedAnswers(root: string, source: Source, version: string): Promise<Answers> {
+  const side = await renderSource({ root, version }, '.', source, '', new Errors());
   return { ...source.answers, ...side?.answers };
 }

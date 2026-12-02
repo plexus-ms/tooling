@@ -13,5 +13,4 @@ export const engine = () => import('@plexus-ms/cli-template');
  * the version of the plx that renders (new, apply) or of the templates (update).
  * It is in no marker and no template's manifest.
  */
-export const versionVariables = (version: string | undefined): Record<string, string> =>
-  version === undefined ? {} : { _plexus_version: version };
+export const versionVariables = (version: string): Record<string, string> => ({ _plexus_version: version });
