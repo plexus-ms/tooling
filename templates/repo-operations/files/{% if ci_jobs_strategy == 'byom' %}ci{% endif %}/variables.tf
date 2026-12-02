@@ -12,21 +12,46 @@ locals {
 }
 
 variable "defaults" {
-  description = "The tenant's usual values, taken by a host that names none of its own: every attribute, and no other key."
+  description = "The tenant's usual values, taken by a host that names none of its own: every attribute, and no other key, and none null."
   type        = any
 
   validation {
-    condition     = length(setsubtract(keys(var.defaults), local.attributes)) == 0 && length(setsubtract(local.attributes, keys(var.defaults))) == 0
-    error_message = "defaults holds exactly the attributes ${join(", ", local.attributes)}; unknown: [${join(", ", setsubtract(keys(var.defaults), local.attributes))}], missing: [${join(", ", setsubtract(local.attributes, keys(var.defaults)))}]."
+    condition     = can(keys(var.defaults))
+    error_message = "defaults is an object of the attributes ${join(", ", local.attributes)}, not a list or a single value."
+  }
+
+  validation {
+    condition     = can(keys(var.defaults)) ? length(setsubtract(keys(var.defaults), local.attributes)) == 0 && length(setsubtract(local.attributes, keys(var.defaults))) == 0 : true
+    error_message = "defaults holds exactly the attributes ${join(", ", local.attributes)}; unknown: [${join(", ", try(setsubtract(keys(var.defaults), local.attributes), []))}], missing: [${join(", ", try(setsubtract(local.attributes, keys(var.defaults)), []))}]."
+  }
+
+  validation {
+    condition     = can(keys(var.defaults)) ? length([for key, value in var.defaults : key if value == null]) == 0 : true
+    error_message = "defaults holds no null: ${join(", ", try([for key, value in var.defaults : "defaults.${key} is null" if value == null], []))}."
   }
 }
 
 variable "hosts" {
-  description = "The runner hosts that exist, by name; each entry may set any attribute of defaults for itself, and no other key."
+  description = "The runner hosts that exist, by name; each entry may set any attribute of defaults for itself, and no other key, and none null."
   type        = any
 
   validation {
-    condition     = alltrue([for name, host in var.hosts : length(setsubtract(keys(host), local.attributes)) == 0])
-    error_message = "A host sets only attributes of defaults (${join(", ", local.attributes)}); unknown: [${join(", ", flatten([for name, host in var.hosts : [for key in setsubtract(keys(host), local.attributes) : "${name}.${key}"]]))}]."
+    condition     = can(keys(var.hosts))
+    error_message = "hosts is an object of host names to objects, not a list or a single value: hosts is an object of host names, not a list."
+  }
+
+  validation {
+    condition     = can(keys(var.hosts)) ? alltrue([for host in values(var.hosts) : can(keys(host))]) : true
+    error_message = "Each host is an object of attributes of defaults; not an object: [${join(", ", try([for name, host in var.hosts : name if !can(keys(host))], []))}]."
+  }
+
+  validation {
+    condition     = (can(keys(var.hosts)) ? alltrue([for host in values(var.hosts) : can(keys(host))]) : false) ? alltrue([for host in values(var.hosts) : length(setsubtract(keys(host), local.attributes)) == 0]) : true
+    error_message = "A host sets only attributes of defaults (${join(", ", local.attributes)}); unknown: [${join(", ", try(flatten([for name, host in var.hosts : [for key in setsubtract(keys(host), local.attributes) : "${name}.${key}"]]), []))}]."
+  }
+
+  validation {
+    condition     = (can(keys(var.hosts)) ? alltrue([for host in values(var.hosts) : can(keys(host))]) : false) ? alltrue([for host in values(var.hosts) : length([for key, value in host : key if value == null]) == 0]) : true
+    error_message = "A host leaves an attribute out to take the default, and sets none to null: ${join(", ", try(flatten([for name, host in var.hosts : [for key, value in host : "${name}.${key} is null" if value == null]]), []))}."
   }
 }
