@@ -5,7 +5,7 @@
 // needs the network (`mise install`, the collections).
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { after, before, test } from 'node:test';
 import { born, close, mise, open, pass, tryRun } from './helpers.ts';
 
@@ -26,8 +26,8 @@ const SHAPES: [string, Record<string, string>][] = [
 
 /**
  * The version a newborn names is the one this workspace builds, which is no release that holds the module, so the
- * source of the module call is pointed at this checkout's module, in the newborn only (Terraform's documentation
- * names no way to override a module's source, so the line is rewritten).
+ * source of the module call is pointed at this checkout's module, in the newborn only (a relative path, which Terraform takes as a local module; the
+ * documentation of override files names no module's source, so the line is rewritten).
  */
 const WORKSPACE = join(import.meta.dirname, '..');
 function pointAtCheckout(dir: string): void {
@@ -35,7 +35,7 @@ function pointAtCheckout(dir: string): void {
   const text = readFileSync(file, 'utf8');
   const pointed = text.replace(
     /"git::https:\/\/github\.com\/plexus-ms\/tooling\.git\/\/terraform\/hcloud_ci_runner_host\?ref=[^"]+"/,
-    `"${join(WORKSPACE, 'terraform', 'hcloud_ci_runner_host')}"`,
+    `"${relative(join(dir, 'ci'), join(WORKSPACE, 'terraform', 'hcloud_ci_runner_host'))}"`,
   );
   assert.notEqual(pointed, text, 'the module call names the git source');
   writeFileSync(file, pointed);
@@ -67,7 +67,7 @@ for (const [name, answers] of SHAPES)
     }
   });
 
-/** An `op` that resolves the pointers of an env file to stand-ins, in the environment of the command only: `op run --env-file F -- cmd`. */
+/** An `op` that resolves the pointers of an env file to stand-ins of the 64 characters the provider's token must have, in the environment of the command only: `op run --env-file F -- cmd`. */
 function standIn(dir: string): string {
   mkdirSync(dir, { recursive: true });
   const file = join(dir, 'op');
@@ -82,10 +82,10 @@ done
 shift
 while IFS= read -r line; do
   case $line in
-    '' | #*) ;;
+    '' | [#]*) ;;
     *=*)
       value=\${line#*=}
-      case $value in op://*) value=stand-in-\${value#op://}; value=\${value////-} ;; esac
+      case $value in op://*) value=$(printf "%-64s" "stand-in-\${value#op://}" | tr " /" "x-") ;; esac
       export "\${line%%=*}=$value" ;;
   esac
 done <"$envfile"
@@ -130,7 +130,7 @@ test('the task ci-hosts runs Terraform in ci/ with the pointers resolved for it 
     '-input=false',
   );
   assert.ok(plan.ok, plan.output);
-  assert.match(plan.output, /No changes/);
+  assert.match(plan.output, /hosts = \{\}[\s\S]*without changing any real infrastructure/);
   for (const stand of ['stand-in-acme-hcloud-credential', 'stand-in-acme-ci-host-credential'])
     assert.deepEqual(holding(dir, stand), [], `${stand} reaches no file`);
   // A second host is an entry, and the root still validates.
