@@ -35,7 +35,7 @@ test('help lists the global options', () => {
 test('the universal commands take --strategy, and hybrid holds the instances’ three', () => {
   const program = buildProgram();
   const names = program.commands.map((c) => c.name());
-  assert.deepEqual(names, ['plan', 'publish', 'image', 'display-versions', 'tag-display-version', 'hybrid']);
+  assert.deepEqual(names, ['setup', 'plan', 'publish', 'image', 'display-versions', 'tag-display-version', 'hybrid']);
   for (const name of ['plan']) {
     const command = program.commands.find((c) => c.name() === name);
     assert.ok(

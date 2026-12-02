@@ -67,9 +67,15 @@ test('the answers of a plain app repo are the questions’ defaults', async () =
     private_packages_scope: '',
     ci_strategy: 'github',
     ci_overlay: 'none',
+    ci_service_account: true,
     display_versions: false,
     postgres: '',
   });
+});
+
+test('an app repo is asked whether its jobs are handed the service account token, a package repo is not', async () => {
+  assert.equal((await render({ ci_service_account: false })).answers.ci_service_account, false);
+  assert.ok(!('ci_service_account' in (await render({ publishes_packages: true })).answers));
 });
 
 test('a package repo is asked where it publishes', async () => {

@@ -28,6 +28,9 @@ export const zoneOf = (env: NodeJS.ProcessEnv = process.env): string => env.ZONE
 
 export const exoOf = (ctx: Context, env: NodeJS.ProcessEnv = process.env): Exo => new Exo(ctx, zoneOf(env));
 
+/** The owner of a repo, `<owner>/<repo>`. */
+export const ownerOf = (repo: string): string => repo.split('/')[0] ?? repo;
+
 /** The runner client when RUNNER_TOKEN is set, else undefined. */
 export function githubOf(ctx: Context, env: NodeJS.ProcessEnv = process.env): GitHubRunners | undefined {
   return env.RUNNER_TOKEN ? new GitHubRunners(ctx, need('GITHUB_REPOSITORY', env), env.RUNNER_TOKEN) : undefined;
