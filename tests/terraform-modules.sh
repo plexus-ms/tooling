@@ -2,8 +2,9 @@
 # The Terraform modules under terraform/ that carry tests (tests/*.tftest.hcl),
 # held to the repo's checks by `mise check` and `mise test`:
 #
-#   tests/terraform-modules.sh check    terraform fmt -check, then init and
-#                                       validate, in each such module
+#   tests/terraform-modules.sh check    terraform fmt -check, then validate
+#                                       (after init, where the module is not
+#                                       set up), in each such module
 #   tests/terraform-modules.sh test     terraform test in each, which fails
 #                                       when no module has tests
 #   tests/terraform-modules.sh offline  check and test again with every
@@ -11,9 +12,10 @@
 #                                       which holds that a module already set
 #                                       up needs no network
 #
-# No provider is configured with a token and nothing is created: the tests mock
-# the providers, and init only fetches their schemas, from the registry, into a
-# plugin cache that every module and run shares.
+# No provider is configured with a token and nothing is created: the tests
+# mock the providers, and init only fetches their schemas, from the registry,
+# into a plugin cache that every module and run shares. Init runs only where
+# a module is not set up already.
 set -eu
 cd "$(dirname "$0")/.."
 export TF_IN_AUTOMATION=1
@@ -34,15 +36,22 @@ for dir in terraform/*/; do
 done
 [ -n "$modules" ] || { echo "terraform-modules: no module under terraform/ has tests" >&2; exit 1; }
 
+# init needs the registry; a module that validates is set up already for its
+# providers, its lock file and its modules, and is left alone.
+setup() {
+  terraform -chdir="$1" validate -no-color >/dev/null 2>&1 ||
+    terraform -chdir="$1" init -backend=false -input=false >/dev/null
+}
+
 for module in $modules; do
   case ${1:-} in
     check)
       terraform fmt -check -recursive -diff "$module"
-      terraform -chdir="$module" init -backend=false -input=false >/dev/null
+      setup "$module"
       terraform -chdir="$module" validate
       ;;
     test)
-      terraform -chdir="$module" init -backend=false -input=false >/dev/null
+      setup "$module"
       terraform -chdir="$module" test
       ;;
     *)
