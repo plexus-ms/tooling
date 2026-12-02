@@ -36,6 +36,9 @@ questions:
     type: str
     when: false
     default: "{{ 'byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy }}"
+    # A person's value would be a second override beside the repo variable CI_STRATEGY, the only one (§ 7.1), so any
+    # value but the default is refused.
+    validator: "{% if ci_jobs_strategy != ('byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy) %}follows ci_strategy and is never answered{% endif %}"
 
   ci_overlay:
     type: str
