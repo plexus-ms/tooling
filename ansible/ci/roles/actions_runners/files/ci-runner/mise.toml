@@ -12,10 +12,9 @@
 "npm:@plexus-ms/cli-ci" = { version = "0.134.1", allow_low_downloads = true }
 # The vault's CLI, which load-secrets-action uses where it finds one.
 "aqua:1password/cli" = "2.42.0"
-# What jobs installed for themselves: gh for plx-update, crane for
-# the forge's registry, exo for the hybrid strategy's instances.
+# What jobs installed for themselves: gh for plx-update, exo for the hybrid
+# strategy's instances.
 gh = "2.106.0"
-crane = "0.22.1"
 "github:exoscale/cli" = { version = "1.103.2", bin = "exo" }
 
 [settings]

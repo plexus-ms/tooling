@@ -20,9 +20,8 @@
 #                    into ~/.cache/node/corepack
 #   mise             and, from mise.toml beside this file (mise's system
 #                    config), plx-ci at the Plexus version, the vault's CLI,
-#                    gh, crane and exo, tools jobs installed for
-#                    themselves; ci-mise-install beside it is a job's
-#                    mise-action here
+#                    gh and exo, tools jobs installed for themselves;
+#                    ci-mise-install beside it is a job's mise-action here
 #   docker's client  with buildx, for an image build against a BuildKit
 #                    elsewhere; no daemon, since no job here needs one
 #   packages         git for actions/checkout, jq, unzip, zstd for the cache
