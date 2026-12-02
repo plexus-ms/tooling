@@ -674,7 +674,7 @@ test('dry run previews both phases and the consumers in scratch clones, and chan
     assert.ok(has(out, `✓ merged clean: ${site}`), `${site} merged clean`);
   assert.ok(has(out, '[dry-run] clean template-owned.txt'), 'preview shows the template-owned change');
   assert.ok(
-    has(out, '[dry-run] clean version-guard.txt'),
+    has(out, '[dry-run] added version-guard.txt'),
     'the preview renders the checkout at the version being cut, which the guard file checks',
   );
   assert.ok(
