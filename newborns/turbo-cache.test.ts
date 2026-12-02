@@ -12,9 +12,10 @@
 // host's loopback alone, each with a token the host generated; their files are
 // root's alone, each server runs as a user of its own, and the file a slot is
 // handed holds the two addresses and tokens and no bucket key. A second run
-// changes nothing and keeps the tokens. With turbo_cache_overlay the servers
-// listen on every address with the fixed tokens of the run's environment, and
-// the firewall admits them from the overlay's interface and from no other.
+// changes nothing and keeps the tokens. No run prints a bucket key or a token,
+// at -vvv either. With turbo_cache_overlay the servers listen on every address
+// with the fixed tokens of the run's environment, and the firewall admits them
+// from the overlay's interface and from no other.
 //
 // Then a newborn app repo whose answer turbo_cache_host names that host by its
 // overlay address. `mise run check` in one clone writes the shared bucket, and
@@ -141,8 +142,8 @@ after(async () => {
   await close();
 });
 
-/** One run of the role and the firewall on the runner host, with `vars` and the run's environment `env`. */
-async function play(vars: Record<string, unknown> = {}, env: Record<string, string> = {}) {
+/** One run of the role and the firewall on the runner host, with `vars`, the run's environment `env`, and `args`. */
+async function play(vars: Record<string, unknown> = {}, env: Record<string, string> = {}, args: string[] = []) {
   const environment = {
     ANSIBLE_COLLECTIONS_PATH: '/collections',
     ANSIBLE_NOCOLOR: '1',
@@ -163,6 +164,7 @@ async function play(vars: Record<string, unknown> = {}, env: Record<string, stri
     '/play/site.yml',
     '-e',
     JSON.stringify({ turbo_cache_owner: 'acme', ...vars }),
+    ...args,
   );
   const changed = Number(/localhost\s*:\s*ok=\d+\s+changed=(\d+)/.exec(output)?.[1] ?? Number.NaN);
   return { output, changed };
@@ -203,6 +205,24 @@ const statusOnHost = async (port: number, token: string) =>
     )
   ).trim();
 
+/** A bucket key per bucket, each of its own, which the S3 stand-in takes none of: the servers start with them all the same. */
+const OTHER_KEYS = {
+  CI_TURBO_SHARED_ACCESS_KEY: 'shared-access-not-real',
+  CI_TURBO_SHARED_SECRET_KEY: 'shared-secret-not-real',
+  CI_TURBO_TRUSTED_ACCESS_KEY: 'trusted-access-not-real',
+  CI_TURBO_TRUSTED_SECRET_KEY: 'trusted-secret-not-real',
+};
+
+/** The secrets of `named` that a playbook run's output holds, by name. */
+const leaked = (output: string, named: Record<string, string>) =>
+  Object.entries(named)
+    .filter(([, secret]) => output.includes(secret))
+    .map(([name]) => name);
+
+/** Whether a run restarted the servers. */
+const restarted = (output: string) =>
+  /RUNNING HANDLER \[plexus\.ci\.turbo_cache : Restart the cache servers\]/.test(output);
+
 /** The main process of each server unit. */
 const mainPids = async () =>
   Promise.all(
@@ -212,6 +232,17 @@ const mainPids = async () =>
   );
 
 describe('a runner host’s two cache servers', () => {
+  test('at -vvv, a first run and a run that restarts the servers print no bucket key and no token', async () => {
+    const first = await play({}, OTHER_KEYS, ['-vvv']);
+    const slot = await slotEnv();
+    const generated = { shared: slot.PLX_TURBO_SHARED_TOKEN ?? '', trusted: slot.PLX_TURBO_TRUSTED_TOKEN ?? '' };
+    assert.deepEqual(leaked(first.output, { ...OTHER_KEYS, ...generated }), []);
+    // The keys the stand-in takes: every server file changes, and the servers restart.
+    const again = await play({}, {}, ['-vvv']);
+    assert.ok(restarted(again.output), 'the servers restarted');
+    assert.deepEqual(leaked(again.output, { ...OTHER_KEYS, KEY, SECRET, ...generated }), []);
+  });
+
   test('by default both run, on loopback alone, each with a token the host generated, from files only root reads', async () => {
     await play();
     assert.equal(
@@ -277,7 +308,13 @@ describe('a runner host’s two cache servers', () => {
   test('with turbo_cache_overlay, they listen on every address with the fixed tokens, admitted from the overlay alone', async () => {
     const overlay = { turbo_cache_overlay: true, turbo_cache_overlay_interface: overlayIf };
     const tokens = { CI_TURBO_SHARED_TOKEN: FIXED.shared, CI_TURBO_TRUSTED_TOKEN: FIXED.trusted };
-    await play(overlay, tokens);
+    // At -vvv neither the run that moves the servers onto the overlay nor one that changes their keys prints a secret.
+    const moved = await play(overlay, { ...tokens, ...OTHER_KEYS }, ['-vvv']);
+    assert.ok(restarted(moved.output), 'the servers restarted');
+    assert.deepEqual(leaked(moved.output, { ...OTHER_KEYS, ...tokens }), []);
+    const rekeyed = await play(overlay, tokens, ['-vvv']);
+    assert.ok(restarted(rekeyed.output), 'the servers restarted');
+    assert.deepEqual(leaked(rekeyed.output, { ...OTHER_KEYS, KEY, SECRET, ...tokens }), []);
     assert.deepEqual(await listeners(), ['0.0.0.0:8585', '0.0.0.0:8586']);
     const slot = await slotEnv();
     assert.equal(slot.PLX_TURBO_SHARED_TOKEN, FIXED.shared);
