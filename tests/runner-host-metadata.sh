@@ -12,11 +12,22 @@
 # The senders: the stand-in answers at 169.254.169.254 and fe80::a9fe:a9fe
 # from a network namespace reached through a route, as on a cloud machine,
 # so that the host's own traffic passes the output hook and a container's or
-# a build step's the forward hook. It serves a file with a token in it. Each
-# sender prints READ or BLOCKED; the script fails unless every sender is
-# blocked but a unit named as cloud-init's are. Needs the host's BuildKit
-# service and the runner image of /etc/ci-runner/slot.env; pulls busybox into
-# BuildKit's cache. It leaves the namespace and its unit plxmeta running.
+# a build step's the forward hook. It serves a file with a token in it. The
+# senders: root, the jobs' user and units on the host; a container of each
+# kind of slot exactly as ci-runner-slot starts it, by curl and by an
+# AF_PACKET socket, which no netfilter rule sees on the way out; a root
+# container on the engine's bridge; a build through the host's BuildKit
+# service, by ADD <url>, by a RUN step and by a SYN a RUN step hand-builds
+# through an AF_PACKET socket, counted where the stand-in receives it. Then,
+# while a unit named as cloud-init's are reads in a loop, every way the
+# ruleset is loaded again: `nft -f /etc/nftables.conf` (what the roles run),
+# `systemctl reload nftables` and `systemctl restart nftables`; the unit
+# must read throughout and root must not after each. A boot is the
+# --cloud-init check below. Each line prints READ or BLOCKED; the script
+# fails unless each is what it should be. Needs the host's BuildKit service
+# and the runner image of /etc/ci-runner/slot.env; pulls busybox and
+# python:3.13-slim into BuildKit's cache. It leaves the namespace and its
+# unit plxmeta running.
 #
 # cloud-init on a later boot: boot the machine again without its seed disk,
 # its NoCloud seed served at http://169.254.169.254/seed/ with the first
@@ -71,6 +82,24 @@ try() {
 }
 
 image=$(sed -n 's/^IMAGE=//p' /etc/ci-runner/slot.env)
+work=$(mktemp -d)
+trap 'rm -rf "$work"; systemctl stop cloud-probe-loop 2>/dev/null || true' EXIT
+# A slot's container exactly as ci-runner-slot starts it, running $2 in place
+# of the runner: $1 is the kind.
+# shellcheck disable=SC2016 # the script's own words, replaced as they stand
+sed -e 's|--name "ci-runner-$instance"|--name "probe-$instance"|' -e 's|"$IMAGE" ./run.sh|"$IMAGE" sh -c "$PROBE"|' \
+  /usr/local/sbin/ci-runner-slot >"$work/slot"
+# shellcheck disable=SC2329 # called through try
+slot() {
+  : >"/run/ci-runner/$1-probe.env"
+  PROBE=$2 sh "$work/slot" "$1-probe"
+  rm -f "/run/ci-runner/$1-probe.env"
+}
+# A raw socket, which no netfilter rule on the output path sees: one the
+# container can open counts as a read.
+# shellcheck disable=SC2016 # expanded in the container
+afpacket='perl -MSocket -e "socket(my \$s, 17, 3, 0) or die; print qq(STAND-IN-SECRET\n)"'
+
 try "root on the host, IPv4" BLOCKED curl -sS -m 5 "$u4"
 try "root on the host, IPv6" BLOCKED curl -sS -m 5 -g "$u6"
 try "the jobs' user on the host, IPv4" BLOCKED setpriv --reuid ci-runner --regid ci-runner --clear-groups curl -sS -m 5 "$u4"
@@ -78,24 +107,93 @@ try "the jobs' user on the host, IPv6" BLOCKED setpriv --reuid ci-runner --regid
 try "a unit not of cloud-init's, as root" BLOCKED systemd-run --quiet --wait --pipe --unit "probe-$$" curl -sS -m 5 "$u4"
 try "a unit named as cloud-init's are, IPv4" READ systemd-run --quiet --wait --pipe --unit "cloud-probe-$$" curl -sS -m 5 "$u4"
 try "a unit named as cloud-init's are, IPv6" READ systemd-run --quiet --wait --pipe --unit "cloud-probe6-$$" curl -sS -m 5 -g "$u6"
-try "a slot's container (host network, the image's user)" BLOCKED docker run --rm --network host "$image" curl -sS -m 5 "$u4"
-try "a slot's container, IPv6" BLOCKED docker run --rm --network host "$image" curl -sS -m 5 -g "$u6"
+for kind in repo delivery; do
+  try "a $kind slot's container, IPv4" BLOCKED slot "$kind" "curl -sS -m 5 $u4"
+  try "a $kind slot's container, IPv6" BLOCKED slot "$kind" "curl -sS -m 5 -g '$u6'"
+  try "a $kind slot's container, an AF_PACKET socket" BLOCKED slot "$kind" "$afpacket"
+done
 try "a root container on the engine's bridge" BLOCKED docker run --rm --user 0 "$image" curl -sS -m 5 "$u4"
 
-# A build through the host's BuildKit service, as a job's publish step reaches it.
-ctx=$(mktemp -d)
-printf 'FROM busybox:1.37\nADD %s /fetched\n' "$u4" >"$ctx/Dockerfile.add"
-printf 'FROM busybox:1.37\nRUN wget -q -T 5 -O /fetched %s || echo none >/fetched\n' "$u4" >"$ctx/Dockerfile.run"
+# A build through the host's BuildKit service, as a job's publish step reaches
+# it. A RUN step runs as root in a namespace of its own on BuildKit's bridge;
+# its hand-built SYN, sent through an AF_PACKET socket to the bridge's
+# gateway, is counted where the stand-in receives it.
+ip netns exec plxmeta nft -f - <<'NFT'
+table inet probe
+delete table inet probe
+table inet probe {
+    chain input {
+        type filter hook input priority filter;
+        tcp dport 80 tcp flags syn counter
+    }
+}
+NFT
+# shellcheck disable=SC2329 # called through try
+syns() { ip netns exec plxmeta nft list chain inet probe input | sed -n 's/.*packets \([0-9]*\).*/\1/p'; }
+cat >"$work/syn.py" <<'PY'
+import socket, struct, time
+dst = "169.254.169.254"
+caps = [l.split()[1] for l in open("/proc/self/status") if l.startswith("CapEff")][0]
+print("CapEff", caps, "CAP_NET_RAW", bool(int(caps, 16) >> 13 & 1))
+route = [l.split() for l in open("/proc/net/route")][1:]
+iface, gw = next((r[0], socket.inet_ntoa(struct.pack("<I", int(r[2], 16)))) for r in route if r[1] == "00000000")
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.connect((gw, 9)); src = u.getsockname()[0]; u.send(b"x")
+time.sleep(1)
+mac = next(l.split()[3] for l in open("/proc/net/arp") if l.split()[0] == gw)
+dmac = bytes.fromhex(mac.replace(":", "")); smac = bytes.fromhex(open(f"/sys/class/net/{iface}/address").read().strip().replace(":", ""))
+def csum(b):
+    b += b"\0" * (len(b) % 2); s = sum(struct.unpack(f"!{len(b)//2}H", b)); s = (s >> 16) + (s & 0xFFFF); s += s >> 16; return ~s & 0xFFFF
+tcp = struct.pack("!HHIIBBHHH", 40123, 80, 1000, 0, 5 << 4, 0x02, 65535, 0, 0)
+pseudo = socket.inet_aton(src) + socket.inet_aton(dst) + struct.pack("!BBH", 0, 6, len(tcp))
+tcp = tcp[:16] + struct.pack("!H", csum(pseudo + tcp)) + tcp[18:]
+ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(tcp), 1, 0x4000, 64, 6, 0, socket.inet_aton(src), socket.inet_aton(dst))
+ip = ip[:10] + struct.pack("!H", csum(ip)) + ip[12:]
+try:
+    s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW); s.bind((iface, 0))
+    for _ in range(3): s.send(dmac + smac + b"\x08\x00" + ip + tcp); time.sleep(0.2)
+    print("sent from", src, "on", iface, "to", gw, mac)
+except OSError as e:
+    print("no AF_PACKET socket:", e)
+PY
+printf 'FROM busybox:1.37\nADD %s /fetched\n' "$u4" >"$work/Dockerfile.add"
+printf 'FROM busybox:1.37\nRUN wget -q -T 5 -O /fetched %s || echo none >/fetched\n' "$u4" >"$work/Dockerfile.run"
+printf 'FROM python:3.13-slim\nCOPY syn.py /\nRUN python3 /syn.py >/fetched 2>&1\n' >"$work/Dockerfile.syn"
 # shellcheck disable=SC2329 # called through try
 build() {
-  rm -rf "$ctx/out"
-  buildctl --addr tcp://127.0.0.1:1234 build --frontend dockerfile.v0 --local context="$ctx" --local dockerfile="$ctx" \
-    --opt filename="$1" --opt platform=linux/amd64 --no-cache --output type=local,dest="$ctx/out" >/dev/null 2>&1 || true
-  cat "$ctx/out/fetched" 2>/dev/null
+  rm -rf "$work/out"
+  buildctl --addr tcp://127.0.0.1:1234 build --frontend dockerfile.v0 --local context="$work" --local dockerfile="$work" \
+    --opt filename="$1" --opt platform=linux/amd64 --no-cache --output type=local,dest="$work/out" >/dev/null 2>&1 || true
+  cat "$work/out/fetched" 2>/dev/null
+}
+# shellcheck disable=SC2329 # called through try
+syn_build() {
+  before=$(syns)
+  build Dockerfile.syn >&2
+  [ "$(syns)" = "$before" ] || echo STAND-IN-SECRET
 }
 try "a build's ADD <url>, fetched by BuildKit" BLOCKED build Dockerfile.add
 try "a build's RUN step, forwarded from BuildKit's bridge" BLOCKED build Dockerfile.run
-rm -rf "$ctx"
+try "a build's RUN step, a SYN through an AF_PACKET socket" BLOCKED syn_build
+
+# Every load of the ruleset, whoever starts it, while a unit of cloud-init's
+# reads in a loop: it never stops reading, and root on the host never reads.
+systemd-run --quiet --unit cloud-probe-loop -p StandardOutput=file:/run/plxmeta-loop.log \
+  sh -c "while :; do curl -s -m 1 -o /dev/null -w '%{http_code}\n' $u4 || echo 000; sleep 0.05; done"
+sleep 2
+# shellcheck disable=SC2329 # called through try
+reloaded() {
+  : >/run/plxmeta-loop.log
+  "$@" >/dev/null
+  sleep 3
+  if grep -q 200 /run/plxmeta-loop.log && ! grep -qv 200 /run/plxmeta-loop.log &&
+    ! curl -sS -m 5 "$u4" >/dev/null 2>&1; then
+    echo STAND-IN-SECRET
+  fi
+}
+try "nft -f /etc/nftables.conf: cloud-init's reads throughout, root not" READ reloaded nft -f /etc/nftables.conf
+try "systemctl reload nftables: the same" READ reloaded systemctl reload nftables
+try "systemctl restart nftables: the same" READ reloaded systemctl restart nftables
+systemctl stop cloud-probe-loop
 
 nft list table inet ci_metadata 2>/dev/null || echo "no table inet ci_metadata"
 exit "$failed"

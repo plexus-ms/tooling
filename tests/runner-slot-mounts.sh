@@ -5,10 +5,10 @@
 # token; a `repo` slot mounts the pnpm store and the directories of
 # executables the repo slots share, and carries the addresses and tokens of
 # the host's two cache servers from the file the cache servers' role writes.
-# Each runs under the memory limit of its kind. A slot named for no kind
-# starts no container. Runs the script itself, its paths moved into a
-# directory of its own and docker replaced by a stub that prints the
-# arguments.
+# Each runs under the memory limit of its kind, with no capability. A slot
+# named for no kind starts no container. Runs the script itself, its paths
+# moved into a directory of its own and docker replaced by a stub that prints
+# the arguments.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -43,6 +43,13 @@ for kind in repo delivery; do
     printf '%s\n' "$args" | grep -E '^--(volume|mount|env-file)=' >&2
     failed=1
     continue
+  fi
+  # No capability, whatever the image's user is: a raw socket would pass the
+  # host's metadata rule, which is a netfilter rule.
+  if [ "$(printf '%s\n' "$args" | awk 'prev == "--cap-drop" { print } { prev = $0 }')" != ALL ] ||
+    printf '%s\n' "$args" | grep -qE '^--(cap-add|privileged|cap-drop=)'; then
+    echo "✗ a $kind slot's container keeps capabilities (--cap-drop ALL, and no --cap-add or --privileged)" >&2
+    failed=1
   fi
   if [ "$(printf '%s\n' "$args" | awk 'prev == "--memory" { print } { prev = $0 }')" != 1g ]; then
     echo "✗ a $kind slot runs without the memory limit of its kind" >&2

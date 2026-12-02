@@ -222,9 +222,10 @@ async function untouched() {
 }
 
 describe('a runner host from one playbook run on itself', () => {
-  test('without a required value, or with slots by size, the run fails in one line naming it and changes nothing', async () => {
+  test('without a required value, with slots by size or a kind amiss, or a flag that is no boolean, the run fails in one line naming it and changes nothing', async () => {
     const { ci_owner: _, ...withoutOwner } = values();
-    const cases: [string, Record<string, unknown>, string, RegExp][] = [
+    const slots = (repo: Record<string, unknown>) => ({ ...values(), actions_runners_slots: { repo } });
+    const cases: [string, Record<string, unknown>, string, RegExp, string[]?][] = [
       ['no owner', withoutOwner, TOKEN, /ci_owner/],
       ['no token', values(), '', /OP_SERVICE_ACCOUNT_TOKEN/],
       ['no admin', { ...values(), iam_admins: [] }, TOKEN, /iam_admins/],
@@ -234,9 +235,22 @@ describe('a runner host from one playbook run on itself', () => {
         TOKEN,
         /small, medium and large/,
       ],
+      ['a kind without count', slots({ cout: 1, memory: '1g' }), TOKEN, /repo.*count/],
+      ['a kind without memory', slots({ count: 1 }), TOKEN, /repo.*memory/],
+      ['a key of a kind no kind has', slots({ count: 1, memory: '1g', labels: ['x'] }), TOKEN, /repo.*labels/],
+      ['a count that is no number', slots({ count: 'two', memory: '1g' }), TOKEN, /repo.*count/],
+      [
+        'a flag as a string, from -e key=value',
+        values(),
+        TOKEN,
+        /actions_runners_connect/,
+        ['-e', 'actions_runners_connect=true'],
+      ],
+      ['the overlay as a string', { ...values(), turbo_cache_overlay: 'yes' }, TOKEN, /turbo_cache_overlay/],
+      ['netbird as a string', { ...values(), netbird_enabled: 'false' }, TOKEN, /netbird_enabled/],
     ];
-    for (const [name, given, token, names] of cases) {
-      const ran = await play(given, [], token);
+    for (const [name, given, token, names, args] of cases) {
+      const ran = await play(given, args ?? [], token);
       assert.equal(ran.ok, false, name);
       const why = failures(ran.output).filter((line) => /"msg":/.test(line));
       assert.equal(why.length, 1, `${name}: ${ran.output}`);
@@ -320,6 +334,15 @@ describe('a runner host from one playbook run on itself', () => {
     assert.doesNotMatch(admin, /^ada:x:1001:/);
     // Neither the registry pair nor the Connect server, unless asked for.
     assert.equal((await shellOnHost('ls /etc/ci-registry/registry.env /etc/op-connect')).ok, false);
+    // Nothing of the registry pair at all, where it was not asked for.
+    assert.equal(
+      (await shellOnHost('ls -d /etc/ci-registry /usr/local/sbin/ci-registry-refresh')).output
+        .trim()
+        .split('\n')
+        .filter((line) => !/No such file/.test(line))
+        .join('\n'),
+      '',
+    );
     assert.equal((await onHost('docker', 'ps', '-a', '--format', '{{.Names}}')).match(/registry|op-connect/), null);
   });
 
@@ -344,6 +367,33 @@ describe('a runner host from one playbook run on itself', () => {
   });
 
   test('the host is closed', closed);
+
+  test('a load of the ruleset, by hand, by a reload or a restart of nftables, keeps a running cloud-init unit in the set', async () => {
+    await onHost('systemd-run', '--quiet', '--unit', 'cloud-probe', 'sleep', 'infinity');
+    try {
+      // A cgroup's id is the inode of its directory.
+      const id = (await onHost('stat', '-c', '%i', '/sys/fs/cgroup/system.slice/cloud-probe.service')).trim();
+      const inSet = async () =>
+        (await onHost('nft', 'list', 'set', 'inet', 'ci_metadata', 'cloud_init')).match(/\d+/g) ?? [];
+      assert.ok((await inSet()).includes(id), `cloud-probe (${id}) is not in the set as it starts`);
+      for (const load of [
+        ['nft', '-f', '/etc/nftables.conf'],
+        ['systemctl', 'reload', 'nftables'],
+        ['systemctl', 'restart', 'nftables'],
+      ]) {
+        // Watched while it runs: the set is never without the unit, nor the table gone.
+        const watch = await onHost(
+          'sh',
+          '-c',
+          `( ${load.join(' ')} ) & pid=$!; n=0; while kill -0 $pid 2>/dev/null || [ $n -lt 20 ]; do nft list set inet ci_metadata cloud_init 2>/dev/null | grep -qw ${id} || echo missing; n=$((n+1)); done; wait $pid`,
+        );
+        assert.equal(watch.trim(), '', `after ${load.join(' ')}`);
+        assert.ok((await inSet()).includes(id), `after ${load.join(' ')}`);
+      }
+    } finally {
+      await shellOnHost('systemctl stop cloud-probe');
+    }
+  });
 
   test('a second run changes nothing', async () => {
     const ran = await play(values());
