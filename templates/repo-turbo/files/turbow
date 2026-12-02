@@ -29,7 +29,8 @@ unset TURBO_API TURBO_TEAM TURBO_TEAMID TURBO_TOKEN TURBO_LOGIN TURBO_CACHE TURB
 # own host's servers in PLX_TURBO_SHARED and PLX_TURBO_TRUSTED, which come first. An empty variable names nothing.
 #
 # It runs without a remote cache, and says why in one line, where no server is named, where the shared token is
-# missing, where the server refuses the token or does not answer within two seconds, and where origin names no team.
+# missing, where no node is on PATH to ask the server with, where the server refuses the token or does not answer
+# within two seconds, and where origin names no team.
 # In a job, a trusted server named without the trusted token fails the verb in one line instead.
 host=${PLX_TURBO_CACHE_HOST:-}
 if [ "${GITHUB_ACTIONS:-}" = true ] && [ "$cache" = trusted ]; then
@@ -48,6 +49,8 @@ elif [ -z "$token" ] && [ "$from" = trusted ]; then
   exit 1
 elif [ -z "$token" ]; then
   reason="no token for the shared remote cache at $server (PLX_TURBO_SHARED_TOKEN is unset)"
+elif ! command -v node >/dev/null 2>&1; then
+  reason="no node on PATH to ask the $from remote cache at $server with"
 else
   # The request Turbo makes first, with the token: 200 is a server to use.
   status=$(TOKEN=$token node -e '
