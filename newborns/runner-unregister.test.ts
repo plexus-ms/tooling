@@ -541,6 +541,21 @@ describe('a runner host takes its runners off the forge before it is destroyed',
     assert.equal((await shellOnHost('ls /run/systemd/system/ci-runner@.service.d')).ok, false);
   });
 
+  test('a removal that fails says what failed: refused, not found, no answer', async () => {
+    await fresh();
+    await onHost(
+      'sh',
+      '-c',
+      `echo ${NAME}-repo-1 >/stand-in/refuse; echo ${NAME}-repo-2 >/stand-in/ghost; echo ${NAME}-delivery-1 >/stand-in/hangup`,
+    );
+    const ran = await unregister();
+    assert.equal(ran.ok, false, ran.output);
+    assert.match(ran.output, /^ci-runner-unregister: the forge refused to remove runner-a-repo-1 \(HTTP 422\)$/m);
+    assert.match(ran.output, /^ci-runner-unregister: the forge has no runner runner-a-repo-2 to remove \(HTTP 404\)$/m);
+    assert.match(ran.output, /^ci-runner-unregister: no answer from the forge removing runner-a-delivery-1$/m);
+    assert.equal(last(ran.output), 'ci-runner-unregister: runner-a: removed 0, still listed 2', ran.output);
+  });
+
   for (const [keeps, what] of [
     [false, 'the forge drops it as the job ends'],
     [true, 'it stays listed as the job ends'],
