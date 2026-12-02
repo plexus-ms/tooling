@@ -716,10 +716,11 @@ async function templateFacts(
     templates: await bundledTemplates(),
     ...(root
       ? {
-          rootAnswers: await resolvedAnswers(templatesRoot(), {
-            templates: root.templates ?? [],
-            answers: root.answers,
-          }),
+          rootAnswers: await resolvedAnswers(
+            templatesRoot(),
+            { templates: root.templates ?? [], answers: root.answers },
+            root.version,
+          ),
         }
       : {}),
   };

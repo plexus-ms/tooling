@@ -13,11 +13,13 @@
 //
 // Each side's sources are rendered from that side's `Templates`: a root of
 // templates, one directory each, rendered by this plx's engine, or by the
-// side's own `render` where it brings one. `apply` gives one root to both
-// sides, the templates this plx bundles; `update` gives each side the
-// templates of its version and, for a version other than the running one, the
-// render of that version's plx-template (versionTemplates.ts), so that a
-// version's templates are only ever rendered by its own engine.
+// side's own `render` where it brings one. This plx's engine renders the
+// templates at the `version` of their side (versionTemplates.ts says where it
+// comes from). `apply` gives one root to both sides, the templates this plx
+// bundles, at this plx's version; `update` gives each side the templates of
+// its version and, for a version other than the running one, the render of
+// that version's plx-template (versionTemplates.ts), so that a version's
+// templates are only ever rendered by its own engine.
 //
 // Planning reads and renders, and writes nothing: every site is rendered
 // before any is merged, and every render error of every site is reported
@@ -64,7 +66,7 @@ import type { Answers, MergeEntry, MergePlan, RenderError, RenderedSide } from '
 import { loadTemplate, readTemplate } from './bundled.ts';
 import type { Context } from './context.ts';
 import { type Plan, write } from './effects.ts';
-import { engine } from './engine.ts';
+import { engine, versionVariables } from './engine.ts';
 import { MARKER_FILE, removeMarkerKeys, setMarkerKeys } from './marker.ts';
 
 /** Templates, by name below a root, and the answers to render them with. */
@@ -90,6 +92,8 @@ export interface Templates {
   readonly root: string;
   /** Renders the templates below the root; default: this plx's engine. */
   readonly render?: RenderTemplates;
+  /** The Plexus version these templates are rendered at, which this plx's engine passes them; none where `render` brings its own. */
+  readonly version?: string;
 }
 
 /** The templates of each side. */
@@ -187,7 +191,7 @@ async function renderSource(
     }
   }
   if (trees.length < source.templates.length) return undefined;
-  const result = render(trees, source.answers);
+  const result = render(trees, source.answers, versionVariables(templates.version));
   for (const e of result.errors) errors.add(describeError(dir, e), label);
   if (result.errors.length > 0) return undefined;
   return { tree: result.tree, policies: result.files, answers: result.answers };
@@ -331,7 +335,13 @@ async function doubledKeys(
  * them: what a nested site reads of the root. A render that fails gives the
  * given answers alone; the error is the plan's to report.
  */
-export async function resolvedAnswers(root: string, source: Source): Promise<Answers> {
-  const side = await renderSource({ root }, '.', source, '', new Errors());
+export async function resolvedAnswers(root: string, source: Source, version?: string): Promise<Answers> {
+  const side = await renderSource(
+    { root, ...(version === undefined ? {} : { version }) },
+    '.',
+    source,
+    '',
+    new Errors(),
+  );
   return { ...source.answers, ...side?.answers };
 }

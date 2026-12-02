@@ -20,6 +20,15 @@
 // plx's engine), and its resolved answers from what it prints. npm runs in the
 // scratch directory, so the repo's own npm settings do not apply and the
 // user's and the machine's do (a mirror, a proxy); install scripts are not run.
+// The Plexus version a template pins is no literal of its files: it reads the
+// engine's variable `_plexus_version`, which whoever renders passes beside the
+// answers (engine.ts). A version's templates are rendered at that version: the
+// running plx's own in its process, the fetched ones by a `plx-template` that is
+// handed the version as a name of its answers JSON that starts with `_`, which
+// an engine from before the variable lists as an unused answer and no template
+// of its version reads. So the old side of an update renders the pins its
+// version had, whichever side of that change the version is on.
+//
 // A version is fetched once per run of a repo and rendered once per site and
 // side. A failed install is reported with npm's error lines, which name the
 // cause (a version the registry lacks, no network), not with its last line,
@@ -37,7 +46,7 @@ import type { Answers } from '@plexus-ms/cli-template';
 import { CROSSOVER_RUNBOOK } from './apply.ts';
 import type { Context } from './context.ts';
 import { run } from './effects.ts';
-import { engine } from './engine.ts';
+import { engine, versionVariables } from './engine.ts';
 import { detailOf, ExecError } from './io.ts';
 import { RESERVED_KEYS } from './marker.ts';
 import type { RenderTemplates, Templates } from './sync.ts';
@@ -69,7 +78,7 @@ const ENGINE = '@plexus-ms/cli-template';
 
 /** The templates of `version`, and how they are rendered, as the header says. */
 export async function templatesOf(ctx: Context, version: string, options: VersionOptions): Promise<Templates> {
-  if (version === options.plxVersion) return { root: options.bundled ?? templatesRoot() };
+  if (version === options.plxVersion) return { root: options.bundled ?? templatesRoot(), version };
   const into = join(options.scratch, version);
   let fetched: Fetched;
   try {
@@ -105,7 +114,10 @@ function renderBy(ctx: Context, version: string, fetched: Fetched, renders: stri
     ];
     let printed: string;
     try {
-      printed = (await ctx.stage(run(process.execPath, args, { input: JSON.stringify(answers) }))) ?? '';
+      printed =
+        (await ctx.stage(
+          run(process.execPath, args, { input: JSON.stringify({ ...answers, ...versionVariables(version) }) }),
+        )) ?? '';
     } catch (error) {
       // 3: the inputs are wrong, and each error is a line on standard error.
       if (error instanceof ExecError && error.code === 3) return { errors: renderErrors(error.stderr) };

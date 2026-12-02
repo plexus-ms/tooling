@@ -36,8 +36,9 @@
 // is render.ts's.
 //
 // Besides answers, templates see the engine's variables. Their names start
-// with `_`, which no question or read may take. There is one: `_templates`,
-// the names of the templates rendered together, sorted by name.
+// with `_`, which no question or read may take: `_templates`, the names of the
+// templates rendered together, sorted by name, and those the caller passes
+// beside the answers (render.ts).
 //
 // `render` reports what went wrong as data: every error it found, each a
 // sentence for a person with the template, the path and the question it

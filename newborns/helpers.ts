@@ -251,9 +251,9 @@ interface World {
 let world: World | undefined;
 
 /**
- * The versions of the packages this workspace publishes, and the plx pins of
- * its templates, which `ship` writes together; throws, saying which, if any
- * differs, since a newborn would then pin a plx this workspace does not serve.
+ * The version of the packages this workspace publishes, and a newborn's plx
+ * pin with it; throws, saying which, if one differs, since a newborn would
+ * then pin a plx this workspace does not serve.
  */
 export function builtVersion(workspace = WORKSPACE): string {
   const versions = PUBLISHED.map((name) => {
@@ -265,20 +265,6 @@ export function builtVersion(workspace = WORKSPACE): string {
   for (const [name, other] of rest)
     if (other !== version)
       throw new Error(`${name} is ${other} and ${first?.[0]} is ${version}: ship stamps them alike`);
-  const pins = (dir: string): string[] =>
-    readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) return pins(path);
-      if (!/^mise\.toml(\.jinja)?$/.test(entry.name)) return [];
-      return [
-        ...readFileSync(path, 'utf8').matchAll(/"npm:@plexus-ms\/cli(?:-ci)?"\s*=\s*\{\s*version\s*=\s*"([^"]+)"/g),
-      ].map((m) => `${path.slice(workspace.length + 1)} pins ${m[1]}`);
-    });
-  const wrong = pins(join(workspace, 'templates')).filter((line) => !line.endsWith(` pins ${version}`));
-  if (wrong.length > 0)
-    throw new Error(
-      `the packages of this workspace are ${version}, and the templates pin another plx:\n  ${wrong.join('\n  ')}\nship writes both in one commit, so a newborn would install a plx that is not the one being cut`,
-    );
   return version;
 }
 

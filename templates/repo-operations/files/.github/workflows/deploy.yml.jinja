@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   deploy-targets:
-    uses: plexus-ms/tooling/.github/workflows/_deploy-targets.yml@0.134.1
+    uses: plexus-ms/tooling/.github/workflows/_deploy-targets.yml@{% endraw %}{{ _plexus_version }}{% raw %}
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
 
@@ -26,7 +26,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.deploy-targets.outputs.matrix) }}
-    uses: plexus-ms/tooling/.github/workflows/_deploy.yml@0.134.1
+    uses: plexus-ms/tooling/.github/workflows/_deploy.yml@{% endraw %}{{ _plexus_version }}{% raw %}
     with:
       strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
       app: ${{ matrix.app }}

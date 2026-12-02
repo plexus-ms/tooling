@@ -170,6 +170,9 @@ parent of \`.\` or of a temporary directory, and an existing one is overwritten.
   --answers <file|->  A JSON object of answers, from a file or, with -, from
                       standard input. Without it there are none: the command
                       never asks.
+                      A name that starts with _ is no answer but a variable
+                      every template sees, as the core's render takes them
+                      (render.ts); it is listed nowhere in the output.
 
 Standard output is one JSON object:
   answers   the resolved answers, defaults of new questions included
@@ -251,6 +254,15 @@ async function readAnswers(source: string | undefined): Promise<Answers> {
   return answers;
 }
 
+/** The names of `answers` that start with `_`, which are variables, apart from the rest. */
+function split(answers: Answers): [variables: Answers, given: Answers] {
+  const entries = Object.entries(answers);
+  return [
+    Object.fromEntries(entries.filter(([name]) => name.startsWith('_'))),
+    Object.fromEntries(entries.filter(([name]) => !name.startsWith('_'))),
+  ];
+}
+
 /** The JSON a render prints: the core's result, but for its tree. */
 function renderJson(result: RenderResult | undefined, errors: readonly RenderError[]) {
   return {
@@ -299,7 +311,8 @@ async function renderCommand(
     if (tree !== undefined) trees.push(tree);
   }
   await attempt(() => requireEmpty(out));
-  const result = problems.length === 0 && answers !== undefined ? render(trees, answers) : undefined;
+  const [variables, given] = split(answers ?? {});
+  const result = problems.length === 0 && answers !== undefined ? render(trees, given, variables) : undefined;
   const errors = result === undefined ? problems : result.errors;
   const json = renderJson(result, errors);
   if (result === undefined || errors.length > 0) return refuse(errors, json);

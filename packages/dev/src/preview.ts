@@ -14,9 +14,9 @@
 // rendered by this build's engine and merged, so the conflicts show before a
 // tag exists. The run is a dry run: nothing is written to the clone but the
 // workflow refs, and nothing is committed to an origin, pushed or opened. The
-// templates are read as the working tree holds them, with the pins the version
-// has yet to stamp, so a conflict on a stamped line does not show, and the
-// lockfile refresh is not previewed either, since no file is written. A
+// templates are read as the working tree holds them and rendered at the
+// version being cut, as a repo that takes it will have them, and the
+// lockfile refresh is not previewed, since no file is written. A
 // repo that cannot be taken (one that has not crossed over, a version whose
 // templates cannot be fetched) is reported with why. The scratch work goes
 // through `Context.stage`: performed although the run is a dry run, since
@@ -53,7 +53,7 @@ export async function previewConsumers(
   version: string,
   options: PreviewOptions = {},
 ): Promise<Summary> {
-  const unreleased = { root: join(workspace, UPSTREAM, TOOLING, 'templates') };
+  const unreleased = { root: join(workspace, UPSTREAM, TOOLING, 'templates'), version };
   const outcomes: Outcome[] = [];
   const consumers = await findRepos(ctx, await overview(ctx, workspace));
   if (consumers.length === 0) ctx.say(`• no repo generated from the templates found under ${workspace}`);

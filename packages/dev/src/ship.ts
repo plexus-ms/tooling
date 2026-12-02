@@ -8,11 +8,9 @@
 //   still yielding the citable index tooling was tagged with, and no
 //   bookkeeping left to write in a repo already tagged)
 //   → phase one: tooling's bookkeeping (galaxy versions, the Plexus-versioned
-//     packages' manifests, its own workflow refs and plx pins, among them
-//     those of the templates it holds, the collection pins of the operations
-//     template, the citable index read from the compendium), commit, tag,
-//     push, GitHub release — which locks the tag and runs tooling's release
-//     workflow
+//     packages' manifests, the runner image pin, its own workflow refs, the
+//     citable index read from the compendium), commit, tag, push, GitHub
+//     release — which locks the tag and runs tooling's release workflow
 //   → wait until the packages are on npm at the Plexus version
 //   → phase two: the compendium's bookkeeping (plx pin, workflow refs, the
 //     map's version and timestamp), commit, tag, push, release
@@ -33,6 +31,11 @@
 // work as the next minor (the default), a changed contract as a major. ship
 // checks nothing about the step, but refuses a version below the latest
 // (version.ts).
+//
+// No template is bookkeeping: a template names the Plexus version through the
+// engine's variable, which whoever renders it fills with the version it renders
+// at (versionTemplates.ts of @plexus-ms/lib), so cutting a version writes no
+// file below `templates/`.
 //
 // The wait is what lets phase two pin the Plexus version: the compendium's
 // commit hook installs plx at that pin. Substance commits stay human; ship
@@ -86,12 +89,10 @@ import {
   write,
 } from '@plexus-ms/lib';
 import {
-  bumpCollectionPin,
   bumpGalaxyVersion,
   bumpManifestVersion,
   bumpPlxPin,
   bumpRunnerImagePin,
-  COLLECTION_PIN_FILES,
   COLLECTIONS,
   galaxyFile,
   RUNNER_IMAGE_PIN_FILE,
@@ -505,15 +506,10 @@ async function planBookkeeping(
       await edit(tooling, STANDARD_INDEX_FILE, `citable index → the compendium at ${next}`, () => index);
     }
   }
-  // Only the pins of the plexus.* collections: a collection from elsewhere in the same file stays untouched.
-  for (const { repo: name, rel } of COLLECTION_PIN_FILES) {
-    const r = repo(name);
-    if (r) await edit(r, rel, `plexus.* pins → ${next}`, (t) => bumpCollectionPin(t, next));
-  }
   for (const r of repos) {
-    for (const f of await grep(r, WORKFLOW_REF, ['*.yml', '*.yaml', '*.jinja']))
+    for (const f of await grep(r, WORKFLOW_REF, ['*.yml', '*.yaml', ':!templates']))
       await edit(r, f, `workflow refs → @${next}`, (t) => bumpWorkflowRefs(t, next));
-    for (const f of await grep(r, PLX_PIN, ['*.toml', '*.toml.jinja']))
+    for (const f of await grep(r, PLX_PIN, ['*.toml', ':!templates']))
       await edit(r, f, `plx pin → ${next}`, (t) => bumpPlxPin(t, next));
   }
 

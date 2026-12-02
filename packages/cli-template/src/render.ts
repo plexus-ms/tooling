@@ -61,10 +61,14 @@
 // when another template of the render owns it.
 //
 // Engine variables. Their names start with `_`, which the manifest reader
-// forbids for questions and reads. There is one: `_templates`, the names of
-// the templates rendered together, sorted by name so that it does not depend
-// on the order given, for a file that is written only when another template
-// is present (`{% if 'shelf' in _templates %}`).
+// forbids for questions and reads. `_templates` is the names of the templates
+// rendered together, sorted by name so that it does not depend on the order
+// given, for a file that is written only when another template is present
+// (`{% if 'shelf' in _templates %}`). The others are the caller's: values
+// passed beside the answers, which every template sees and none owns, so that
+// they are in no answer, no `unused` list and no manifest. The engine knows
+// no name among them; a variable nobody passes is undefined, an error
+// wherever it is used.
 //
 // One cause, one error. A template whose read or question fails renders no
 // files, since every file that uses the failed variable would add an error of
@@ -91,14 +95,14 @@ import { MANIFEST, readTemplate, type Template } from './manifest.ts';
 import { type Resolution, resolveAnswers, unusedAnswers } from './questions.ts';
 import type { Answers, BirthCommand, Entry, Origin, RenderError, RenderResult, Tree } from './types.ts';
 
-/** The tree `templates` render with the `given` answers, and what it is made of. */
-export function render(templates: readonly Tree[], given: Answers): RenderResult {
+/** The tree `templates` render with the `given` answers and the caller's `variables`, and what it is made of. */
+export function render(templates: readonly Tree[], given: Answers, variables: Answers = {}): RenderResult {
   const errors: RenderError[] = [];
   // In the order given for the birth commands, and by name for everything else.
   const listed = readAll(templates, errors);
   const read = listed.toSorted((a, b) => compare(a.manifest.name, b.manifest.name));
   const owners = ownersOf(read, errors);
-  const engine: Context = { _templates: read.map(({ manifest }) => manifest.name) };
+  const engine: Context = { ...variables, _templates: read.map(({ manifest }) => manifest.name) };
   const resolved = new Map<Template, Resolved>();
   for (const template of resolutionOrder(read, owners, errors)) {
     const own: RenderError[] = [];
