@@ -11,7 +11,7 @@
 // is GITHUB_ACTIONS=true; CI alone is any machine's.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -437,7 +437,7 @@ test('a checkout without origin, or whose origin names no owner, has no team, an
   }
 });
 
-// Where a job gets its cache server: the step turbo-cache of this repo, which _check.yml starts for every repo.
+// No job starts a cache server: the servers are the runner hosts' (plexus.ci.turbo_cache).
 
 /** The job `name` of a rendered workflow, as text, up to the next job. */
 const jobOf = (workflow: string, name: string): string =>
@@ -463,15 +463,13 @@ test('a package repo’s test job hands the vault’s token to _check.yml, as an
   }
 });
 
-test('_check.yml starts the shared cache server for every repo, by the step at the commit of the workflow', () => {
-  const workflow = parse(
-    readFileSync(join(import.meta.dirname, '..', '..', '..', '.github', 'workflows', '_check.yml'), 'utf8'),
+test('_check.yml starts no cache server, and this repo has no step that would', () => {
+  const workflows = join(import.meta.dirname, '..', '..', '..', '.github');
+  const workflow = parse(readFileSync(join(workflows, 'workflows', '_check.yml'), 'utf8'));
+  const steps: { uses?: string }[] = workflow.jobs.check.steps;
+  assert.deepEqual(
+    steps.filter((step) => step.uses?.includes('turbo-cache')),
+    [],
   );
-  assert.ok(!('turbo-cache' in workflow.on.workflow_call.inputs), 'no input switches the cache');
-  const steps: { uses?: string; if?: string; with?: Record<string, string> }[] = workflow.jobs.check.steps;
-  const cache = steps.filter((step) => step.uses?.includes('turbo-cache'));
-  assert.equal(cache.length, 1);
-  assert.equal(cache[0]?.uses, '$/.github/actions/turbo-cache');
-  assert.equal(cache[0]?.with?.cache, 'shared');
-  assert.equal(cache[0]?.if, undefined, 'started for every repo');
+  assert.equal(existsSync(join(workflows, 'actions', 'turbo-cache')), false);
 });

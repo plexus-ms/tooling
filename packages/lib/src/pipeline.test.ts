@@ -128,12 +128,12 @@ const caches = (job: Job | undefined): unknown[] =>
 /** The command lines of a job's steps, joined. */
 const runs = (job: Job | undefined): string => (job?.steps ?? []).map((s) => s.run ?? '').join('\n');
 
-test('_check.yml runs the repo’s test on a medium runner with the shared cache', () => {
+test('_check.yml runs the repo’s test on a medium runner, and starts no cache server', () => {
   const workflow = reusable('_check.yml');
   assert.equal(workflow.on.workflow_call.inputs.tasks?.default, 'test');
   assert.equal(workflow.on.workflow_call.inputs.size?.default, 'medium');
   assert.deepEqual(Object.keys(workflow.jobs), ['check']);
-  assert.deepEqual(caches(workflow.jobs.check), ['shared']);
+  assert.deepEqual(caches(workflow.jobs.check), []);
 });
 
 test('_e2e.yml plans, then per app builds the app and runs its suites on a large runner with the trusted cache alone', () => {
