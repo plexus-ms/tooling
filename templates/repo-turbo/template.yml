@@ -34,9 +34,13 @@ questions:
     type: str
     help: "Where the CI jobs run (§ 8 PLX-Delivery): github, the forge's runners; byom, the slots of runner hosts of the tenant's own, a job that runs the repo's code on a repo slot and one that deploys on a delivery slot"
     default: github
+    # on-prem and hybrid stay for one more version as old names of byom, which every file renders them as; the
+    # issues labelled Contraction track their removal.
     choices:
       - github
       - byom
+      - on-prem
+      - hybrid
 
   ci_overlay:
     type: str
@@ -52,12 +56,6 @@ questions:
     help: "Do the workflows hand their jobs the service account token of the vault <tenant>-ci (§ 8 PLX-Delivery)? No for a repo whose jobs all run on slots of a runner host, which read the vault through its Connect server; the workflows then do not mention the token"
     default: true
     when: "{{ not publishes_packages }}"
-
-  alerts_email:
-    type: str
-    help: "Hybrid strategy: the address mailed when an instance misses its boot and is kept (empty: no mail); a fact, so an answer here and never a vault item"
-    default: ""
-    when: "{{ not publishes_packages and ci_strategy == 'hybrid' }}"
 
   postgres:
     type: str

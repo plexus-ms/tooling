@@ -1,7 +1,7 @@
 {% raw %}name: housekeeping
 
 # Generated from plexus-ms/tooling, templates/repo-operations: edit the template, never this file.
-# The daily housekeeping of the tenant's CI: its throwaway instances (§ 8 PLX-Delivery).
+# The daily sweep of the throwaway instances an earlier version launched; it stays for the transition, and the issues labelled Contraction track its removal.
 
 on:
   schedule:
@@ -20,7 +20,7 @@ jobs:
   housekeeping:
     uses: plexus-ms/tooling/.github/workflows/_housekeeping.yml@0.134.1
     with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
+      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ 'byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy }}{% raw %}' }}
       dry-run: ${{ inputs.dry_run || false }}
       alerts-email: '{% endraw %}{{ alerts_email }}{% raw %}'
     secrets:

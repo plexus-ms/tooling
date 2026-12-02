@@ -1,5 +1,8 @@
 name: _housekeeping
 
+# Stays for the transition of the consumers that have not migrated; the issues
+# labelled Contraction track its removal.
+#
 # The daily sweep of the throwaway cloud instances that the pipelines of
 # app repos on an earlier version launch (§ 8 PLX-Delivery), mounted on a
 # schedule by the operations repo: it deletes every instance that is stopped

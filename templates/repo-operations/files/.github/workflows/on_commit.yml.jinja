@@ -19,6 +19,6 @@ jobs:
   check:
     uses: plexus-ms/tooling/.github/workflows/_check.yml@0.134.1
     with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_strategy }}{% raw %}' }}
+      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ 'byom' if ci_strategy in ['on-prem', 'hybrid'] else ci_strategy }}{% raw %}' }}
       tasks: test
 {% endraw %}
