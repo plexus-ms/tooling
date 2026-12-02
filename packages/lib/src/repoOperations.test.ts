@@ -56,6 +56,9 @@ test('no repo is given the CI playbook, its task, its group or its syntax check:
     assert.doesNotMatch(textOf(result, 'mise.toml'), /ci\.yml/, shape);
     assert.doesNotMatch(textOf(result, 'PLEXUS.md'), /mise :ci\b/, shape);
     assert.equal('ci_playbook' in result.answers, false, shape);
+    // The collection of the runner host's playbook was pinned for the mount alone; the root's host installs it itself.
+    assert.doesNotMatch(textOf(result, 'requirements.yml'), /ansible\/ci\//, shape);
+    assert.match(textOf(result, 'requirements.yml'), /ansible\/platform\//, shape);
   }
 });
 

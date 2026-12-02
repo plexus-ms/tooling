@@ -683,7 +683,7 @@ test('the pins of a new repo name the version its templates carry, which the bui
     root,
   });
   assert.match(text(target, 'mise.toml'), /^"npm:@plexus-ms\/cli" = \{ version = "7\.7\.7", /m);
-  assert.equal(text(target, 'requirements.yml').match(/^ {4}version: 7\.7\.7$/gm)?.length, 4);
+  assert.equal(text(target, 'requirements.yml').match(/^ {4}version: 7\.7\.7$/gm)?.length, 3);
   assert.match(text(target, '.github/workflows/on_pr.yml'), /_check\.yml@7\.7\.7$/m);
   assert.doesNotMatch(
     text(target, 'PLEXUS.md'),
