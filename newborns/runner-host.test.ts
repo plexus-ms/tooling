@@ -368,7 +368,7 @@ describe('a runner host from one playbook run on itself', () => {
 
   test('the host is closed', closed);
 
-  test('a load of the ruleset, by hand, by a reload or a restart of nftables, keeps a running cloud-init unit in the set', async () => {
+  test('a load of the ruleset, by hand, by a start, a reload or a restart of nftables, keeps a running cloud-init unit in the set', async () => {
     await onHost('systemd-run', '--quiet', '--unit', 'cloud-probe', 'sleep', 'infinity');
     try {
       // nft names an element by the cgroup's path while the cgroup exists.
@@ -376,8 +376,11 @@ describe('a runner host from one playbook run on itself', () => {
       const inSet = async () =>
         (await onHost('nft', 'list', 'set', 'inet', 'ci_metadata', 'cloud_init')).includes(`"${unit}"`);
       assert.ok(await inSet(), `${unit} is not in the set as it starts`);
+      // The run enables nftables.service and loads the rules itself, so the
+      // unit has not run in this container yet: its start is the boot's.
       for (const load of [
         ['nft', '-f', '/etc/nftables.conf'],
+        ['systemctl', 'start', 'nftables'],
         ['systemctl', 'reload', 'nftables'],
         ['systemctl', 'restart', 'nftables'],
       ]) {
