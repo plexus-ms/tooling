@@ -1,12 +1,13 @@
 name: _check
 
-# Mounts the test job (§§ 1 and 2 PLX-Delivery): the repo's own mise tasks,
-# by default `test`, which runs `check` first, repo-wide, on a repo slot or a
-# forge runner, in a checkout of the repo exactly as a developer runs them. It needs no
-# built app and no Docker daemon, and gates everything after it: a commit that
-# fails here plans, builds and launches nothing. Every repo mounts it, on
-# every commit and every pull request; a repo with other verbs to run in the
-# same job names them in `tasks`.
+# Mounts the test job (§§ 1 and 2 PLX-Delivery) of a package repo, an
+# operations repo, the compendium and this repo: the repo's own mise tasks, by
+# default `test`, which runs `check` first, repo-wide, on a repo slot or a
+# forge runner, in a checkout of the repo exactly as a developer runs them. It
+# needs no built app, and gates everything after it: a commit that fails here
+# publishes and deploys nothing. Its callers mount it on every commit and every
+# pull request; a repo with other verbs to run in the same job names them in
+# `tasks`. An app repo runs its verbs in a job of its own workflows instead.
 #
 # Turbo's shared remote cache (§ 8 PLX-Delivery): the repo's turbow reaches
 # the shared server that the runner's slot or the repo's cache host names; a
