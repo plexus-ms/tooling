@@ -203,7 +203,7 @@ test('turbow is rendered in every repo, executable, beside mise.toml', async () 
   }
 });
 
-test('check and test reach Turbo through the shared cache, build and e2e through the trusted one, dev through none', async () => {
+test('check and test reach Turbo through the shared cache, build, e2e and an app repo’s publish through the trusted one, dev through none', async () => {
   for (const answers of SHAPES) {
     const mise = textOf(await render(answers), 'mise.toml');
     for (const [verb, cache] of [
@@ -211,6 +211,8 @@ test('check and test reach Turbo through the shared cache, build and e2e through
       ['test', 'shared'],
       ['build', 'trusted'],
       ['e2e', 'trusted'],
+      // A package repo publishes with changesets, by no Turbo task.
+      ...(answers.publishes_packages ? [] : [['publish', 'trusted'] as const]),
     ] as const) {
       const run = runOf(mise, verb);
       assert.match(run, new RegExp(`^\\./turbow ${cache} run ${verb}\\b`, 'm'), `${verb} ${JSON.stringify(answers)}`);
