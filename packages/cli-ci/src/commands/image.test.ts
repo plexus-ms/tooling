@@ -233,11 +233,32 @@ test('a run that only tags builds nothing, and so runs on any machine', () => {
 
 test('a refused login is an error, never a missing image', () => {
   const { root } = checkout();
-  const fake = fakeDocker(root, { refused: true });
+  const fake = fakeDocker(root, {
+    fails:
+      'ERROR: failed to authorize: failed to fetch anonymous token: unexpected status from GET request to https://ghcr.io/token?scope=repository%3Aacme%2Fwebsite%3Apull&service=ghcr.io: 401 Unauthorized',
+  });
   const ran = plxCi(join(root, 'apps', 'website'), ['image'], fake.bin, { GITHUB_REPOSITORY: 'acme/web' });
   assert.equal(ran.status, 1);
   assert.match(ran.stderr, /could not look up ghcr\.io\/acme\/website:build-0f2a3f35123dfd73: .*401/s);
   assert.deepEqual(builds(fake.calls()), []);
+});
+
+test('any other answer of the registry is an error too, though its text says “found” in another sense', () => {
+  const { root } = checkout();
+  const ref = `registry.example/foundation/website:build-${HASH}`;
+  const fake = fakeDocker(root, {
+    fails: `ERROR: unexpected status from HEAD request to https://registry.example/v2/foundation/website/manifests/build-${HASH}: 500 Internal Server Error`,
+  });
+  const ran = plxCi(join(root, 'apps', 'website'), ['image'], fake.bin, {
+    IMAGE_PREFIX: 'registry.example/foundation',
+  });
+  assert.equal(ran.status, 1);
+  assert.match(ran.stderr, new RegExp(`could not look up ${ref}: .*500 Internal Server Error`, 's'));
+  assert.deepEqual(
+    fake.calls().map((c) => c.args.slice(0, 3)),
+    [['buildx', 'imagetools', 'inspect']],
+  );
+  assert.deepEqual(fake.held(), {});
 });
 
 test('an app with a Dockerfile of its own builds from a pruned context, with its key and the npmrc as secrets', () => {

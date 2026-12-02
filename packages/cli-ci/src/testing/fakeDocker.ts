@@ -40,7 +40,7 @@ const [group, verb, sub] = args;
 if (group !== 'buildx') fail('fake docker: no ' + args.join(' '));
 if (verb === 'imagetools' && sub === 'inspect') {
   const ref = args.at(-1);
-  if (s.refused) fail('ERROR: failed to authorize: unexpected status from GET request: 401 Unauthorized');
+  if (s.fails) fail(s.fails);
   if (!(ref in s.held)) fail('ERROR: ' + ref + ': not found');
   process.stdout.write(JSON.stringify({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: s.held[ref], size: 476 }, null, 2) + '\\n');
 } else if (verb === 'imagetools' && sub === 'create') {
@@ -76,11 +76,12 @@ fs.writeFileSync(path.join(out, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\\n');
 
 /**
  * The fakes in `dir`, with a registry that holds `holds` (each under its own digest) and the builders `builders`;
- * `raced` has another process make the builder a create names just before that create, which then fails.
+ * `fails` is the error the registry's every lookup ends in, as buildx prints it; `raced` has another process make
+ * the builder a create names just before that create, which then fails.
  */
 export function fakeDocker(
   dir: string,
-  options: { holds?: string[]; builders?: string[]; refused?: boolean; raced?: boolean } = {},
+  options: { holds?: string[]; builders?: string[]; fails?: string; raced?: boolean } = {},
 ): FakeDocker {
   const bin = join(dir, 'bin');
   mkdirSync(bin, { recursive: true });
@@ -90,7 +91,7 @@ export function fakeDocker(
     JSON.stringify({
       held,
       builders: options.builders ?? [],
-      refused: options.refused ?? false,
+      fails: options.fails ?? '',
       raced: options.raced ?? false,
     }),
   );
