@@ -83,6 +83,23 @@
       HOST={{ ansible_facts['hostname'] }}
   notify: Restart the slots
 
+# What the scripts that speak to the forge share (files/ci-runner-forge).
+- name: Create the scripts' library directory
+  ansible.builtin.file:
+    path: /usr/local/lib/ci-runner
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the forge calls the scripts share
+  ansible.builtin.copy:
+    src: ci-runner-forge
+    dest: /usr/local/lib/ci-runner/forge
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Install the scripts
   ansible.builtin.copy:
     src: "{{ item }}"

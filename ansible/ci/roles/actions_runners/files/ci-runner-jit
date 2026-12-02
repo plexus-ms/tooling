@@ -12,7 +12,8 @@
 # /etc/ci-runner/runner.env: SCOPE (repo | org), REPO (owner/name), ORG,
 # GROUP (the runner group's name, scope org), HOST (the host's own name).
 # From /etc/ci-runner/app.env: APP_CLIENT_ID; the App's private key is
-# /etc/ci-runner/app.pem.
+# /etc/ci-runner/app.pem; the calls to the forge are those of
+# /usr/local/lib/ci-runner/forge, shared with ci-runner-unregister.
 set -euo pipefail
 instance=${1:?the slot, e.g. repo-1}
 kind=${instance%-*}
@@ -27,6 +28,8 @@ esac
 . /etc/ci-runner/runner.env
 # shellcheck source=/dev/null
 . /etc/ci-runner/app.env
+# shellcheck source=files/ci-runner-forge
+. /usr/local/lib/ci-runner/forge
 name="$HOST-$instance"
 out=/run/ci-runner/$instance.env
 
@@ -34,38 +37,7 @@ out=/run/ci-runner/$instance.env
 # per slot every half minute rather than every restart interval.
 trap 'echo "ci-runner-jit: minting the config of $name failed" >&2; sleep 30' ERR
 
-api() {
-  curl -fsS --retry 3 --max-time 30 \
-    -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$@"
-}
-b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
-
-# The App's JWT, issued by its client id, valid for nine minutes.
-now=$(date +%s)
-unsigned="$(printf '{"alg":"RS256","typ":"JWT"}' | b64url).$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$APP_CLIENT_ID" | b64url)"
-jwt="$unsigned.$(printf '%s' "$unsigned" | openssl dgst -sha256 -sign /etc/ci-runner/app.pem -binary | b64url)"
-
-# An installation token narrowed to what registering a runner takes.
-case "$SCOPE" in
-  repo)
-    base=repos/$REPO
-    installation=repos/$REPO/installation
-    grant=$(jq -nc --arg r "${REPO#*/}" '{repositories: [$r], permissions: {administration: "write"}}')
-    ;;
-  org)
-    base=orgs/$ORG
-    installation=orgs/$ORG/installation
-    grant='{"permissions":{"organization_self_hosted_runners":"write"}}'
-    ;;
-  *)
-    echo "SCOPE is repo or org, not '$SCOPE'" >&2
-    exit 1
-    ;;
-esac
-id=$(api -H "Authorization: Bearer $jwt" "https://api.github.com/$installation" | jq -er .id)
-token=$(api -X POST -H "Authorization: Bearer $jwt" -d "$grant" \
-  "https://api.github.com/app/installations/$id/access_tokens" | jq -er .token)
-auth="Authorization: Bearer $token"
+forge_login
 
 # A repository's runners are always in its organisation's default group.
 group_id=1
