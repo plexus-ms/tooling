@@ -2283,13 +2283,13 @@ for (const [template, answers, edits] of [
     const end = snapshot(human);
     const expected = { ...start };
     expected['PLEXUS.md'] = {
-      // The question repo-turbo has gained since the move is spliced into the marker, as an empty answer, and the
+      // The questions repo-turbo has gained since the move are spliced into the marker, as empty answers, and the
       // answer to ci_registry, which the version no longer asks, leaves it (the package repo was never asked it).
       text: removeMarkerKeys(
         setMarkerKeys(start['PLEXUS.md']?.text ?? '', {
           version: CURRENT,
           templates: [template, 'updates'],
-          ...(template === 'repo-turbo' ? { postgres: '' } : {}),
+          ...(template === 'repo-turbo' ? { postgres: '', turbo_cache_host: '' } : {}),
         }),
         template === 'repo-operations' ? ['ci_registry'] : [],
       ),
@@ -2300,8 +2300,8 @@ for (const [template, answers, edits] of [
       executable: false,
       text: (workflow?.text ?? '').replace(`templates/${template}: edit`, 'templates/updates: edit'),
     };
-    // Both templates have changed since the move (their verbs, their hooks, a question more in repo-turbo), so what the
-    // update took in of them is no longer the repo as it was: the marker, with that question added, and the files the
+    // Both templates have changed since the move (their verbs, their hooks, questions more in repo-turbo), so what the
+    // update took in of them is no longer the repo as it was: the marker, with those questions added, and the files the
     // move concerns are compared.
     const concerned = (files: typeof end) =>
       Object.fromEntries(Object.entries(files).filter(([path]) => path === 'PLEXUS.md' || MOVED.includes(path)));
