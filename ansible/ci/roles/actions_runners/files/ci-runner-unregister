@@ -158,7 +158,7 @@ while :; do
   stop_others "$waiting"
   if [ "$waiting" != ' ' ]; then
     if [ "$waiting" != "$announced" ]; then
-      say "waiting for${waiting% }, whose jobs are running"
+      say "waiting for the jobs of${waiting% }"
       announced=$waiting
     fi
     sleep "$poll"
