@@ -369,4 +369,28 @@ describe('a runner host takes its runners off the forge before it is destroyed',
       await shellOnHost("sed -i 's/^SCOPE=.*/SCOPE=org/; s|^REPO=.*|REPO=|' /etc/ci-runner/runner.env");
     }
   });
+
+  test('the forge’s listing in pages: a runner of this host on the second page is found, and so is one of a slot the host no longer has', async () => {
+    const crowd = Array.from({ length: 120 }, (_, n) => `runner-c-repo-${n}`);
+    await fresh([...crowd, ...OTHERS, 'runner-a-repo-9']);
+    const ran = await unregister();
+    assert.equal(ran.ok, true, ran.output);
+    assert.equal(last(ran.output), 'ci-runner-unregister: runner-a: removed 4, still listed 0', ran.output);
+    assert.deepEqual(names((await state()).runners[ORG]), names([...crowd, ...OTHERS]));
+  });
+
+  test('a removal the forge refuses is said, the others are removed all the same, the slots are down, and the exit code is not 0; once it is allowed a run removes it', async () => {
+    await fresh();
+    await onHost('sh', '-c', 'echo runner-a-repo-2 >/stand-in/refuse');
+    const ran = await unregister();
+    assert.equal(ran.ok, false, ran.output);
+    assert.match(ran.output, /^ci-runner-unregister: the forge refused to remove runner-a-repo-2$/m);
+    assert.equal(last(ran.output), 'ci-runner-unregister: runner-a: removed 2, still listed 1', ran.output);
+    assert.deepEqual(names((await state()).runners[ORG]), names([...OTHERS, 'runner-a-repo-2']));
+    assert.deepEqual(await running(), []);
+    await onHost('rm', '/stand-in/refuse');
+    const again = await unregister();
+    assert.equal(again.ok, true, again.output);
+    assert.equal(last(again.output), 'ci-runner-unregister: runner-a: removed 1, still listed 0', again.output);
+  });
 });
