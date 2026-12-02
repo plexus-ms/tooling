@@ -69,7 +69,36 @@ test('the answers of a plain app repo are the questions’ defaults', async () =
     ci_overlay: 'none',
     display_versions: false,
     postgres: '',
+    turbo_cache_host: '',
   });
+});
+
+test('the cache host is the one line PLX_TURBO_CACHE_HOST of mise.toml’s env, empty unless answered, in every repo', async () => {
+  for (const answers of [{}, { publishes_packages: true }]) {
+    const lines = async (host?: string) => {
+      const mise = textOf(
+        await render({ ...answers, ...(host === undefined ? {} : { turbo_cache_host: host }) }),
+        'mise.toml',
+      );
+      return (/^\[env\]\n([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(mise)?.[1] ?? '')
+        .split('\n')
+        .filter((line) => line.includes('TURBO'));
+    };
+    assert.deepEqual(await lines(), ['PLX_TURBO_CACHE_HOST = ""'], JSON.stringify(answers));
+    assert.deepEqual(await lines('ci-cache.example.internal'), ['PLX_TURBO_CACHE_HOST = "ci-cache.example.internal"']);
+    assert.deepEqual(await lines('100.64.0.7'), ['PLX_TURBO_CACHE_HOST = "100.64.0.7"']);
+  }
+});
+
+test('a cache host is empty or a host name or address, never a URL or a port', async () => {
+  for (const host of ['', 'cache', 'ci-cache.example.internal', '100.64.0.7'])
+    assert.deepEqual((await render({ turbo_cache_host: host })).errors, [], host);
+  for (const host of ['http://cache', 'cache:8585', 'Cache', 'ca che', 'cache/', 'cache"', 'cache\n']) {
+    const { errors } = await render({ turbo_cache_host: host });
+    assert.equal(errors.length, 1, host);
+    assert.equal(errors[0]?.question, 'turbo_cache_host', host);
+    assert.match(errors[0]?.message ?? '', /A host name or IPv4 address, as in ci-cache\.example\.internal, or empty/);
+  }
 });
 
 test('a package repo is asked where it publishes', async () => {
