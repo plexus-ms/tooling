@@ -42,9 +42,9 @@
 // handlers for SIGINT, SIGTERM and SIGHUP (below, `running`).
 //
 // Remote cache. A newborn's verbs reach no Turbo remote cache unless its test
-// names the server (PLX_TURBO_SHARED, PLX_TURBO_TRUSTED, read by repo-turbo's
-// turbow): never the server the user's machine may run on its fixed port, and
-// in CI no build fails for want of a trusted server.
+// names a server (PLX_TURBO_SHARED, PLX_TURBO_TRUSTED or the answer
+// turbo_cache_host, read by repo-turbo's turbow): never one the user's shell
+// names, and in CI no build fails for want of a trusted token.
 //
 // Time limit. A command that outlives LIMIT is killed with everything it
 // started, its whole process group.
@@ -334,8 +334,8 @@ export async function open(name: string, options: { users?: string; registry?: b
     MISE_STATE_DIR: join(dir, 'mise-state'),
     MISE_DATA_DIR: join(dir, 'mise-data'),
     MISE_SYSTEM_DATA_DIR: seeFromUsers(dir, options.users),
-    PLX_TURBO_SHARED: 'none',
-    PLX_TURBO_TRUSTED: 'none',
+    PLX_TURBO_SHARED: '',
+    PLX_TURBO_TRUSTED: '',
   };
   world = { dir, env };
   try {
