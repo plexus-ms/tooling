@@ -51,11 +51,17 @@ export function repoWith(path: string, files: Files): string {
   return path;
 }
 
-/** A root of templates at `path`: each template's manifest and its files below `files/`. */
-export function templatesAt(path: string, templates: Record<string, { manifest: string; files?: Files }>): string {
+/** A root of templates at `path`: each template's manifest and its files below `files/`, and its `variables.json` where it has `variables`. */
+export function templatesAt(
+  path: string,
+  templates: Record<string, { manifest: string; files?: Files; variables?: Record<string, string> }>,
+): string {
   mkdirSync(path);
-  for (const [name, { manifest, files = {} }] of Object.entries(templates)) {
-    write(join(path, name), { 'template.yml': manifest });
+  for (const [name, { manifest, files = {}, variables }] of Object.entries(templates)) {
+    write(join(path, name), {
+      'template.yml': manifest,
+      ...(variables ? { 'variables.json': JSON.stringify(variables) } : {}),
+    });
     write(
       join(path, name, 'files'),
       Object.fromEntries(Object.entries(files).map(([file, content]) => [file, content])),

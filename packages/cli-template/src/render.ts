@@ -61,10 +61,15 @@
 // when another template of the render owns it.
 //
 // Engine variables. Their names start with `_`, which the manifest reader
-// forbids for questions and reads. There is one: `_templates`, the names of
-// the templates rendered together, sorted by name so that it does not depend
-// on the order given, for a file that is written only when another template
-// is present (`{% if 'shelf' in _templates %}`).
+// forbids for questions and reads. `_templates` is the names of the templates
+// rendered together, sorted by name so that it does not depend on the order
+// given, for a file that is written only when another template is present
+// (`{% if 'shelf' in _templates %}`). The others are the template's own: the
+// values of its `variables.json` (manifest.ts), which only that template sees
+// and which are in no answer and no manifest. The engine knows no name among
+// them. A variable the template's file lacks is undefined, an error that names
+// it wherever it is used; one that a file's text or name of the template uses
+// and whose value is not a non-empty string is an error naming it.
 //
 // One cause, one error. A template whose read or question fails renders no
 // files, since every file that uses the failed variable would add an error of
@@ -87,7 +92,7 @@
 // unused and is no error: a caller may pass more than one render needs.
 import { renderFiles } from './files.ts';
 import type { Context } from './jinja.ts';
-import { MANIFEST, readTemplate, type Template } from './manifest.ts';
+import { MANIFEST, readTemplate, type Template, VARIABLES } from './manifest.ts';
 import { type Resolution, resolveAnswers, unusedAnswers } from './questions.ts';
 import type { Answers, BirthCommand, Entry, Origin, RenderError, RenderResult, Tree } from './types.ts';
 
@@ -98,12 +103,12 @@ export function render(templates: readonly Tree[], given: Answers): RenderResult
   const listed = readAll(templates, errors);
   const read = listed.toSorted((a, b) => compare(a.manifest.name, b.manifest.name));
   const owners = ownersOf(read, errors);
-  const engine: Context = { _templates: read.map(({ manifest }) => manifest.name) };
+  const names = read.map(({ manifest }) => manifest.name);
   const resolved = new Map<Template, Resolved>();
   for (const template of resolutionOrder(read, owners, errors)) {
     const own: RenderError[] = [];
     const reads = readsOf(template, owners, resolved, listed.length < templates.length, given, own);
-    const scope = { ...engine, ...reads.values };
+    const scope = { ...template.variables, _templates: names, ...reads.values };
     const resolution = resolveAnswers(template.manifest, given, scope, own);
     errors.push(...own);
     const unresolved = new Set(own.flatMap(({ question }) => question ?? []));
@@ -114,11 +119,19 @@ export function render(templates: readonly Tree[], given: Answers): RenderResult
     const done = resolved.get(template);
     return done === undefined || done.failed
       ? []
-      : [{ template, context: { ...done.scope, ...done.resolution.context } }];
+      : [{ template, context: { ...done.scope, ...done.resolution.context }, used: new Set<string>() }];
   });
   const tree = new Map<string, Entry>();
   const files = new Map<string, Origin>();
   const rendered = [...renderFiles(renderings, errors)].sort(([a], [b]) => compare(a, b));
+  for (const { template, used } of renderings)
+    for (const [name, value] of Object.entries(template.variables))
+      if (used.has(name) && (typeof value !== 'string' || value === ''))
+        errors.push({
+          template: template.manifest.name,
+          path: VARIABLES,
+          message: `the variable \`${name}\` is used by a template and is not a non-empty string`,
+        });
   for (const [path, { entry, source, owner }] of rendered) {
     tree.set(path, entry);
     files.set(path, { template: owner.manifest.name, policy: owner.manifest.policies.get(source) ?? 'merge' });

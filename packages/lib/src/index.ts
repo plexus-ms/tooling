@@ -217,6 +217,7 @@ export {
 } from './sync.ts';
 export { type SiteResult, type SitesStep, type Take, type Taken, takeVersion } from './take.ts';
 export { templatesRoot } from './templatesRoot.ts';
+export { writeVersionFiles } from './templateVersion.ts';
 export {
   type Link,
   linksOf,

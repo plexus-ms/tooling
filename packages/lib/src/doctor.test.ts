@@ -1517,6 +1517,74 @@ test('a repo-turbo marker passes with and without turbo_cache_host, and a URL th
   ]);
 });
 
+test('a marker answering on-prem or hybrid is reported in one line that names byom, and one answering byom is not', async () => {
+  const names = ['repo-turbo', 'repo-operations'];
+  const real: Bundled = {
+    trees: new Map(await Promise.all(names.map(async (n) => [n, await readTree(join(templatesRoot(), n))] as const))),
+    render,
+  };
+  for (const name of names) {
+    const marker = (ci_strategy: string) =>
+      findings(
+        crossed([site('.', { version: '0.131.0', templates: [name], answers: { tenant: 'acme', ci_strategy } })], {
+          templates: real,
+        }),
+      );
+    assert.deepEqual(marker('byom'), [], name);
+    assert.deepEqual(marker('github'), [], name);
+    for (const old of ['on-prem', 'hybrid'])
+      assert.deepEqual(
+        marker(old),
+        [{ problem: `PLEXUS.md: \`ci_strategy\` is \`${old}\`, an old name of \`byom\`; answer \`byom\`` }],
+        `${name} ${old}`,
+      );
+  }
+});
+
+test('the Plexus version a template reads is no answer: a marker that names it is an unknown key, and one that does not passes', async () => {
+  const real: Bundled = {
+    trees: new Map([
+      ['repo-turbo', await readTree(join(templatesRoot(), 'repo-turbo'))],
+      ['repo-operations', await readTree(join(templatesRoot(), 'repo-operations'))],
+    ]),
+    render,
+  };
+  for (const [template, answers] of [
+    ['repo-turbo', { tenant: 'acme' }],
+    ['repo-operations', { tenant: 'acme' }],
+  ] as const) {
+    const marker = (extra: Record<string, unknown>) =>
+      findings(
+        crossed([site('.', { version: '0.131.0', templates: [template], answers: { ...answers, ...extra } })], {
+          templates: real,
+        }),
+      );
+    assert.deepEqual(marker({}), [], template);
+    assert.deepEqual(marker({ _plexus_version: '0.131.0' }), [{ problem: UNKNOWN_ROOT('_plexus_version') }], template);
+  }
+});
+
+test('a marker holding ci_jobs_strategy that differs from what ci_strategy gives is reported, and one that agrees, or none, is not', async () => {
+  const names = ['repo-turbo', 'repo-operations'];
+  const real: Bundled = {
+    trees: new Map(await Promise.all(names.map(async (n) => [n, await readTree(join(templatesRoot(), n))] as const))),
+    render,
+  };
+  for (const name of names) {
+    const marker = (answers: Record<string, unknown>) =>
+      findings(
+        crossed([site('.', { version: '0.131.0', templates: [name], answers: { tenant: 'acme', ...answers } })], {
+          templates: real,
+        }),
+      );
+    assert.deepEqual(marker({ ci_strategy: 'byom' }), [], name);
+    assert.deepEqual(marker({ ci_strategy: 'byom', ci_jobs_strategy: 'byom' }), [], name);
+    assert.deepEqual(marker({ ci_strategy: 'byom', ci_jobs_strategy: 'github' }), [
+      { problem: `PLEXUS.md: \`ci_jobs_strategy\` of ${name}: follows ci_strategy and is never answered` },
+    ]);
+  }
+});
+
 test('a marker that still holds ci_registry, a question no template asks any more, is an unknown key', async () => {
   const names = ['repo-turbo', 'repo-operations'];
   const real: Bundled = {

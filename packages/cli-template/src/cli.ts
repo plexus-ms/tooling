@@ -12,6 +12,15 @@
 //   plx-template render --answers answers.json new v2/basket v2/shelf
 //   plx-template merge old new project
 //
+// Add to `answers.json` what the templates of version 2 ask that version 1 did
+// not. Nothing else differs between the two renders: a template may use
+// variables, names that start with `_`, which its own `variables.json` gives
+// (manifest.ts), and a set of templates that is published may get that file
+// from its build. So take each side's templates as the package of its version
+// ships them, and no answers file holds a variable. A render fails, naming the
+// variable and the file, where a template uses one its `variables.json` lacks,
+// as it does for templates read from a git checkout that has no such file.
+//
 // The first two write the two renders, `old` and `new`, which must not exist
 // yet or be empty; the third changes `project` and prints what it did to each
 // path. Look at `diff -r old new` to see what the template changed, and at the
@@ -21,7 +30,7 @@
 // the ones `git merge-file -p -L current -L "old render" -L "new render"` gives.
 //
 // What `render` does. It reads each template directory into a tree (its
-// manifest `template.yml` and its `files/`, manifest.ts), reads the answers,
+// manifest `template.yml`, its `files/` and its `variables.json`, manifest.ts), reads the answers,
 // gives both to the core, and, where the core reports no error, writes the
 // rendered tree to the output directory, creating it where it is missing, and
 // the policies file beside it. It refuses an output directory that is not
@@ -169,7 +178,8 @@ parent of \`.\` or of a temporary directory, and an existing one is overwritten.
 
   --answers <file|->  A JSON object of answers, from a file or, with -, from
                       standard input. Without it there are none: the command
-                      never asks.
+                      never asks. A variable of a template is no answer: it
+                      is in the template's own variables.json (manifest.ts).
 
 Standard output is one JSON object:
   answers   the resolved answers, defaults of new questions included

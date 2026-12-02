@@ -17,7 +17,7 @@
 // suffix; its content is otherwise carried as it is, a byte order mark
 // included. The mode is reduced to 0o644 or, where its owner may execute it,
 // 0o755, as types.ts states. A file whose Jinja fails is an error naming its
-// path in the template.
+// path in the template; where it reads a variable nothing gives, the error names it.
 //
 // The templates of a render land in one tree, and every path is written once,
 // by one template. Two sources that render to one path are an error naming
@@ -37,7 +37,7 @@
 // A symlink anywhere in a template is rejected where the template is read
 // (manifest.ts).
 import { messageOf } from './errors.ts';
-import { type Context, renderString } from './jinja.ts';
+import { type Context, renderString, usedVariables } from './jinja.ts';
 import { FILES, type Template } from './manifest.ts';
 import { DIRECTORY, type Entry, fileMode, isExecutable, MODE_TYPE, REGULAR, type RenderError } from './types.ts';
 
@@ -48,10 +48,11 @@ export interface Rendered {
   readonly owner: Template;
 }
 
-/** A template, and the context its files render in. */
+/** A template, the context its files render in, and the names its files' text and paths use, which the render adds to. */
 export interface Rendering {
   readonly template: Template;
   readonly context: Context;
+  readonly used: Set<string>;
 }
 
 const SUFFIX = '.jinja';
@@ -128,8 +129,8 @@ export function renderFiles(renderings: readonly Rendering[], errors: RenderErro
   // The directories that may land empty, by rendered path: directories at one
   // path are one, named by the first source of the template whose name sorts first.
   const directories = new Map<string, Rendered>();
-  for (const { template, context } of renderings) {
-    for (const [path, source] of renderTemplate(template, context, put, errors)) {
+  for (const { template, context, used } of renderings) {
+    for (const [path, source] of renderTemplate(template, context, put, errors, used)) {
       const first = directories.get(path);
       if (first === undefined || template.manifest.name < first.owner.manifest.name)
         directories.set(path, { entry: EMPTY_DIRECTORY, source, owner: template });
@@ -162,7 +163,13 @@ function renderTemplate(
   context: Context,
   put: (path: string, value: Rendered) => void,
   errors: RenderError[],
+  used: Set<string>,
 ): Map<string, string> {
+  // Every Jinja source rendered, a file's text or a part of its path, adds the names it reads to `used`.
+  const show = (source: string): string => {
+    for (const name of usedVariables(source)) used.add(name);
+    return renderString(source, context);
+  };
   const fail = (source: string, message: string): 'failed' => {
     errors.push({ template: template.manifest.name, path: `${FILES}${source}`, message });
     return 'failed';
@@ -173,7 +180,7 @@ function renderTemplate(
     if (typeof parent === 'string') return 'skipped';
     let part: string;
     try {
-      part = renderString(name, context);
+      part = show(name);
     } catch (error) {
       return fail(source, `error rendering template path ${source}: ${messageOf(error)}`);
     }
@@ -220,7 +227,7 @@ function renderTemplate(
       continue;
     }
     try {
-      put(path, { entry: written(encoder.encode(renderString(text, context)), entry.mode), source, owner: template });
+      put(path, { entry: written(encoder.encode(show(text)), entry.mode), source, owner: template });
     } catch (error) {
       fail(source, messageOf(error));
     }
