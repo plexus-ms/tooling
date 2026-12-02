@@ -28,6 +28,7 @@
     mode: "0644"
   when: actions_runners_vault_cli.rc != 0
 
+# The repository is the vendor's amd64 one: runner hosts are amd64 (§ 6.7 PLX).
 - name: The vendor's apt repository for the vault's CLI
   ansible.builtin.copy:
     dest: /etc/apt/sources.list.d/1password.sources
