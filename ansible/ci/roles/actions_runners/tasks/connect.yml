@@ -35,9 +35,8 @@
     that: actions_runners_connect_credentials_stat.stat.exists or ansible_check_mode
     fail_msg: >-
       The host has no credentials for the Connect server and the run brought
-      none: CI_CONNECT_CREDENTIALS (the 1password-credentials.json) and
-      CI_CONNECT_TOKEN, from the CI vault's item 1password-connect through secrets.env;
-      or actions_runners_connect false.
+      none: actions_runners_connect_credentials (the 1password-credentials.json)
+      and actions_runners_connect_token; or actions_runners_connect false.
 
 - name: Write what Connect runs
   ansible.builtin.copy:

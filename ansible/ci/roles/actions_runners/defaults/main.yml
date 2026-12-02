@@ -1,62 +1,103 @@
 ---
-# A CI runner host of the tenant's own (§ 8 PLX-Delivery), under the on-prem
-# and the hybrid strategy alike: container slots, each a systemd unit that
-# runs one job in a fresh container of the runner image and is started again
-# by systemd when the job ends. A slot is registered just in time: its unit
-# mints a single-use runner config with the tenant's GitHub App before each
-# container, so nothing registered outlives a job and no registration token
-# is ever stored.
+# A CI runner host of the tenant's own (§ 8 PLX-Delivery): container slots,
+# each a systemd unit that runs one job in a fresh container of the runner
+# image and is started again by systemd when the job ends. A slot is
+# registered just in time: its unit mints a single-use runner config with the
+# tenant's GitHub App before each container, so nothing registered outlives a
+# job and no registration token is ever stored. The host is set up by
+# plexus.ci.playbook run on itself, which mounts this role and says where its
+# values and secrets come from.
 #
-# The slots come in the three sizes the jobs ask for (ci-small, ci-medium,
-# ci-large), and a host carries any number of each: one host with every
-# size, or a host per slot. The strategy decides which sizes a tenant needs:
-# under on-prem all three.
+# The slots come in two kinds, named for the jobs they run and cut by what
+# those jobs may hold, and a host carries any number of each. Every slot runs
+# the same container of the environment image (files/ci-runner), as the
+# image's user runner, whose uid the host gives a user of its own, ci-runner,
+# with no login, before any admin is created (tasks/host.yml), so that the
+# caches are that user's and no admin's. What a slot's container holds, by
+# kind (files/ci-runner-slot; tests/runner-slot-mounts.sh holds it):
 #
-# Every slot, whatever its size, runs the same container of the environment
-# image (files/ci-runner): no Docker
-# socket, since no job needs a daemon and a socket would be root on this
-# host, no privileges, and the host's network, so that it reaches the
-# registry pair on localhost and the overlay's names the host resolves. The
-# size decides the memory limit and which caches the slot shares (below).
-# Every slot holds the job's secrets in flight like any runner: one host
-# serves one tenant and runs nothing else (§ 1 PLX-Tenancy).
+#   every slot  the job's single-use runner config; its kind's memory limit;
+#               the host's network, on which it reaches what listens on the
+#               host's loopback, which takes no token there but where named:
+#               the BuildKit service, whose address it is told
+#               (BUILDKIT_HOST), the two cache servers, the registry pair
+#               where it runs and the Connect server where it runs; and the
+#               overlay's names, where the host has joined it. With
+#               actions_runners_connect, the Connect server's address and
+#               token (OP_CONNECT_HOST, OP_CONNECT_TOKEN), and so every
+#               secret of the vault the Connect server serves, in a repo
+#               slot as in a delivery slot. And what its job brings: the
+#               forge's token for the job and the secrets the job reads
+#   repo        runs a repo's own code, and besides: the caches the repo
+#               slots share, mounted read-write (actions_runners_cache_dir),
+#               and the addresses and tokens of the host's two cache servers
+#               (plexus.ci.turbo_cache); never the deploy key
+#   delivery    runs the jobs that hold the deploy key, and besides nothing:
+#               it mounts no directory another job can write and holds no
+#               cache token
 #
-# The host needs Docker before this role (docker). The role opens no
-# port: the runner polls the forge, and the registry pair listens on loopback.
-# Mount it in the playbook of the cadence the host is on, after docker
-# and before firewall.
+# No slot holds a capability, which also keeps sudo, which the image grants,
+# from working; nor the Docker socket, since no job needs a daemon and the
+# socket would be root on this host; nor the App's key, the host vault's
+# token, a bucket's key or the registry's storage key, which are root's on
+# the host. Every slot holds its job's secrets in flight like any runner: one
+# host serves one tenant and runs nothing else (§ 1 PLX-Tenancy).
+#
+# A slot registers as <host>-<kind>-<n>, after the host's own name, with the
+# one label ci-<kind>, which is what a job asks for. Two hosts of one name
+# remove each other's registrations, since a slot frees its name before it
+# registers: every host needs a name of its own.
+#
+# No sender on the host reaches the provider's metadata addresses, where the
+# user-data with the host's one secret is served, but cloud-init's own units
+# and the host's own neighbour discovery to the IPv6 address, which carries
+# no data (tasks/metadata.yml): a table of nftables drops the traffic on its
+# way out of the host and through it, for the root processes a job can steer
+# as well, the BuildKit service fetching a build's ADD <url> and a build step
+# forwarded from its bridge, and lets through only the sockets of the units
+# whose names begin with `cloud-`, whose cgroups systemd puts into a set as
+# they start (NFTSet=). The table is a fragment of the host firewall
+# (plexus.host.firewall), so that it loads at boot before cloud-init starts,
+# and no load of the ruleset opens the addresses for a moment or empties the
+# set. On a runner host `systemctl stop nftables` leaves the ruleset in
+# force, firewall and Docker's tables included; only `nft flush ruleset`
+# removes it. It is a netfilter rule: a raw socket on the host's network
+# passes no hook on its way out, which no slot can open without CAP_NET_RAW.
+#
+# The host needs Docker before this role (docker), and the cache servers'
+# file a repo slot reads (turbo_cache). The role opens no port: the runner
+# polls the forge.
+#
+# A runner host sends no mail: the playbook mounts no mail relay, so a failed
+# unit, the housekeeping's disk alert among them, shows in the journal alone.
 
-# Where the slots register: `repo` registers them on one repository (they
-# are then that repository's alone, whatever runner groups the organisation
-# has), `org` at the organisation, in a runner group of it.
-actions_runners_scope: repo
+# Where the slots register: `org` at the organisation, in a runner group of
+# it, `repo` on one repository (they are then that repository's alone,
+# whatever runner groups the organisation has).
+actions_runners_scope: org
+# The organisation, for scope `org`; the playbook names the tenant's.
+actions_runners_org: "{{ actions_runners_repo.split('/')[0] }}"
 # The repository, owner/name, for scope `repo`.
 actions_runners_repo: ""
-# The organisation, for scope `org`; the repository's owner by default.
-actions_runners_org: "{{ actions_runners_repo.split('/')[0] }}"
 # The runner group, by name, for scope `org`. A group other than Default is
 # a GitHub Team feature; on GitHub Free every private repo of the
 # organisation can use what registers here.
 actions_runners_runner_group: Default
 
-# The slots, by size: `small: { count: 4 }` is the units ci-runner@small-1
-# to ci-runner@small-4, each registering with the label ci-small (§ 8
-# PLX-Delivery: plan, publish, deploy, cleanup and housekeeping are small,
-# test is medium, e2e is large). `memory` is the limit of one
-# slot's container, as `docker run --memory` takes it; under it a job is
-# killed rather than the host starved, and it covers everything the job
-# starts, a browser and a test database included. Empty, or left out,
-# is no limit. A size with count 0, or dropped, stops and disables its units.
-# The sum of count × memory is the host's to afford; one large slot per host
-# is the layout that keeps two builds from contending.
+# The slots, by kind: `repo: { count: 2, memory: 8g }` is the units
+# ci-runner@repo-1 and ci-runner@repo-2, each registering with the label
+# ci-repo. `memory` is the limit of one slot's container, as `docker run --memory` takes it; under it
+# a job is killed rather than the host starved, and it covers everything the
+# job starts, a browser and a test database included; empty is no limit.
+# Both keys are required. A kind with count 0, or dropped, stops and disables
+# its units. The sum of count × memory is the host's to afford. Any other
+# kind, a size of earlier slots among them, a kind without count or memory,
+# and any other key of a kind fail the run before it changes anything.
 actions_runners_slots:
-  small: { count: 4, memory: 2g }
-  medium: { count: 1, memory: 8g }
-  large: { count: 0, memory: 16g }
-# Labels every slot carries besides its size.
-actions_runners_extra_labels: []
+  repo: { count: 1, memory: 8g }
+  delivery: { count: 1, memory: 2g }
 
-# The runner image, one for every size, built upstream in
+# The runner image, one for every kind, built upstream in
 # plexus-ms/tooling from this role's files/ci-runner by runner-image.yml,
 # with provenance. The tag is the version's to write, never the update bot's; a host trying an unreleased image
 # overrides it with `…:sha-<commit>` from a manual run of runner-image.yml,
@@ -71,33 +112,34 @@ actions_runners_image: ghcr.io/plexus-ms/ci-runner:0.134.1
 actions_runners_image_build: false
 
 # The tenant's GitHub App, which mints the just-in-time configs: its client
-# id and private key, from the CI vault through secrets.env (the vault
-# `<tenant>-ci`, item github-app). It needs "Administration: write" on the
-# repository for scope `repo`, "Self-hosted runners: write" on the
-# organisation for scope `org`. Written root-only to the host; once there,
-# a run without them keeps what the host has.
-actions_runners_app_client_id: "{{ lookup('env', 'CI_APP_CLIENT_ID') | default('', true) }}"
-actions_runners_app_private_key: "{{ lookup('env', 'CI_APP_PRIVATE_KEY') | default('', true) }}"
+# id and private key, which the playbook reads from the host's vault. It
+# needs "Self-hosted runners: write" on the organisation for scope `org`,
+# "Administration: write" on the repository for scope `repo`. Written
+# root-only to the host; once there, a run without them keeps what the host
+# has.
+actions_runners_app_client_id: ""
+actions_runners_app_private_key: ""
 
-# The registry pair (`ci_registry: own`): the CNCF distribution registry on
+# The registry pair, off unless asked for: the CNCF distribution registry on
 # 127.0.0.1:5000 against this week's bucket, read-write, and on :5001
 # against the previous week's, read-only, as a job elsewhere starts them
 # for itself (`plx-ci registry`, which finds them answering here and starts
 # nothing). The buckets are `<owner>-ci-registry-<YYYY-wWW>`; the
 # housekeeping creates this week's when it is missing and moves the pair to
-# the new buckets at the week change. Set false for a tenant on GHCR alone.
-actions_runners_registry: true
+# the new buckets at the week change. Its storage key is not in the host's
+# vault: a run that asks for the pair brings it in its environment.
+actions_runners_registry: false
 actions_runners_registry_owner: "{{ actions_runners_org }}"
 actions_runners_registry_image: registry:2
-# The storage key of the CI vault (item bucket-registry), read and write on
+# The storage key (item bucket-registry of the CI vault), read and write on
 # the buckets plus creating them; root-only on the host, kept like the App's.
 actions_runners_registry_endpoint: "{{ lookup('env', 'REGISTRY_ENDPOINT') | default('', true) }}"
 actions_runners_registry_region: "{{ lookup('env', 'REGISTRY_REGION') | default('', true) }}"
 actions_runners_registry_access_key: "{{ lookup('env', 'REGISTRY_ACCESS_KEY') | default('', true) }}"
 actions_runners_registry_secret_key: "{{ lookup('env', 'REGISTRY_SECRET_KEY') | default('', true) }}"
 
-# The caches the medium and large slots share, bind-mounted into their
-# containers (ci-runner-slot), each safe for concurrent jobs:
+# The caches the repo slots share, bind-mounted into their containers
+# (ci-runner-slot), each safe for concurrent jobs:
 #
 #   pnpm-store      the pnpm store, content-addressed, files added by atomic
 #                   rename
@@ -115,21 +157,24 @@ actions_runners_registry_secret_key: "{{ lookup('env', 'REGISTRY_SECRET_KEY') | 
 # cached file against the hash its index records, which catches corruption,
 # not a job that rewrites both, and its documentation (storeDir,
 # verifyStoreIntegrity) keeps a store to mutually trusted jobs. So which
-# slots share follows the secrets their jobs hold (the maintainer's
-# decision). A small slot runs plan, publish, deploy and housekeeping, the
-# jobs that hold the deploy and publish secrets: it mounts none of these,
-# runs only what the image carries, read-only, and installs a repo's pin or
-# its packages it needs into its own container, which goes with the job.
-# The medium and large slots run test and e2e and share all four among
-# themselves, a job there able to change what a later one runs: accepted,
-# since none of them holds the deploy or publish secrets, though an e2e job
-# holds the keys of the trusted cache, in the cache server it starts, and the
-# app's server-actions key, so a test or e2e job can change what a later e2e
-# job runs while it writes the trusted cache. Nothing prunes the caches: a
-# version no repo pins any more stays until removed by hand. Owned by the
-# image's runner user.
+# slots share follows the secrets their jobs hold. A delivery slot, whose job
+# holds the deploy key, mounts none of these, runs only what the image
+# carries, read-only, and installs what it lacks into its own container,
+# which goes with the job. The repo slots share all four among themselves, a
+# job there able to change what a later one runs: accepted, since none of
+# them holds the deploy key, though each holds the trusted cache's token and
+# a build's server-actions key, so a job can change what a later one builds
+# and publishes. Nothing prunes the caches: a version no repo pins any more
+# stays until removed by hand.
 actions_runners_cache_dir: /var/cache/ci-runner
+# The uid of the image's user runner, which the host gives its user
+# ci-runner; the run fails before anything changes when an account of the
+# host has it already.
 actions_runners_runner_uid: 1001
+
+# The provider's metadata addresses, which no sender on the host but
+# cloud-init's units reaches.
+actions_runners_metadata_addresses: [169.254.169.254, "fe80::a9fe:a9fe"]
 
 # A 1Password Connect server on the host (`actions_runners_connect`): an
 # encrypted copy of the CI vault, synced by one container and served on
@@ -137,17 +182,21 @@ actions_runners_runner_uid: 1001
 # and never count against the account's service-account limits, which a day
 # of CI exhausts on the smaller plans (§ 8 PLX-Delivery). The slots get the
 # server's address and token in their environment, and load-secrets-action
-# prefers them over the service account token the workflows set; the forge's
-# runners keep the service account. Created once
+# prefers them over the service account token the workflows set; a launched
+# instance and the forge's runners keep the service account. Created once
 # per tenant in 1Password (Developer tools, Infrastructure Secrets
 # Management): a Connect server with access to the CI vault, its
 # 1password-credentials.json, and an access token for that vault, both kept
-# in the CI vault's item `1password-connect` and read from secrets.env as
-# CI_CONNECT_CREDENTIALS and CI_CONNECT_TOKEN. Those names on purpose: the
-# playbook's own `op run` would take OP_CONNECT_* for itself.
+# in the host's vault, which the playbook reads them from. Off by default:
+# without it the jobs read the CI vault with the service account the
+# workflows hand them, which serves any number of hosts, whereas whether one
+# Connect server's credentials serve several hosts at once is untried. With
+# it every slot of both kinds holds a token that reads whatever the Connect
+# server's vault holds: a repo slot, which runs a repo's own code, then reads
+# the deploy key too, which the CI vault holds for the delivery jobs.
 actions_runners_connect: false
-actions_runners_connect_credentials: "{{ lookup('env', 'CI_CONNECT_CREDENTIALS') | default('', true) }}"
-actions_runners_connect_token: "{{ lookup('env', 'CI_CONNECT_TOKEN') | default('', true) }}"
+actions_runners_connect_credentials: ""
+actions_runners_connect_token: ""
 # The images, pinned exactly (the registry publishes no major alias), the
 # two always at the same version.
 actions_runners_connect_image_api: 1password/connect-api:1.8.4
@@ -159,15 +208,14 @@ actions_runners_connect_uid: 999
 actions_runners_connect_port: 8080
 
 # Housekeeping, hourly: the registry pair onto this week's buckets, the
-# pinned image pulled, stopped containers, unused images and volumes removed; fails,
-# and so mails through mail, when the root file system is fuller
-# than this afterwards.
+# pinned image pulled, stopped containers, unused images and volumes removed;
+# fails when the root file system is fuller than this afterwards.
 actions_runners_disk_alert_percent: 85
 
 # The BuildKit service (§ 8 PLX-Delivery): one buildkitd on the host, the
-# systemd unit ci-buildkit, through which the publish job of a small or
-# medium slot builds and pushes its image without a Docker daemon of its
-# own, with buildx's remote driver:
+# systemd unit ci-buildkit, through which the publish step of a job builds
+# and pushes its image without a Docker daemon of its own, with buildx's
+# remote driver:
 #
 #   docker buildx create --name <builder> --driver remote tcp://127.0.0.1:<port>
 #   docker buildx build --builder <builder> --platform linux/amd64 --push …
@@ -188,8 +236,8 @@ actions_runners_disk_alert_percent: 85
 # runner's Docker.
 #
 # Nothing removes the service from a host once this role ran there: a host
-# dropped from the group `ci`, or a tenant that switches to `github`, keeps
-# it running until someone runs `systemctl disable --now ci-buildkit` and
+# kept while its tenant switches to `github` keeps it running until someone
+# runs `systemctl disable --now ci-buildkit` and
 # deletes the unit, /etc/buildkit, /var/lib/buildkit and the binaries. The
 # bridge buildkit0, its route and its NAT rules (iptables chains CNI-*)
 # outlive a stop of the service until a reboot or `ip link delete
