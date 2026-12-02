@@ -144,7 +144,8 @@ server.serve_forever()
 /**
  * The runner of a slot: idle until /stand-in/jobs/<name> exists, busy for as
  * long as it does, then the job has ended and the forge drops the
- * registration, as it does a just-in-time runner's, and the runner exits.
+ * registration, as it does a just-in-time runner's (unless /stand-in/keep
+ * exists, and it stays listed), and the runner exits.
  */
 const RUNNER = `#!/bin/sh
 . /etc/ci-runner/runner.env
@@ -154,7 +155,7 @@ while [ ! -e /stand-in/jobs/$name ]; do sleep 0.2 & wait $!; done
 touch /stand-in/busy/$name
 while [ -e /stand-in/jobs/$name ]; do sleep 0.2 & wait $!; done
 rm -f /stand-in/busy/$name
-curl -fsS -X POST -d "{\\"name\\": \\"$name\\"}" https://api.github.com/__ended >/dev/null
+[ -e /stand-in/keep ] || curl -fsS -X POST -d "{\\"name\\": \\"$name\\"}" https://api.github.com/__ended >/dev/null
 `;
 const CERTIFICATE = `set -eu
 mkdir -p /etc/forge-stand-in && cd /etc/forge-stand-in
@@ -289,6 +290,8 @@ before(async () => {
 });
 
 after(async () => {
+  // What the stand-ins made as root in the shared directory, which the test's own user could not remove.
+  if (host) await shellOnHost('rm -rf /stand-in/jobs /stand-in/busy /stand-in/refuse /stand-in/keep');
   if (host) await tryRun('docker', ['rm', '-f', '-v', host], here);
   await close();
 });
@@ -313,7 +316,7 @@ async function running() {
  */
 async function fresh(others: string[] = OTHERS, base = ORG) {
   await shellOnHost(
-    'systemctl stop "ci-runner@*"; rm -rf /stand-in/jobs /stand-in/busy /stand-in/refuse; mkdir -p /stand-in/jobs /stand-in/busy',
+    'systemctl stop "ci-runner@*"; rm -rf /stand-in/jobs /stand-in/busy /stand-in/refuse /stand-in/keep; mkdir -p /stand-in/jobs /stand-in/busy',
   );
   await forge('/__reset', {});
   await forge('/__add', { base, names: others });
@@ -392,5 +395,80 @@ describe('a runner host takes its runners off the forge before it is destroyed',
     const again = await unregister();
     assert.equal(again.ok, true, again.output);
     assert.equal(last(again.output), 'ci-runner-unregister: runner-a: removed 1, still listed 0', again.output);
+  });
+
+  /** A job in flight on repo-1, as the forge sees it: its runner is busy. */
+  async function jobOnRepo1() {
+    await onHost('touch', `/stand-in/jobs/${NAME}-repo-1`);
+    await until(
+      'the job to start',
+      async () => (await shellOnHost(`test -e /stand-in/busy/${NAME}-repo-1`)).ok,
+      30_000,
+    );
+  }
+
+  for (const [keeps, what] of [
+    [false, 'the forge drops it as the job ends'],
+    [true, 'it stays listed as the job ends'],
+  ] as const)
+    test(`a slot with a job in flight is waited for, the others are removed at once, the runner is gone when the job has ended (${what}), and the slot does not register again`, async () => {
+      await fresh();
+      if (keeps) await onHost('touch', '/stand-in/keep');
+      await jobOnRepo1();
+      const registered = (await state()).registered.length;
+      await onHost('rm', '-f', '/tmp/unregister.out', '/tmp/unregister.rc');
+      await tryRun(
+        'docker',
+        [
+          'exec',
+          '-d',
+          host,
+          'sh',
+          '-c',
+          'POLL=1 ci-runner-unregister >/tmp/unregister.out 2>&1; echo $? >/tmp/unregister.rc',
+        ],
+        here,
+      );
+      const output = async () => (await shellOnHost('cat /tmp/unregister.out')).output;
+      await until(
+        'the command to say what it waits for',
+        async () => /waiting for repo-1/.test(await output()),
+        30_000,
+      );
+      // The idle slots are gone, the busy one runs with its runner listed, and the command has not ended.
+      assert.deepEqual(await running(), ['repo-1']);
+      assert.deepEqual(names((await state()).runners[ORG]), names([...OTHERS, `${NAME}-repo-1`]));
+      assert.equal((await shellOnHost('test -e /tmp/unregister.rc')).ok, false);
+      await onHost('rm', `/stand-in/jobs/${NAME}-repo-1`);
+      await until('the command to end', async () => (await shellOnHost('test -e /tmp/unregister.rc')).ok, 60_000);
+      assert.equal((await onHost('cat', '/tmp/unregister.rc')).trim(), '0', await output());
+      assert.equal(last(await output()), `ci-runner-unregister: runner-a: removed ${keeps ? 3 : 2}, still listed 0`);
+      assert.deepEqual(names((await state()).runners[ORG]), names(OTHERS));
+      assert.deepEqual(await running(), []);
+      await new Promise((resolve) => setTimeout(resolve, 7000));
+      assert.deepEqual(await running(), []);
+      assert.equal((await state()).registered.length, registered);
+      // The command leaves nothing of its own behind: the slots restart after an exit again.
+      assert.equal((await shellOnHost('ls /run/systemd/system/ci-runner@.service.d')).ok, false);
+      assert.equal((await onHost('systemctl', 'show', '-p', 'Restart', unit('repo-1'))).trim(), 'Restart=always');
+    });
+
+  test('with --now every slot is stopped, a job in flight included, and every runner removed', async () => {
+    await fresh();
+    await jobOnRepo1();
+    const ran = await unregister('--now');
+    assert.equal(ran.ok, true, ran.output);
+    assert.match(ran.output, /^ci-runner-unregister: stopped repo-1 with its job running$/m);
+    assert.equal(last(ran.output), 'ci-runner-unregister: runner-a: removed 3, still listed 0', ran.output);
+    assert.deepEqual(names((await state()).runners[ORG]), names(OTHERS));
+    assert.deepEqual(await running(), []);
+  });
+
+  test('after the command a restart of the slots registers the host anew', async () => {
+    const before = (await state()).registered.length;
+    await onHost('systemctl', 'restart', ...SLOTS.map(unit));
+    await until('the slots to register', async () => (await state()).registered.length === before + 3, 60_000);
+    assert.deepEqual(names((await state()).runners[ORG]), names([...OTHERS, ...OURS]));
+    assert.deepEqual((await running()).sort(), [...SLOTS].sort());
   });
 });
