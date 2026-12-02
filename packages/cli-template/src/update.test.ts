@@ -88,3 +88,27 @@ test('an update by hand: render the old template, render the new one, merge into
     s.remove();
   }
 });
+
+test('an update by hand where the templates read a variable: each version carries its own, and no answer holds one', () => {
+  const s = scratch();
+  try {
+    const template = (version: string, stamp: string) => ({
+      'template.yml': 'name: basket\nquestions:\n  fruit:\n    type: str\n',
+      'variables.json': `{"_version": "${version}"}`,
+      'files/pin.txt.jinja': `pin {{ _version }}\n${stamp}\n`,
+    });
+    put(s.path('v1'), template('1.0.0', 'one'));
+    put(s.path('v2'), template('2.0.0', 'two'));
+    put(s.dir, { 'answers.json': '{"fruit": "pear"}' });
+    const first = plxTemplate(['render', '--answers', s.path('answers.json'), s.path('old'), s.path('v1')]);
+    assert.equal(first.code, 0, first.stderr);
+    const second = plxTemplate(['render', '--answers', s.path('answers.json'), s.path('new'), s.path('v2')]);
+    assert.equal(second.code, 0, second.stderr);
+    cpSync(s.path('old'), s.path('project'), { recursive: true });
+    const merged = plxTemplate(['merge', s.path('old'), s.path('new'), s.path('project')]);
+    assert.equal(merged.code, 0, merged.stderr);
+    assert.deepEqual(read(s.path('project')), { 'pin.txt': 'pin 2.0.0\ntwo\n' });
+  } finally {
+    s.remove();
+  }
+});

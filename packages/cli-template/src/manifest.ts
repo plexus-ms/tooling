@@ -1,7 +1,19 @@
 // The manifest reader: a template's tree split into its manifest, read from
-// `template.yml`, and the files it renders, below `files/`. Any other entry of
-// the tree, a note for the template's authors beside the manifest, is not part
-// of the template and is ignored.
+// `template.yml`, the files it renders, below `files/`, and its variables, read
+// from `variables.json`. Any other entry of the tree, a note for the
+// template's authors beside the manifest, is not part of the template and is
+// ignored.
+//
+// Variables. `variables.json` is a JSON object of names that start with `_`
+// to values, which the template's files and questions see beside the engine's
+// own and which no answer holds: whoever packs a template writes the file
+// into the directory (a build, never an author), and the engine reads it as it
+// reads any entry of the tree and knows no name in it. It is a file of the
+// template's own and not one for a whole root of templates, because a template
+// is what the engine is given, so that the variables travel with the template
+// into any render of it, by any version of whoever calls the engine; it lies
+// beside the manifest and not below `files/`, so that no file a template
+// renders can be it. A template without the file has no variables.
 //
 // The manifest is YAML, a map of five keys, of which only `name` is required:
 //
@@ -50,16 +62,19 @@ import {
   type Tree,
 } from './types.ts';
 
-/** A template read: its manifest, and its files by their path below `files/`. */
+/** A template read: its manifest, its files by their path below `files/`, and its variables. */
 export interface Template {
   readonly manifest: Manifest;
   readonly files: Tree;
+  readonly variables: Readonly<Record<string, unknown>>;
 }
 
 /** Where a template's tree holds its manifest. */
 export const MANIFEST = 'template.yml';
 /** The directory of a template's tree that holds its files. */
 export const FILES = 'files/';
+/** Where a template's tree holds its variables. */
+export const VARIABLES = 'variables.json';
 
 const KEYS = ['name', 'questions', 'reads', 'policies', 'birth'];
 const FIELDS = ['type', 'default', 'help', 'when', 'validator', 'choices'];
@@ -68,6 +83,8 @@ const POLICIES: readonly string[] = ['merge', 'born-once'] satisfies Policy[];
 /** What a template is called: lowercase letters, digits and hyphens, from a letter. */
 export const TEMPLATE_NAME = /^[a-z][a-z0-9-]*$/;
 const VARIABLE = /^[A-Za-z][A-Za-z0-9_]*$/;
+/** The one variable the engine makes itself, the names of the templates rendered together. */
+export const TEMPLATES_VARIABLE = '_templates';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
@@ -102,8 +119,37 @@ export function readTemplate(tree: Tree, position: number, errors: RenderError[]
   const reads = readReads(data.reads, questions, problem);
   const policies = readPolicies(data.policies, files, problem);
   const birth = readBirth(data.birth, problem);
+  const variables = readVariables(tree, problem);
   if (failed) return undefined;
-  return { manifest: { name: template, questions, reads, policies, birth }, files };
+  return { manifest: { name: template, questions, reads, policies, birth }, files, variables };
+}
+
+/** The variables of the tree's `variables.json`, none where it has none; its problems go to `problem`. */
+function readVariables(tree: Tree, problem: Problem): Record<string, unknown> {
+  const entry = tree.get(VARIABLES);
+  if (entry === undefined) return {};
+  let data: unknown;
+  try {
+    data = JSON.parse(utf8.decode(entry.bytes));
+  } catch (error) {
+    problem(`${VARIABLES} is no JSON: ${messageOf(error)}`, undefined, VARIABLES);
+    return {};
+  }
+  if (!isMap(data)) {
+    problem(`${VARIABLES} is not a map`, undefined, VARIABLES);
+    return {};
+  }
+  for (const name of Object.keys(data)) {
+    if (!name.startsWith('_') || name === TEMPLATES_VARIABLE)
+      problem(
+        name === TEMPLATES_VARIABLE
+          ? `${VARIABLES} names \`${name}\`, which is the engine's own`
+          : `${VARIABLES} names \`${name}\`, and the names of variables start with \`_\``,
+        undefined,
+        VARIABLES,
+      );
+  }
+  return data;
 }
 
 function parseManifest(tree: Tree, problem: Problem): { data: YamlMap; doc: Document } | undefined {

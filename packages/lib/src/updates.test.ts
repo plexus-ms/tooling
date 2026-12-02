@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
-import { type Answers, readTree, render } from '@plexus-ms/cli-template';
+import { type Answers, readTree } from '@plexus-ms/cli-template';
 import { templatesRoot } from './templatesRoot.ts';
-import { generatedFrom, renderBundled, textOf } from './testing/bundled.ts';
+import { generatedFrom, renderAt, renderBundled, textOf } from './testing/bundled.ts';
 import { CHOICES, distinct } from './testing/shapes.ts';
 
 const REPOS = ['repo-turbo', 'repo-operations'] as const;
@@ -55,13 +55,16 @@ test('the days before a minor version is taken are zero or more', async () => {
   }
 });
 
-test('it reads the CI strategy, which it needs from the repo template', async () => {
+test('it reads the CI strategy and the strategy the jobs run under, which it needs from the repo template', async () => {
   const alone = await renderBundled(['updates'], {});
   assert.deepEqual(
     alone.errors.map((e) => e.question),
-    ['ci_strategy'],
+    ['ci_strategy', 'ci_jobs_strategy'],
   );
-  assert.deepEqual((await renderBundled(['updates'], { ci_strategy: 'github' })).errors, []);
+  assert.deepEqual(
+    (await renderBundled(['updates'], { ci_strategy: 'github', ci_jobs_strategy: 'github' })).errors,
+    [],
+  );
   const byom = await beside('repo-turbo', { ci_strategy: 'byom' });
   assert.match(textOf(byom, '.github/workflows/plx-update.yml'), /strategy: \$\{\{ vars\.CI_STRATEGY \|\| 'byom' \}\}/);
 });
@@ -125,12 +128,12 @@ test('each repo template renders without updates in every answer shape, and no f
   for (const repo of REPOS) {
     const alone = [await readTree(join(templatesRoot(), repo))];
     const both = [...alone, await readTree(join(templatesRoot(), 'updates'))];
-    const shapes = distinct(CHOICES[repo], (answers: Answers) => render(alone, answers));
+    const shapes = distinct(CHOICES[repo], (answers: Answers) => renderAt(alone, answers));
     assert.ok(shapes.length > 10, `${repo}: ${shapes.length} shapes`);
     for (const { answers, result } of shapes) {
       const shape = `${repo} ${JSON.stringify(answers)}`;
       assert.deepEqual(result.errors, [], shape);
-      const missing = [...render(both, answers).files.keys()].filter((path) => !result.files.has(path));
+      const missing = [...renderAt(both, answers).files.keys()].filter((path) => !result.files.has(path));
       assert.deepEqual(missing.sort(), FILES, shape);
       for (const [path, { bytes }] of result.tree)
         for (const gone of missing)

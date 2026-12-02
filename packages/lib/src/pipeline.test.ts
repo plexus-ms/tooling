@@ -12,11 +12,11 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { type Answers, readTree, render as renderTrees } from '@plexus-ms/cli-template';
+import { type Answers, readTree } from '@plexus-ms/cli-template';
 import { parse } from 'yaml';
 import { templatesRoot } from './templatesRoot.ts';
 import { CURRENT } from './testing/before.ts';
-import { pathsOf, renderBundled, textOf } from './testing/bundled.ts';
+import { pathsOf, renderAt, renderBundled, textOf } from './testing/bundled.ts';
 import { CHOICES, distinct } from './testing/shapes.ts';
 
 const WORKFLOWS = join(import.meta.dirname, '..', '..', '..', '.github', 'workflows');
@@ -379,7 +379,7 @@ test.before(async () => {
 
 test('no workflow of an app repo names plexus-ms/tooling or a Plexus version, whatever the answers', () => {
   const shapes = distinct({ ...CHOICES['repo-turbo'], publishes_packages: [false] }, (answers: Answers) =>
-    renderTrees([repoTurbo], answers),
+    renderAt([repoTurbo], answers),
   );
   assert.ok(shapes.length > 10, `${shapes.length} shapes`);
   for (const { answers, result } of shapes)
@@ -400,7 +400,7 @@ function renderedWorkflows(): { path: string; text: string }[] {
     [[repoTurbo, updates], CHOICES['repo-turbo']],
     [[repoOperations, updates], CHOICES['repo-operations']],
   ] as const)
-    for (const { result } of distinct(choices, (a: Answers) => renderTrees(trees, a)))
+    for (const { result } of distinct(choices, (a: Answers) => renderAt(trees, a)))
       for (const path of pathsOf(result).filter((p) => p.startsWith('.github/workflows/'))) {
         const text = textOf(result, path);
         found.set(`${path}\n${text}`, { path, text });

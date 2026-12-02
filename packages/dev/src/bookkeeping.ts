@@ -3,7 +3,10 @@
 // construction (§ 1.5 PLX). Pure functions from a file's text to its new text;
 // `ship` reads, transforms and plans a write for each one that changed. The
 // workflow refs are moved by the same transform a repo taking the version runs,
-// `bumpWorkflowRefs` of @plexus-ms/lib.
+// `bumpWorkflowRefs` of @plexus-ms/lib. The templates are no part of it: the
+// build of `@plexus-ms/cli` writes the Plexus version into the templates it packs
+// (templateVersion.ts of @plexus-ms/lib), so no file below `templates/` is ever
+// written.
 //
 // One writer per pin (§ 1 PLX-Updates): the pins below are the version's and
 // nobody else's; the update bot is told to leave them alone.
@@ -18,27 +21,6 @@ export const galaxyFile = (collection: string): string => `ansible/${collection}
 /** `galaxy.yml` mirrors the tag: SCM installs record this version and reinstall on any different one. */
 export const bumpGalaxyVersion = (text: string, version: string): string =>
   text.replace(/^(version: )\d+\.\d+\.\d+/m, `$1${version}`);
-
-/** The git source of the `plexus.*` collections, as an operations repo's requirements name it. */
-export const COLLECTION_SOURCE = 'plexus-ms/tooling.git';
-
-/** The files carrying those pins, by repo: `tooling`, where the operations template is bundled into `@plexus-ms/cli`. */
-export const COLLECTION_PIN_FILES: readonly { repo: string; rel: string }[] = [
-  { repo: 'tooling', rel: 'templates/repo-operations/files/requirements.yml' },
-];
-
-/** The `plexus.*` collections' pins in an operations repo's requirements, every entry from `tooling`; a collection from elsewhere in the same file stays. */
-export function bumpCollectionPin(text: string, version: string): string {
-  const lines = text.split('\n');
-  let ours = false;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? '';
-    if (/^\s*- /.test(line)) ours = line.includes(COLLECTION_SOURCE);
-    const m = /^(\s*version: )v?[\d.]+$/.exec(line);
-    if (ours && m) lines[i] = `${m[1]}${version}`;
-  }
-  return lines.join('\n');
-}
 
 /** Where the runner image of a runner host's slots is pinned: the role's defaults, in tooling. */
 export const RUNNER_IMAGE_PIN_FILE = 'ansible/ci/roles/actions_runners/defaults/main.yml';

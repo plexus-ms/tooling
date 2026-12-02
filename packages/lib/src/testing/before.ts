@@ -5,8 +5,9 @@
 //
 //   0.132.0  the two repo templates of the last version before the files of
 //            PLX-Updates moved into a template of their own, `updates`
-//   0.134.1  repo-turbo and updates of the last version whose app repos
-//            called the reusable workflows of tooling for their pipeline
+//   0.134.1  repo-turbo, repo-operations and updates of the last version whose
+//            app repos called the reusable workflows of tooling for their
+//            pipeline, and whose templates knew the strategy `hybrid`
 //
 // Each holds those directories of the commit the version is tagged on, made in
 // this repository with
@@ -14,19 +15,17 @@
 //   git archive --format=tar.gz -o packages/lib/src/testing/templates-0.132.0.tar.gz \
 //     0.132.0 templates/repo-turbo templates/repo-operations
 //   git archive --format=tar.gz -o packages/lib/src/testing/templates-0.134.1.tar.gz \
-//     0.134.1 templates/repo-turbo templates/updates
+//     0.134.1 templates/repo-turbo templates/repo-operations templates/updates
 //
 // which makes the same bytes again with the same git; `gunzip -c` of it piped
 // to `git get-tar-commit-id` names the commit. It is an archive and not a tree
-// of files so that nothing takes it for templates of this checkout: ship
-// stamps the version into every tracked `.jinja`, `.yml` and `.toml` file that
-// holds a pin, and Biome lints every file outside `templates/`.
+// of files so that nothing takes it for templates of this checkout: Biome lints
+// every file outside `templates/`.
 //
-// Its version pins are moved, where it is unpacked, to the version the
-// templates of this checkout carry, the version of this workspace's packages,
-// which ship stamps in the same commit as the pins: a version's pins are the
-// version's, not the move's, and so the comparison holds on the commit that
-// cuts the next version too.
+// Its literal version pins are moved, where it is unpacked, to the version of
+// this workspace's packages, which the templates of this checkout render as
+// their pins: a version's pins are the version's, not the move's, and so the
+// comparison holds on the commit that cuts the next version too.
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -38,7 +37,7 @@ export const BEFORE = '0.132.0';
 /** The version of the archive of the last pipeline of reusable workflows. */
 export const REUSED = '0.134.1';
 
-/** The version the templates of this checkout carry: the workspace's packages', stamped with their pins. */
+/** The version of this workspace's packages, which is the Plexus version the templates of this checkout render at. */
 export const CURRENT: string = (createRequire(import.meta.url)('../../package.json') as { version: string }).version;
 
 /**

@@ -27,9 +27,30 @@ env.keepTrailingNewline = true;
 env.undefinedBehavior = 'strict';
 env.pycompat = true;
 
-/** The text a Jinja template source renders to in the context. */
+/** The names a Jinja source reads that it does not set itself; none where it does not parse. */
+export function usedVariables(source: string): string[] {
+  try {
+    return env.undeclaredVariablesInStr(source);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The text a Jinja template source renders to in the context. Where it fails
+ * on an undefined value, the error names the variables it reads that the
+ * context does not hold.
+ */
 export function renderString(source: string, context: Context): string {
-  return env.renderStr(source, context);
+  try {
+    return env.renderStr(source, context);
+  } catch (error) {
+    const missing = usedVariables(source).filter((name) => !(name in context));
+    if (missing.length === 0 || !(error as Error).message.startsWith('undefined value')) throw error;
+    throw new Error(
+      `${(error as Error).message}: ${missing.map((n) => `\`${n}\``).join(', ')} not given; a template's variables are in the variables.json beside its template.yml`,
+    );
+  }
 }
 
 /** The value of a Jinja expression in the context, as a JavaScript value: string, number, boolean, null, array or object. */

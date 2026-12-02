@@ -1,13 +1,27 @@
 // The bundled templates rendered in a test: each read from `templatesRoot()`
 // and handed to the engine. Not shipped (excluded in tsconfig).
 import { join } from 'node:path';
-import { type Answers, type RenderResult, readTree, render } from '@plexus-ms/cli-template';
+import { type Answers, type RenderResult, readTree, render, type Tree } from '@plexus-ms/cli-template';
 import { templatesRoot } from '../templatesRoot.ts';
+import { VARIABLES_FILE, variablesText } from '../templateVersion.ts';
+import { CURRENT } from './before.ts';
 
-/** The bundled templates `names`, rendered together with `answers`. */
-export async function renderBundled(names: readonly string[], answers: Answers): Promise<RenderResult> {
-  const trees = await Promise.all(names.map((name) => readTree(join(templatesRoot(), name))));
-  return render(trees, answers);
+/** The templates `trees`, rendered together with `answers`, each carrying a variables file of the Plexus `version`, by default the one this workspace's packages are. */
+export const renderAt = (trees: readonly Tree[], answers: Answers, version = CURRENT): RenderResult =>
+  render(
+    trees.map((tree) =>
+      new Map(tree).set(VARIABLES_FILE, { bytes: Buffer.from(variablesText(version)), mode: 0o100644 }),
+    ),
+    answers,
+  );
+
+/** The bundled templates `names`, rendered together with `answers`, at the Plexus `version` their variables file names. */
+export async function renderBundled(
+  names: readonly string[],
+  answers: Answers,
+  version?: string,
+): Promise<RenderResult> {
+  return renderAt(await Promise.all(names.map((name) => readTree(join(templatesRoot(), name)))), answers, version);
 }
 
 /** The text of the rendered file at `path`. */

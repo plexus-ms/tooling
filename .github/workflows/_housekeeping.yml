@@ -1,5 +1,8 @@
 name: _housekeeping
 
+# Stays for the transition of the consumers that have not migrated; the issues
+# labelled Contraction track its removal.
+#
 # The daily sweep of the throwaway cloud instances that the pipelines of
 # app repos on an earlier version launch (§ 8 PLX-Delivery), mounted on a
 # schedule by the operations repo: it deletes every instance that is stopped
@@ -66,8 +69,8 @@ jobs:
           fi
       - uses: actions/checkout@v7
       # mise, the repo's pins and its [env] for the later steps: on the forge's
-      # runners from mise-action; in the environment image of a slot or an
-      # instance (actions_runners), which carries mise and the common tools,
+      # runners from mise-action; in the environment image of a slot
+      # (actions_runners), which carries mise and the common tools,
       # from its ci-mise-install.
       - uses: jdx/mise-action@v5
         if: ${{ runner.environment == 'github-hosted' }}
@@ -89,8 +92,8 @@ jobs:
           SMTP_USER: op://${{ env.VAULT }}/smtp-relay/username
           SMTP_PASSWORD: op://${{ env.VAULT }}/smtp-relay/password
           MAIL_FROM: op://${{ env.VAULT }}/smtp-relay/from
-      # On the forge's runners only: the environment image of a slot or an
-      # instance carries it (actions_runners).
+      # On the forge's runners only: the environment image of a slot
+      # carries it (actions_runners).
       - name: Install exo
         if: ${{ runner.environment == 'github-hosted' }}
         run: |

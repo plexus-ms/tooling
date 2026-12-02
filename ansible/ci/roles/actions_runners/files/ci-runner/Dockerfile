@@ -1,6 +1,5 @@
 # The environment image (§ 8 PLX-Delivery, actions_runners): the one machine
-# a CI job runs in, on a runner host's slots, on the hybrid strategy's
-# throwaway instances (plx-ci's user-data), and on an agent's Linux machine.
+# a CI job runs in, on a runner host's slots and on an agent's Linux machine.
 # One container runs one job and is removed after it; nothing here is a cache
 # or a secret, and the token for a tenant's private packages is the job's to
 # give. Built and pushed by runner-image.yml as ghcr.io/plexus-ms/ci-runner at
@@ -20,9 +19,8 @@
 #                    into ~/.cache/node/corepack
 #   mise             and, from mise.toml beside this file (mise's system
 #                    config), plx-ci at the Plexus version, the vault's CLI,
-#                    gh, crane and exo, the tools the small jobs installed
-#                    for themselves; ci-mise-install beside it is a job's
-#                    mise-action here
+#                    gh and exo, tools jobs installed for themselves;
+#                    ci-mise-install beside it is a job's mise-action here
 #   docker's client  with buildx, for an image build against a BuildKit
 #                    elsewhere; no daemon, since no job here needs one
 #   packages         git for actions/checkout, jq, unzip, zstd for the cache
@@ -41,12 +39,12 @@
 # directory, which mise searches after its data directory, and the shims of
 # both dispatch by the config of the directory a command runs in. A version
 # the image lacks installs into mise's directories under ~/.local/share,
-# ~/.local/state and ~/.cache. A runner host shares those between its medium
-# and large slots, which run test and e2e, all three, so that two jobs
+# ~/.local/state and ~/.cache. A runner host shares those between its repo
+# slots, which run a repo's own code, all three, so that two jobs
 # installing one version wait on mise's own lock, and corepack's and
-# Playwright's downloads and the pnpm store the same way. A small slot,
-# whose jobs hold the deploy and publish secrets, and an instance, which runs
-# one job, share none of them, the pnpm store included: there the image's
+# Playwright's downloads and the pnpm store the same way. A delivery slot,
+# whose jobs hold the deploy key, shares none of them, the pnpm store
+# included: there the image's
 # own tools run, and a pin or a package they lack installs into the container
 # and goes with it (actions_runners' ci-runner-slot).
 #
@@ -60,7 +58,7 @@
 #
 #   browsers    their version follows each repo's Playwright; a repo installs
 #               them into ~/.cache/ms-playwright, which a runner host shares
-#               between its medium and large slots like mise's directories
+#               between its repo slots like mise's directories
 #   PostgreSQL  its version follows each repo's pin, which mise installs into
 #               its data directory
 #   libvips     sharp brings its own; a system libvips at or above the

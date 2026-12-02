@@ -1,0 +1,19 @@
+---
+# What the playbook reads from the host's vault, <ci_owner>-ci-host, and
+# into which variable: the one place the items and fields are named. An
+# entry with `when` is read only where that holds; a variable given on the
+# command line wins over what is read.
+ci_vault:
+  - { var: actions_runners_app_client_id, item: github-app, field: client-id }
+  - { var: actions_runners_app_private_key, item: github-app, field: private-key }
+  - { var: turbo_cache_s3_endpoint, item: bucket-turbo, field: endpoint }
+  - { var: turbo_cache_s3_region, item: bucket-turbo, field: region }
+  - { var: turbo_cache_shared_access_key, item: bucket-turbo, field: access-key-id }
+  - { var: turbo_cache_shared_secret_key, item: bucket-turbo, field: secret-access-key }
+  - { var: turbo_cache_trusted_access_key, item: bucket-turbo-trusted, field: access-key-id }
+  - { var: turbo_cache_trusted_secret_key, item: bucket-turbo-trusted, field: secret-access-key }
+  - { var: turbo_cache_overlay_shared_token, item: turbo-cache, field: shared-token, when: turbo_cache_overlay }
+  - { var: turbo_cache_overlay_trusted_token, item: turbo-cache, field: trusted-token, when: turbo_cache_overlay }
+  - { var: actions_runners_connect_credentials, item: 1password-connect, field: credentials, when: actions_runners_connect }
+  - { var: actions_runners_connect_token, item: 1password-connect, field: token, when: actions_runners_connect }
+  - { var: netbird_setup_key, item: netbird, field: setup-key, when: netbird_enabled }
