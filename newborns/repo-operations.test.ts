@@ -184,6 +184,7 @@ const USUAL = `  slots                  = { repo = { count = 2, memory = "4g" } 
   location               = "fsn1"
   ssh_source_ips         = []
   turbo_cache_overlay    = false
+  connect_server         = false
   overlay_management_url = ""
   iam_admins             = [{ name = "alice", ssh_keys = ["ssh-ed25519 AAAA alice"] }]
   ssh_keys               = ["key-a"]`;
@@ -206,7 +207,7 @@ test('a host’s own value wins over the default, attribute by attribute, and an
   const run = (...args: string[]) => tryRun('mise', ['run', 'ci-hosts', '--', ...args], dir, refused);
   const init = await tryRun('mise', ['run', 'ci-hosts', '--', 'init', '-input=false'], dir, env);
   assert.ok(init.ok, init.output);
-  const second = `{ slots = { delivery = { count = 1, memory = "2g" } }, server_type = "cpx52", location = "nbg1", ssh_source_ips = ["203.0.113.0/24"], turbo_cache_overlay = true, overlay_management_url = "https://overlay.example", iam_admins = [{ name = "bob", ssh_keys = ["ssh-ed25519 BBBB bob"] }], ssh_keys = ["key-b"] }`;
+  const second = `{ slots = { delivery = { count = 1, memory = "2g" } }, server_type = "cpx52", location = "nbg1", ssh_source_ips = ["203.0.113.0/24"], turbo_cache_overlay = true, connect_server = true, overlay_management_url = "https://overlay.example", iam_admins = [{ name = "bob", ssh_keys = ["ssh-ed25519 BBBB bob"] }], ssh_keys = ["key-b"] }`;
   writeHosts(dir, USUAL, `  "ci-1" = {}\n  "ci-2" = ${second}`);
   const planned = await run('plan', '-no-color', '-input=false');
   assert.ok(planned.ok, planned.output);
@@ -219,6 +220,7 @@ test('a host’s own value wins over the default, attribute by attribute, and an
     location: 'nbg1',
     ssh_source_ips: '203.0.113.0/24',
     turbo_cache_overlay: /turbo_cache_overlay\s+= true/,
+    connect_server: /connect_server\s+= true/,
     overlay_management_url: 'https://overlay.example',
     iam_admins: 'bob',
     ssh_keys: 'key-b',
@@ -229,6 +231,7 @@ test('a host’s own value wins over the default, attribute by attribute, and an
     location: 'fsn1',
     ssh_source_ips: /ssh_source_ips\s+= \[\]/,
     turbo_cache_overlay: /turbo_cache_overlay\s+= false/,
+    connect_server: /connect_server\s+= false/,
     overlay_management_url: /overlay_management_url\s+= ""/,
     iam_admins: 'alice',
     ssh_keys: 'key-a',
@@ -296,7 +299,13 @@ test('a host’s own value wins over the default, attribute by attribute, and an
 });
 
 /** Terraform's diagnostics, wrapped and boxed, on one line. */
-const flat = (output: string): string => output.replace(/[│╷╵]/g, ' ').replace(/\s+/g, ' ');
+// Terraform wraps and colours its errors, and where it wraps follows the message's length: the colour codes of the frame must not split a phrase.
+const flat = (output: string): string =>
+  output
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: the escape that starts a colour code
+    .replace(/\x1B\[[0-9;]*m/g, '')
+    .replace(/[│╷╵]/g, ' ')
+    .replace(/\s+/g, ' ');
 
 /** A git repository of two tagged versions of this checkout's modules, `v1` and `v2`, which a root names as `git::file://…?ref=`. */
 async function moduleRepo(dir: string): Promise<string> {

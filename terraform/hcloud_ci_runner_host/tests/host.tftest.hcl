@@ -204,6 +204,28 @@ run "passes_the_overlay_values_to_the_user_data" {
   }
 }
 
+run "leaves_the_connect_server_out_of_the_user_data_when_off" {
+  command = plan
+
+  assert {
+    condition     = !strcontains(nonsensitive(hcloud_server.host.user_data), "actions_runners_connect")
+    error_message = "A host with the Connect server off must get the user-data it always got."
+  }
+}
+
+run "passes_the_connect_server_on_to_the_user_data" {
+  command = plan
+
+  variables {
+    connect_server = true
+  }
+
+  assert {
+    condition     = strcontains(nonsensitive(hcloud_server.host.user_data), "\"actions_runners_connect\":true")
+    error_message = "connect_server must reach the playbook's values as actions_runners_connect."
+  }
+}
+
 # The keys and the image only matter when the machine is created: a later
 # change must not replace a machine that works. The machine of the first run
 # is the one the state holds.
