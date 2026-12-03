@@ -156,3 +156,7 @@ test('the update step is plx -y update as plx[bot], handed the App’s token; on
     assert.match(update?.run ?? '', /github\.event_name == 'workflow_dispatch'/, kind);
   }
 });
+
+test('it ends in one newline', async () => {
+  for (const kind of Object.keys(REPOS)) assert.match((await rendered(kind)).text, /[^\n]\n$/, kind);
+});
