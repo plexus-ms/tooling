@@ -94,7 +94,12 @@ export function register(program: Command): void {
   program
     .command('setup')
     .description('prepare a job: read what it needs from the vault, log it in, and hand later steps what they need')
-    .addArgument(new Argument('<job>', 'what the job is for: repo, the repo verbs; deploy, plx deploy').choices(JOBS))
+    .addArgument(
+      new Argument(
+        '<job>',
+        'what the job is for: repo, the repo verbs; deploy, plx deploy; changeset, the changeset a bump owes; update, plx update',
+      ).choices(JOBS),
+    )
     .addOption(
       new Option(
         '--overlay <overlay>',

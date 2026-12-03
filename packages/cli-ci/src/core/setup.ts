@@ -16,8 +16,20 @@ import { need, ownerOf } from '../commands/shared.ts';
 import { opOf } from './op.ts';
 import { mask, type Vault, vaultAccess, vaultOf } from './vault.ts';
 
-export const JOBS = ['repo', 'deploy'] as const;
+export const JOBS = ['repo', 'deploy', 'changeset', 'update'] as const;
 export type Job = (typeof JOBS)[number];
+
+/**
+ * The jobs that push to their own repo as the tenant's GitHub App, and the
+ * permissions of the App's token each is handed: the changeset job commits to
+ * the update bot's branch, and the update job pushes a branch that may change
+ * a workflow file and opens its pull request. Named as GitHub's API names them
+ * (GitHub's docs, "Create an installation access token for an app").
+ */
+const PUSHES: Partial<Record<Job, Record<string, string>>> = {
+  changeset: { contents: 'write' },
+  update: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+};
 
 /** How a job reaches the tenant's hosts, the repo's answer ci_overlay: `none`, or `netbird`, over the overlay. */
 export const OVERLAYS = ['none', 'netbird'] as const;
@@ -111,7 +123,8 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
   const repo = repository.split('/')[1] ?? repository;
   const vaultName = `${owner}-ci`;
   const temp = need('RUNNER_TEMP', env);
-  const vault = await vaultFor(ctx, options, env, temp);
+  const permissions = PUSHES[options.job];
+  const vault = permissions ? undefined : await vaultFor(ctx, options, env, temp);
   const outputs: Record<string, string> = {};
   const variables: Record<string, string> = {};
   const plan: Plan = [];
@@ -142,18 +155,24 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
       plan.push(...login(npmrc, `//${PACKAGE_REGISTRY}/:_authToken=${token}\n`));
       variables.NPM_CONFIG_USERCONFIG = npmrc;
     }
+  } else if (permissions) {
+    const token = await mint(ctx, env, { owner, repo, permissions, ...appOfForge(ctx, env) });
+    if (token) outputs['app-token'] = token;
+    else
+      ctx.say(`[dry-run] a token of the tenant’s App for ${repository}: ${Object.keys(permissions).join(', ')} write`);
+    ctx.say('the tenant’s GitHub App, from the variable GH_CLIENT_ID and the secret GH_PRIVATE_KEY');
   } else {
     if (!vault) throw new Error('a deploy job reads the vault');
     const sshKey = keyLines(ctx, await vault.read(`op://${vaultName}/deploy-ssh/private key?ssh-format=openssh`));
     const clientId = await vault.read(`op://${vaultName}/github-app/client-id`, { secret: false });
     const appKey = keyLines(ctx, await vault.read(`op://${vaultName}/github-app/private-key`));
     const operations = options.operationsRepo || 'operations';
-    const token = await operationsToken(ctx, {
-      api: env.GITHUB_API_URL || 'https://api.github.com',
+    const token = await mint(ctx, env, {
       owner,
       repo: operations,
+      permissions: { contents: 'read' },
       clientId,
-      jwt: jwtOf(clientId, appKey),
+      key: appKey,
     });
     if (token) outputs['operations-token'] = token;
     else ctx.say(`[dry-run] a token of the tenant’s App that may read ${owner}/${operations}`);
@@ -341,17 +360,37 @@ function jwtOf(clientId: string, key: string): string {
 }
 
 /**
- * A token of the App's installation that may read `repo` and nothing else,
- * masked as soon as it exists; undefined under --dry-run, which calls nothing.
- * The App's key stays in this process: the job is handed the token alone,
- * which expires within the hour. A call GitHub answers with an error fails in
- * one line that names the App by its client ID and the repo, never the JWT.
+ * The tenant's GitHub App as the forge hands it to the step: the variable
+ * GH_CLIENT_ID with the secret GH_PRIVATE_KEY, both in the step's
+ * environment. The key is masked line by line before anything is printed.
  */
-async function operationsToken(
+function appOfForge(ctx: Context, env: NodeJS.ProcessEnv): { clientId: string; key: string } {
+  const clientId = need('GH_CLIENT_ID', env);
+  return { clientId, key: keyLines(ctx, need('GH_PRIVATE_KEY', env)) };
+}
+
+/**
+ * A token of the App's installation that may do `permissions` in `repo` and
+ * nothing else, masked as soon as it exists; undefined under --dry-run, which
+ * calls nothing. The App's key stays in this
+ * process: the job is handed the token alone, which expires within the hour.
+ * A call GitHub answers with an error fails in one line that names the App by
+ * its client ID and the repo, never the JWT.
+ */
+async function mint(
   ctx: Context,
-  { api, owner, repo, clientId, jwt }: { api: string; owner: string; repo: string; clientId: string; jwt: string },
+  env: NodeJS.ProcessEnv,
+  {
+    owner,
+    repo,
+    permissions,
+    clientId,
+    key,
+  }: { owner: string; repo: string; permissions: Record<string, string>; clientId: string; key: string },
 ): Promise<string | undefined> {
   if (ctx.dryRun) return undefined;
+  const api = env.GITHUB_API_URL || 'https://api.github.com';
+  const jwt = jwtOf(clientId, key);
   mask(ctx, jwt);
   const app = `the tenant’s GitHub App (client ID ${clientId})`;
   const call = async (method: string, path: string, body?: unknown) => {
@@ -370,7 +409,7 @@ async function operationsToken(
   const { id } = await call('GET', `/repos/${owner}/${repo}/installation`);
   const { token } = await call('POST', `/app/installations/${id}/access_tokens`, {
     repositories: [repo],
-    permissions: { contents: 'read' },
+    permissions,
   });
   if (!token) throw new Error(`GitHub gave no token for ${owner}/${repo}`);
   mask(ctx, token);
