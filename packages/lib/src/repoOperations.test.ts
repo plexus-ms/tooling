@@ -648,6 +648,17 @@ test('an update from the version where backend.tf was a plain file keeps it in e
         );
         const shape = `${state} ${JSON.stringify(answers)}`;
         assert.deepEqual(merged.tree.get('ci/backend.tf')?.bytes, current.get('ci/backend.tf')?.bytes, shape);
+        const secrets = new TextDecoder().decode(merged.tree.get('ci/secrets.env')?.bytes);
+        assert.equal(
+          /^AWS_ACCESS_KEY_ID=op:\/\/acme\/bucket-ci-state\/access-key-id$/m.test(secrets),
+          answers === BUCKET,
+          shape,
+        );
+        assert.equal(
+          /^AWS_SECRET_ACCESS_KEY=op:\/\/acme\/bucket-ci-state\/secret-access-key$/m.test(secrets),
+          answers === BUCKET,
+          shape,
+        );
         assert.equal(
           merged.report.some((e) => e.path === 'ci/backend.tf' && e.outcome !== 'kept'),
           false,
