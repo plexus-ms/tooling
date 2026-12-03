@@ -10,7 +10,8 @@
 //             `opVersion` (default the pinned one); with `noOp`, the op on the PATH is not found,
 //             as on a runner without it, and only one that was unzipped works
 //   curl      the forge's API, as curl answers with the config's `fail-with-body`
-//             or `write-out`: a repository's installation, and a token for it,
+//             or `write-out`: a repository's installation, and a token for it
+//             (`ghs_<repo>`, for the repo the request names),
 //             or for every call the status `apiStatus`; a cache server's status
 //             request, the status `cacheStatus`, or without one no connection,
 //             as curl fails where nothing listens; a download to a file
@@ -94,7 +95,7 @@ switch (tool) {
       : url.endsWith('/installation')
         ? [200, { id: 42 }]
         : url.endsWith('/app/installations/42/access_tokens')
-          ? [201, { token: 'ghs_operations', expires_at: '2026-12-02T05:00:00Z' }]
+          ? [201, { token: 'ghs_' + JSON.parse(JSON.parse(/^data = (.*)$/m.exec(input)[1])).repositories[0], expires_at: '2026-12-02T05:00:00Z' }]
           : [404, { message: 'Not Found', status: '404' }];
     process.stdout.write(JSON.stringify(body));
     if (status >= 400 && /^fail-with-body$/m.test(input)) {
