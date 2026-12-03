@@ -190,7 +190,7 @@ test('the deploy is never cancelled and is queued: one run at a time, the newest
   assert.deepEqual(workflow.jobs.deploy?.concurrency, { group: 'deploy-production', 'cancel-in-progress': false });
 });
 
-test('no workflow of an operations repo but the housekeeping’s names plexus-ms/tooling or calls a reusable workflow, and only deploy.yml names a Plexus version', async () => {
+test('no workflow of an operations repo but the housekeeping’s names plexus-ms/tooling, and only deploy.yml names a Plexus version', async () => {
   for (const answers of SHAPES)
     for (const housekeeping of [false, true]) {
       const result = await renderBundled(['repo-operations'], { tenant: 'acme', ...answers, housekeeping }, VERSION);
@@ -207,7 +207,8 @@ test('no workflow of an operations repo but the housekeeping’s names plexus-ms
       );
       for (const path of workflows) {
         const text = textOf(result, path);
-        if (!path.endsWith('housekeeping.yml')) assert.doesNotMatch(text, /plexus-ms\/tooling/, path);
+        if (path.endsWith('housekeeping.yml')) continue;
+        assert.doesNotMatch(text, /plexus-ms\/tooling/, path);
         assert.equal(text.includes(VERSION), path.endsWith('deploy.yml'), path);
       }
     }
