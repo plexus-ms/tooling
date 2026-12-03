@@ -292,6 +292,13 @@ test('a host is a name and what the module takes, the tenant’s usual values it
   assert.match(tfvars, /ci-runner-unregister/, 'a person removing an entry is told to unregister first');
 });
 
+test('a host turns its Connect server on by connect_server, off in the usual values, and the root passes it the way it passes turbo_cache_overlay', async () => {
+  const result = await render({ ci_strategy: 'byom' });
+  assert.match(textOf(result, 'ci/hosts.auto.tfvars'), /^ {2}connect_server\s+= false$/m);
+  assert.match(textOf(result, 'ci/variables.tf'), /attributes = \[[^\]]*"connect_server"/);
+  assert.match(textOf(result, 'ci/main.tf'), /connect_server\s+= local\.settings\[each\.key\]\.connect_server/);
+});
+
 test('the files hold no secret: the provider’s token and the bootstrap token are pointers, the rest names nothing of a tenant but its answers', async () => {
   const result = await render({ ci_strategy: 'byom' });
   const secrets = textOf(result, 'ci/secrets.env')
@@ -378,7 +385,7 @@ test('the hosts file and the root say which edit of defaults replaces a host, wh
     assert.doesNotMatch(text, /edit of `defaults` replaces every host|never updated/, path);
     assert.match(
       text,
-      /slots, turbo_cache_overlay, overlay_management_url or iam_admins[^\n]*or location[^\n]*replaces every host that does not set it itself/,
+      /slots, turbo_cache_overlay, connect_server, overlay_management_url or iam_admins[^\n]*or location[^\n]*replaces every host that does not set it itself/,
       path,
     );
     assert.match(text, /server_type[^\n]*resized in place, which powers the host off: power it on afterwards/, path);
