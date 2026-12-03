@@ -152,7 +152,7 @@ test('every app needs an inventory', async () => {
 test('a flag of the one-app form given to the repo form is refused by the name it was typed with; an empty value is absent', async () => {
   const root = fixture();
   for (const flag of ['--image', '--commit-sha', '--app-dir', '--source']) {
-    await refuses(plx(everyApp(root, flag, 'x')), new RegExp(`takes no ${flag}\\b`));
+    await refuses(plx(everyApp(root, flag, 'x')), new RegExp(`takes no ${flag}\\b.*follows from the commit`));
     assert.equal(wrote.err, '', 'nothing was deployed');
   }
   await plx(everyApp(root, '--image', '', '--commit', SHA));
@@ -317,6 +317,36 @@ test('an app repo with an empty apps/ reads its inventory and prints no operatio
   await refuses(
     plx(['-n', 'deploy', '-e', 'staging', '--inventory', join(root, 'nowhere'), '-C', join(root, 'repo')]),
     /no inventory directory/,
+  );
+});
+
+test('the form for one app of a pinned image prints nothing on stdout, as before', async () => {
+  const root = operations(['web']);
+  await plx(['-n', 'deploy', 'deploy@h', 'web', '-C', root]);
+  assert.equal(wrote.out, '');
+});
+
+test('an operations repo whose root marker cannot be parsed is told so, beside the need for an inventory', async () => {
+  const root = operations(['web']);
+  writeFileSync(join(root, 'PLEXUS.md'), '---\ntemplates: repo-operations\n---\n');
+  await refuses(
+    plx(['-n', 'deploy', '-e', 'staging', '-C', root]),
+    /needs --inventory, the operations repo’s; PLEXUS\.md here could not be read as a marker: .+/,
+  );
+});
+
+test('without a marker, or with one that parses, the need for an inventory is said alone', async () => {
+  const root = operations(['web'], '[repo-turbo]');
+  await assert.rejects(
+    plx(['-n', 'deploy', '-e', 'staging', '-C', root]),
+    (e: unknown) =>
+      e instanceof UsageError && e.message === 'deploying every app needs --inventory, the operations repo’s',
+  );
+  rmSync(join(root, 'PLEXUS.md'));
+  await assert.rejects(
+    plx(['-n', 'deploy', '-e', 'staging', '-C', root]),
+    (e: unknown) =>
+      e instanceof UsageError && e.message === 'deploying every app needs --inventory, the operations repo’s',
   );
 });
 
