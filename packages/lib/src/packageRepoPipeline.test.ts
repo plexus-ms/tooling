@@ -188,6 +188,24 @@ test('a package repo’s on_push holds the job repo in full: checkout, mise, set
   }
 });
 
+test('every job of a package repo sets mise up with the pinned action, its cache on the forge’s runners alone', () => {
+  for (const answers of SHAPES) {
+    const { on_pr, on_push } = packageRepo(answers);
+    for (const [workflow, { workflow: parsed }] of Object.entries({ on_pr, on_push }))
+      for (const [name, job] of Object.entries(parsed.jobs)) {
+        const mise = (job.steps ?? []).filter((step) => step.uses?.startsWith('jdx/mise-action@'));
+        assert.equal(mise.length, 1, `${workflow} ${name}`);
+        assert.equal(mise[0]?.uses, MISE, `${workflow} ${name}`);
+        assert.deepEqual(
+          mise[0]?.with,
+          { cache: "${{ runner.environment == 'github-hosted' }}" },
+          `${workflow} ${name}`,
+        );
+        assert.equal(mise[0]?.if, undefined, `${workflow} ${name}`);
+      }
+  }
+});
+
 test('every job of a package repo asks for a repo slot under byom and for the forge’s runner under github', () => {
   for (const ci_strategy of ['github', 'byom']) {
     const { on_pr, on_push } = packageRepo({ ci_strategy });
