@@ -199,7 +199,9 @@ async function joinOverlay(
 
 /**
  * Why the job's build, e2e and publish reach no trusted cache server, or
- * undefined where they reach one, which turbow then uses as ever. The server
+ * undefined where they reach one, which turbow then uses as ever. The reason
+ * names the case and never the server's address, since a run's log may be
+ * public. The server
  * is the one turbow takes, PLX_TURBO_TRUSTED, else the cache host's port 8586,
  * which a forge runner reaches only where it joined the overlay (`offOverlay`
  * where it did not). It is asked once here as turbow asks it, with the trusted
@@ -223,7 +225,7 @@ async function withoutTrustedCache(
   const server = env.PLX_TURBO_TRUSTED || (host ? `http://${host}:8586` : '');
   const token = env.PLX_TURBO_TRUSTED_TOKEN || vaultToken;
   if (!server) return 'the repo names no cache host, and the environment no trusted server';
-  if (offOverlay && !env.PLX_TURBO_TRUSTED) return `the job is not on the overlay, where ${server} is`;
+  if (offOverlay && !env.PLX_TURBO_TRUSTED) return 'the job is not on the overlay, where the cache host is';
   if (!token || ctx.dryRun) return undefined;
   const config = [
     `url = "${server}/v8/artifacts/status"`,
@@ -234,7 +236,7 @@ async function withoutTrustedCache(
     'write-out = "%{http_code}"',
   ];
   const status = await ctx.read('curl', ['-K', '-'], { input: `${config.join('\n')}\n` }).catch(() => '');
-  return status.trim() === '200' ? undefined : `nothing answers at ${server} with the trusted token`;
+  return status.trim() === '200' ? undefined : 'the trusted server does not answer with the trusted token';
 }
 
 /** Ask `ok` once a second, `seconds` times at most; an error naming `what` when it never answers yes. */
