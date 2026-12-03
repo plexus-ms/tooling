@@ -299,7 +299,13 @@ test('a host’s own value wins over the default, attribute by attribute, and an
 });
 
 /** Terraform's diagnostics, wrapped and boxed, on one line. */
-const flat = (output: string): string => output.replace(/[│╷╵]/g, ' ').replace(/\s+/g, ' ');
+// Terraform wraps and colours its errors, and where it wraps follows the message's length: the colour codes of the frame must not split a phrase.
+const flat = (output: string): string =>
+  output
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: the escape that starts a colour code
+    .replace(/\x1B\[[0-9;]*m/g, '')
+    .replace(/[│╷╵]/g, ' ')
+    .replace(/\s+/g, ' ');
 
 /** A git repository of two tagged versions of this checkout's modules, `v1` and `v2`, which a root names as `git::file://…?ref=`. */
 async function moduleRepo(dir: string): Promise<string> {
