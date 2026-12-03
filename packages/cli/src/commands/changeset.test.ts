@@ -169,6 +169,47 @@ test('changeset --commit removes a committed changeset the branch no longer owes
   assert.equal(git(origin, 'rev-parse', BRANCH), head, 'nothing owed and nothing held');
 });
 
+test('changeset --commit commits the changeset’s path alone, and leaves what else is staged staged', async () => {
+  const { repo, origin } = fixture('staged');
+  put(repo, { 'notes.txt': 'a note of the checkout\n' });
+  git(repo, 'add', 'notes.txt');
+  assert.equal((await plx('changeset', '--commit', repo)).code, 0);
+  const head = git(origin, 'rev-parse', BRANCH);
+  assert.equal(git(origin, 'diff-tree', '--no-commit-id', '--name-only', '-r', head), FILE);
+  assert.equal(git(repo, 'status', '--porcelain'), 'A  notes.txt');
+});
+
+test('changeset --commit on a detached head refuses in one line, before it writes anything', async () => {
+  const { repo, origin } = fixture('detached');
+  git(repo, 'checkout', '-q', '--detach');
+  const head = git(repo, 'rev-parse', 'HEAD');
+  await assert.rejects(plx('changeset', '--commit', repo), (error: Error) => {
+    assert.match(error.message, /^[^\n]*detached[^\n]*$/);
+    return true;
+  });
+  assert.equal(existsSync(join(repo, FILE)), false, 'nothing written');
+  assert.equal(git(repo, 'rev-parse', 'HEAD'), head, 'nothing committed');
+  assert.equal(git(origin, 'rev-parse', BRANCH), head, 'nothing pushed');
+});
+
+test('changeset --commit run again after a refused push pushes the commit the branch holds already', async () => {
+  const { repo, origin } = fixture('refused');
+  // The origin refuses every push once, as a forge does whose branch moved or whose rules say no.
+  const hook = join(origin, 'hooks', 'pre-receive');
+  put(origin, { 'hooks/pre-receive': '#!/bin/sh\necho "refused" >&2\nexit 1\n' });
+  chmodSync(hook, 0o755);
+  const before = git(origin, 'rev-parse', BRANCH);
+  await assert.rejects(plx('changeset', '--commit', repo));
+  assert.equal(git(origin, 'rev-parse', BRANCH), before, 'refused');
+  const committed = git(repo, 'rev-parse', 'HEAD');
+  assert.notEqual(committed, before, 'the commit stays in the checkout');
+  rmSync(hook);
+  const { code, stderr } = await plx('changeset', '--commit', repo);
+  assert.equal(code, 0, stderr);
+  assert.equal(git(origin, 'rev-parse', BRANCH), committed, 'pushed now');
+  assert.equal(git(repo, 'rev-parse', 'HEAD'), committed, 'and not committed again');
+});
+
 test('changeset without --commit writes the file and commits nothing; with -n, it names the commit and the push and performs neither', async () => {
   const { repo, origin } = fixture('plain');
   const head = git(origin, 'rev-parse', BRANCH);
