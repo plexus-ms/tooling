@@ -91,7 +91,11 @@ run "settings_of_the_hosts" {
     `provider_installation {\n  filesystem_mirror {\n    path = "${CACHE}"\n  }\n}\n`,
   );
   const init = tf('init', '-input=false', '-backend=false');
-  assert.equal(init.status, 0, init.stdout + init.stderr);
+  assert.equal(
+    init.status,
+    0,
+    `${init.stdout}${init.stderr}\nThe provider is installed from the plugin cache, ${CACHE}, which \`mise check\` fills: run it first.`,
+  );
 });
 
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -142,12 +146,12 @@ test('an attribute other than a fallback still has to be in defaults', () => {
   assert.match(ran.stdout + ran.stderr, /missing: \[location\]/);
 });
 
-test('the user-data module’s header states once the rule for a value that is written only where it differs from the role’s default', () => {
+test('the user-data module’s header states once the rule for a setting added later that is written only where it differs from the role’s default', () => {
   const main = readFileSync(join(REPO, 'terraform/ci_runner_host_user_data/main.tf'), 'utf8');
   const header = main.slice(0, main.indexOf('locals {'));
   assert.match(
     header.replace(/\n# /g, ' '),
-    /a value is written only where it differs from the role's default, so that a new setting replaces no host/i,
+    /a setting added after the module first shipped is written only where it differs from the role's default, so that taking it replaces no host; the values from the start are always written/i,
   );
   assert.match(header.replace(/\n# /g, ' '), /credentials and the token/);
 });
