@@ -27,8 +27,8 @@
 // and builds its image as the image's own build does, from Docker Hub (the base), Debian's mirror,
 // mise's releases (the image's pin) and npm (the image's plx-ci), registries the other newborns use
 // as well; the image is kept, so a warm run builds from Docker's cache and downloads only node.
-// The case took two minutes cold, with the base image already present, and one to three minutes
-// warm, as fast as node's download.
+// The case took two minutes cold, with the base image already present, and between 15 seconds and
+// three minutes warm, as fast as node's download.
 import assert from 'node:assert/strict';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
