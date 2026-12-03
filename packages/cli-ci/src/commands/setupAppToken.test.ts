@@ -3,6 +3,7 @@
 // with the permissions the job needs, from the App's credentials on the forge, or without them from the vault.
 import assert from 'node:assert/strict';
 import { createVerify, generateKeyPairSync } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runJob } from '../testing/job.ts';
 
@@ -183,3 +184,14 @@ test('under --dry-run the App’s credentials are read and masked, and no API is
   assert.deepEqual(job.output, {});
   assert.match(job.log, /\[dry-run\] a token of the tenant’s App for acme\/web/);
 });
+
+for (const job of ['changeset', 'update'] as const)
+  test(`${job}: with private packages, the job is logged in to the forge’s package registry with its own token, as a repo job is`, () => {
+    const run = runJob([job, '--private-packages'], { env: FORGE_APP });
+    assert.equal(run.status, 0, run.log);
+    assert.deepEqual(Object.keys(run.env), ['NPM_CONFIG_USERCONFIG']);
+    assert.equal(
+      readFileSync(run.env.NPM_CONFIG_USERCONFIG ?? '', 'utf8'),
+      '//npm.pkg.github.com/:_authToken=ghs_job\n',
+    );
+  });
