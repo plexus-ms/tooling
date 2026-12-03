@@ -8,7 +8,7 @@ variable "op_service_account_token" {
 
 locals {
   # The attributes of a host, each the module's input of the same name; the module checks their types.
-  attributes = ["slots", "server_type", "location", "ssh_source_ips", "turbo_cache_overlay", "overlay_management_url", "iam_admins", "ssh_keys"]
+  attributes = ["slots", "server_type", "location", "ssh_source_ips", "turbo_cache_overlay", "connect_server", "overlay_management_url", "iam_admins", "ssh_keys"]
 }
 
 variable "defaults" {
