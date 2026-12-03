@@ -30,6 +30,25 @@
         mode: "0644"
       notify: Restart postfix
 
+    # The service `smtp inet` of master.cf, as Debian ships it: commented out
+    # behind a mark of this role's, and that line alone restored, so that a
+    # line commented out by hand stays as it is.
+    - name: Close the SMTP port on loopback
+      ansible.builtin.replace:
+        path: /etc/postfix/master.cf
+        regexp: '^(smtp\s+inet\s.*)$'
+        replace: '#closed by mail_loopback_smtp: \1'
+      when: not mail_loopback_smtp
+      notify: Restart postfix
+
+    - name: Open the SMTP port on loopback
+      ansible.builtin.replace:
+        path: /etc/postfix/master.cf
+        regexp: '^#closed by mail_loopback_smtp: (.*)$'
+        replace: '\1'
+      when: mail_loopback_smtp
+      notify: Restart postfix
+
     - name: Enable Postfix
       ansible.builtin.systemd_service:
         name: postfix

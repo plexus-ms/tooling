@@ -15,6 +15,11 @@
 # does too, and the state keeps a hash of it: the module marks it sensitive,
 # which keeps it out of the plan's text, not out of the files.
 #
+# The host mails the tenant through the relay that the vault's item
+# mail-relay names; plexus.ci's playbooks/vars/vault.yml states its fields.
+# Without the item a host is set up all the same, sends no mail, and says so
+# in its journal; a host takes a new item only when it is replaced.
+#
 # What the module creates: the machine, and a firewall attached to it at
 # creation. A runner host needs nothing inbound at the provider: the slots
 # poll the forge, and the cache servers listen on loopback and, with

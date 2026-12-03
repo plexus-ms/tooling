@@ -15,8 +15,9 @@
 #
 # The role is the implementation: the playbook installs the vault's CLI and
 # reads every other secret from the vault itself, among them the credentials
-# and the token of a Connect server (connect_server). The user-data states the
-# host and holds no logic.
+# and the token of a Connect server (connect_server) and the tenant's mail
+# relay, the item mail-relay, without which the host sends no mail and says
+# so in its journal. The user-data states the host and holds no logic.
 #
 # A setting added after the module first shipped is written only where it
 # differs from the role's default, so that taking it replaces no host: the
