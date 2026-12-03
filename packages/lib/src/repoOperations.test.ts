@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { generatedFrom, pathsOf, renderBundled, runOf, taskOf, tasksOf, textOf } from './testing/bundled.ts';
+import { merge, readTree } from '@plexus-ms/cli-template';
+import { CURRENT, PLAIN_BACKEND, templatesBefore } from './testing/before.ts';
+import { generatedFrom, pathsOf, renderAt, renderBundled, runOf, taskOf, tasksOf, textOf } from './testing/bundled.ts';
 
 /** The tools a `mise.toml` pins, by key, in order. */
 const toolsOf = (mise: string): string[] =>
@@ -89,10 +93,10 @@ test('the answers are the questions’ defaults, and the org follows the tenant'
 
 test('the tenant is required, and the error carries its help', async () => {
   const result = await renderBundled(['repo-operations'], {});
-  // The org defaults to the tenant, so its question fails with it.
+  // The org and the key of the state default to the tenant, so their questions fail with it.
   assert.deepEqual(
     result.errors.map((e) => e.question),
-    ['tenant', 'github_org'],
+    ['tenant', 'github_org', 'ci_state_key'],
   );
   assert.match(result.errors[0]?.message ?? '', /Tenant slug/);
 });
@@ -484,5 +488,243 @@ test('the hosts and the defaults refuse an attribute the module does not take, n
     const block = new RegExp(`variable "${name}" \\{([\\s\\S]*?)\\n\\}`).exec(variables)?.[1] ?? '';
     assert.match(block, /validation \{/, name);
     assert.match(block, /error_message\s+= [^\n]*\$\{/, `${name}: the message names the keys`);
+  }
+});
+
+// --- where the state of ci/ is kept ---------------------------------------------------------
+
+const BUCKET = {
+  ci_strategy: 'byom',
+  ci_state_bucket: 'acme-state',
+  ci_state_endpoint: 'https://s3.storage.example.test',
+  ci_state_region: 'eu-one',
+};
+
+/** What Terraform says of `backend.tf` alone in a directory of its own: the three verbs the check of ci/ runs, none of them reaching a backend or a registry. */
+function terraformHolds(backend: string): void {
+  const dir = mkdtempSync(join(tmpdir(), 'plx-255-'));
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'backend.tf'), backend);
+    for (const args of [['fmt', '-check', '-diff'], ['init', '-backend=false', '-input=false'], ['validate']])
+      execFileSync('terraform', [`-chdir=${dir}`, ...args], { stdio: 'pipe', encoding: 'utf8', timeout: 120_000 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('a tenant that names no bucket gets the local backend with its warning, and no pointer for a bucket', async () => {
+  const result = await render({ ci_strategy: 'byom' });
+  assert.deepEqual(result.errors, []);
+  const backend = textOf(result, 'ci/backend.tf');
+  assert.match(backend, /backend "local" \{\n\s+path = "terraform\.tfstate"/);
+  assert.doesNotMatch(backend, /"s3"/);
+  assert.match(backend, /only record of which hosts exist/);
+  assert.doesNotMatch(textOf(result, 'ci/secrets.env'), /AWS_/);
+  terraformHolds(backend);
+});
+
+test('a tenant that names a bucket gets the s3 backend for a store that is not AWS, which init and validate take without reaching it', async () => {
+  const result = await render(BUCKET);
+  assert.deepEqual(result.errors, []);
+  const backend = textOf(result, 'ci/backend.tf');
+  assert.match(backend, /backend "s3" \{/);
+  assert.doesNotMatch(backend, /backend "local"/);
+  assert.match(backend, /bucket\s+= "acme-state"/);
+  assert.match(backend, /region\s+= "eu-one"/);
+  assert.match(backend, /key\s+= "acme\/ci\/terraform\.tfstate"/);
+  assert.match(backend, /endpoints = \{ s3 = "https:\/\/s3\.storage\.example\.test" \}/);
+  for (const flag of [
+    'use_path_style',
+    'skip_credentials_validation',
+    'skip_region_validation',
+    'skip_requesting_account_id',
+    'skip_metadata_api_check',
+  ])
+    assert.match(backend, new RegExp(`${flag}\\s+= true`), flag);
+  assert.doesNotMatch(backend, /access_key|secret_key|AKIA/, 'the credentials are never in the file');
+  terraformHolds(backend);
+});
+
+test('the state header says what the state holds, for either backend, and that the tenant owns the file', async () => {
+  for (const answers of [{ ci_strategy: 'byom' }, BUCKET]) {
+    const backend = textOf(await render(answers), 'ci/backend.tf');
+    const shape = JSON.stringify(answers);
+    assert.match(backend, /plx update never changes/i, shape);
+    assert.match(backend, /only record of which hosts exist/, shape);
+    assert.match(backend, /hash of each host's user-data/, shape);
+    assert.match(backend, /plan file[^\n]*holds the (bootstrap )?token in clear/, shape);
+  }
+});
+
+test('the bucket’s credentials are two pointers beside the provider’s, only where a bucket is named', async () => {
+  const secrets = textOf(await render(BUCKET), 'ci/secrets.env')
+    .split('\n')
+    .filter((line) => line !== '' && !line.startsWith('#'));
+  assert.deepEqual(
+    secrets.map((line) => line.split('=')[0]),
+    ['HCLOUD_TOKEN', 'TF_VAR_op_service_account_token', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'],
+  );
+  for (const line of secrets) assert.match(line, /^[A-Za-z_]+=op:\/\/acme\/[\w-]+\/[\w-]+$/, line);
+  assert.match(
+    textOf(await render(BUCKET), 'ci/secrets.env'),
+    /^AWS_ACCESS_KEY_ID=op:\/\/acme\/bucket-ci-state\/access-key-id$/m,
+  );
+  assert.match(
+    textOf(await render(BUCKET), 'ci/secrets.env'),
+    /^AWS_SECRET_ACCESS_KEY=op:\/\/acme\/bucket-ci-state\/secret-access-key$/m,
+  );
+  assert.match(textOf(await render(BUCKET), 'ci/terraformw'), /op run --env-file secrets\.env -- terraform "\$@"/);
+  for (const answers of [{ ci_strategy: 'byom' }, { ci_strategy: 'github' }, {}])
+    assert.doesNotMatch(textOf(await render(answers), 'secrets.env'), /AWS_/, JSON.stringify(answers));
+});
+
+test('the key defaults to one no other tenant’s root shares, and may be answered', async () => {
+  assert.match(textOf(await render(BUCKET), 'ci/backend.tf'), /key\s+= "acme\/ci\/terraform\.tfstate"/);
+  assert.match(
+    textOf(await render({ ...BUCKET, tenant: 'zeta' }), 'ci/backend.tf'),
+    /key\s+= "zeta\/ci\/terraform\.tfstate"/,
+  );
+  assert.match(
+    textOf(await render({ ...BUCKET, ci_state_key: 'hosts/state' }), 'ci/backend.tf'),
+    /key\s+= "hosts\/state"/,
+  );
+});
+
+test('a bucket without its endpoint or its region is refused, each named; no bucket asks for neither', async () => {
+  const noEndpoint = await render({ ...BUCKET, ci_state_endpoint: '' });
+  assert.match(JSON.stringify(noEndpoint.errors), /ci_state_endpoint/);
+  const noRegion = await render({ ...BUCKET, ci_state_region: '' });
+  assert.match(JSON.stringify(noRegion.errors), /ci_state_region/);
+  const none = await render({ ci_strategy: 'byom' });
+  assert.deepEqual(none.errors, []);
+  assert.equal(none.answers.ci_state_bucket, '');
+});
+
+test('an update leaves a backend the tenant wrote by hand, whatever the next version renders, and a repo that deleted it stays without', async () => {
+  const mine = { bytes: new TextEncoder().encode('terraform {\n  backend "http" {}\n}\n'), mode: 0o100644 };
+  const noMerge = async () => {
+    throw new Error('no file of these merges is merged by content');
+  };
+  for (const answers of [{ ci_strategy: 'byom' }, BUCKET]) {
+    const [old, next] = [await render({ ci_strategy: 'byom' }), await render(answers)];
+    const current = new Map(old.tree).set('ci/backend.tf', mine);
+    const merged = await merge(
+      { old: old.tree, new: next.tree, current, files: { old: old.files, new: next.files } },
+      noMerge,
+    );
+    assert.deepEqual(merged.tree.get('ci/backend.tf')?.bytes, mine.bytes, JSON.stringify(answers));
+    // Left alone where the two renders agree, kept where they differ; never conflicted, clean or deleted.
+    for (const entry of merged.report.filter((e) => e.path === 'ci/backend.tf')) assert.equal(entry.outcome, 'kept');
+    assert.equal(merged.report.filter((e) => e.path === 'ci/backend.tf').length, answers === BUCKET ? 1 : 0);
+    const without = new Map(old.tree);
+    without.delete('ci/backend.tf');
+    const gone = await merge(
+      { old: old.tree, new: next.tree, current: without, files: { old: old.files, new: next.files } },
+      noMerge,
+    );
+    assert.equal(gone.tree.has('ci/backend.tf'), false, 'a deleted backend stays deleted');
+  }
+});
+
+test('the s3 backend locks its state, and the header says what to edit where the store differs', async () => {
+  const backend = textOf(await render(BUCKET), 'ci/backend.tf');
+  assert.match(backend, /use_lockfile\s+= true/);
+  const header = backend.split('\n').filter((line) => line.startsWith('#'));
+  assert.ok(header.length <= 6, 'the header stays short');
+  const text = header.join('\n');
+  assert.match(text, /conditional writes[^\n]*use_lockfile|use_lockfile[^\n]*conditional writes/);
+  assert.match(text, /use_path_style/);
+  assert.match(text, /skip_s3_checksum/);
+  assert.match(text, /AWS_REQUEST_CHECKSUM_CALCULATION/);
+  assert.match(text, /AWS_RESPONSE_CHECKSUM_VALIDATION/);
+  terraformHolds(backend);
+});
+
+test('the free text of the state is refused where it would break the file, each answer named, and an empty answer where no bucket is named is no error', async () => {
+  for (const [question, value] of [
+    ['ci_state_bucket', 'a"b'],
+    ['ci_state_bucket', 'a${b}'],
+    ['ci_state_region', 'eu"one'],
+    ['ci_state_region', '${x}'],
+    ['ci_state_key', 'k"x'],
+    ['ci_state_key', 'k${path.module}'],
+    ['ci_state_endpoint', 's3.storage.example.test'],
+    ['ci_state_endpoint', 'ftp://s3.storage.example.test'],
+    ['ci_state_endpoint', 'https://s3.example.test/"x'],
+    ['ci_state_endpoint', 'https://s3.example.test/${x}'],
+  ] as const)
+    assert.match(
+      JSON.stringify((await render({ ...BUCKET, [question]: value })).errors),
+      new RegExp(question),
+      `${question}=${value}`,
+    );
+  assert.deepEqual((await render({ ...BUCKET, ci_state_endpoint: 'http://127.0.0.1:9000' })).errors, []);
+  for (const answers of [
+    { ci_strategy: 'byom', ci_state_endpoint: '', ci_state_region: '', ci_state_key: '' },
+    { ci_state_bucket: '', ci_state_endpoint: '', ci_state_region: '' },
+  ]) {
+    const result = await render(answers);
+    assert.deepEqual(result.errors, [], JSON.stringify(answers));
+  }
+});
+
+test('the help of the state’s questions says the tenant fills in the vault item, and cites no planning document', () => {
+  const part = TEMPLATE.slice(TEMPLATE.indexOf('ci_state_bucket:'), TEMPLATE.indexOf('housekeeping:'));
+  assert.match(part, /vault item/);
+  assert.doesNotMatch(part, /§ 7\.14|pointers[^\n]*fills in/);
+});
+
+test('an update from the version where backend.tf was a plain file keeps it in each of its three states, and gives a bucket answer only its pointers', async () => {
+  const before = mkdtempSync(join(tmpdir(), 'plx-255-before-'));
+  try {
+    const root = templatesBefore(before, CURRENT, PLAIN_BACKEND);
+    const noMerge = async () => {
+      throw new Error('no file of these merges is merged by content');
+    };
+    const old = renderAt([await readTree(join(root, 'repo-operations'))], { tenant: 'acme', ci_strategy: 'byom' });
+    assert.deepEqual(old.errors, []);
+    const mine = { bytes: new TextEncoder().encode('terraform {\n  backend "http" {}\n}\n'), mode: 0o100644 };
+    const hand = new Map(old.tree).set('ci/backend.tf', mine);
+    const gone = new Map(old.tree);
+    gone.delete('ci/backend.tf');
+    for (const answers of [{ ci_strategy: 'byom' }, BUCKET]) {
+      const next = await render(answers);
+      for (const [state, current] of [
+        ['untouched', old.tree],
+        ['hand-written', hand],
+        ['deleted', gone],
+      ] as const) {
+        const merged = await merge(
+          { old: old.tree, new: next.tree, current, files: { old: old.files, new: next.files } },
+          noMerge,
+        );
+        const shape = `${state} ${JSON.stringify(answers)}`;
+        assert.deepEqual(merged.tree.get('ci/backend.tf')?.bytes, current.get('ci/backend.tf')?.bytes, shape);
+        const secrets = new TextDecoder().decode(merged.tree.get('ci/secrets.env')?.bytes);
+        assert.equal(
+          /^AWS_ACCESS_KEY_ID=op:\/\/acme\/bucket-ci-state\/access-key-id$/m.test(secrets),
+          answers === BUCKET,
+          shape,
+        );
+        assert.equal(
+          /^AWS_SECRET_ACCESS_KEY=op:\/\/acme\/bucket-ci-state\/secret-access-key$/m.test(secrets),
+          answers === BUCKET,
+          shape,
+        );
+        assert.equal(
+          merged.report.some((e) => e.path === 'ci/backend.tf' && e.outcome !== 'kept'),
+          false,
+          shape,
+        );
+        assert.equal(
+          merged.report.some((e) => e.outcome === 'conflicted'),
+          false,
+          shape,
+        );
+      }
+    }
+  } finally {
+    rmSync(before, { recursive: true, force: true });
   }
 });

@@ -48,6 +48,49 @@ questions:
       - netbird
     default: none
 
+  # Where the state of ci/ is kept: the only record of which runner hosts exist. An S3-compatible store of the tenant's
+  # choice, so no provider is assumed and the endpoint and the region have no default. The answers write ci/backend.tf
+  # once, at birth; the file is the tenant's after it (born-once), so a later answer changes nothing in it. Each
+  # validator is guarded by the bucket: it runs on a given answer even where the question is skipped.
+  ci_state_bucket:
+    type: str
+    help: "The bucket that keeps the state of the Terraform root ci/ (an S3-compatible store: its name; empty: the state stays on the disk of whoever runs Terraform, which loses the record of the runner hosts with it). Its keys are read from the vault item bucket-ci-state, fields access-key-id and secret-access-key, which the tenant creates"
+    default: ""
+    when: "{{ ci_jobs_strategy == 'byom' }}"
+    validator: >-
+      {% if ci_state_bucket and ('"' in ci_state_bucket or '${' in ci_state_bucket or '%{' in ci_state_bucket or
+      '\\' in ci_state_bucket) %}A bucket name without quote, backslash, dollar-brace or percent-brace{% endif %}
+
+  ci_state_endpoint:
+    type: str
+    help: "The S3 endpoint of the bucket, a URL starting with http:// or https:// (the tenant's store, none assumed)"
+    default: ""
+    when: "{{ ci_jobs_strategy == 'byom' and ci_state_bucket != '' }}"
+    validator: >-
+      {% if ci_state_bucket %}{% if not (ci_state_endpoint.startswith('http://') or
+      ci_state_endpoint.startswith('https://')) %}is needed where a bucket is named, a URL starting with http:// or
+      https://{% elif '"' in ci_state_endpoint or '${' in ci_state_endpoint or '%{' in ci_state_endpoint or '\\' in
+      ci_state_endpoint %}without quote, backslash, dollar-brace or percent-brace{% endif %}{% endif %}
+
+  ci_state_region:
+    type: str
+    help: "The region of the bucket as its store names it (the s3 backend needs one; a store without regions takes any name it accepts)"
+    default: ""
+    when: "{{ ci_jobs_strategy == 'byom' and ci_state_bucket != '' }}"
+    validator: >-
+      {% if ci_state_bucket %}{% if ci_state_region == '' %}is needed where a bucket is named{% elif '"' in
+      ci_state_region or '${' in ci_state_region or '%{' in ci_state_region or '\\' in ci_state_region %}without quote,
+      backslash, dollar-brace or percent-brace{% endif %}{% endif %}
+
+  ci_state_key:
+    type: str
+    help: "The key of the state within the bucket; the default holds the tenant, so that the roots of two tenants in one bucket never meet"
+    default: "{{ tenant }}/ci/terraform.tfstate"
+    when: "{{ ci_jobs_strategy == 'byom' and ci_state_bucket != '' }}"
+    validator: >-
+      {% if ci_state_bucket and (ci_state_key == '' or '"' in ci_state_key or '${' in ci_state_key or '%{' in
+      ci_state_key or '\\' in ci_state_key) %}A key without quote, backslash, dollar-brace or percent-brace, not empty{% endif %}
+
   # Stays for the transition of the consumers that have not migrated; the issues labelled Contraction track its
   # removal.
   housekeeping:
@@ -66,7 +109,7 @@ policies:
   # its frontmatter is plx's.
   PLEXUS.md.jinja: born-once
   # The state's place and the hosts are the tenant's facts: created once, never re-synced, never deleted.
-  "{% if ci_jobs_strategy == 'byom' %}ci{% endif %}/backend.tf": born-once
+  "{% if ci_jobs_strategy == 'byom' %}ci{% endif %}/backend.tf.jinja": born-once
   "{% if ci_jobs_strategy == 'byom' %}ci{% endif %}/hosts.auto.tfvars": born-once
 
 birth:
