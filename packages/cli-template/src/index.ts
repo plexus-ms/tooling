@@ -9,6 +9,7 @@
 // that does: it writes temporary files and runs git. The functions that touch
 // a directory for a caller of the library are exported beside them, `readTree`,
 // `readManifest`, `readRender` and `planMerge` (directory.ts).
+export { checkedMergeFile, type MergeCheck } from './checked-merge-file.ts';
 export {
   type MergePlan,
   planMerge,
