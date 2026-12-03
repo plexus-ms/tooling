@@ -9,9 +9,9 @@
 // vault's item mail-relay.
 //
 // A host whose vault has no mail-relay, or one that lacks a field, leaves one
-// empty or names a mode Postfix does not know, is set up all the same, runs
-// its slots, and says in its journal that it sends no mail and why; a field
-// given on the command line counts. So is a host whose mail role fails, here
+// empty, names a port that is no number or a mode Postfix does not know, is
+// set up all the same, runs its slots, and says in its journal that it sends
+// no mail and why; a field given on the command line counts. So is a host whose mail role fails, here
 // on a Postfix that cannot be installed. With the item, the host mails
 // through the relay, with the item's credentials, from its sender to its
 // recipient, and takes no mail over SMTP from what shares its loopback, the
@@ -411,8 +411,13 @@ describe('a runner host mails its tenant', () => {
     assert.equal((await shellOnHost('dpkg -s postfix')).ok, false);
   });
 
-  test('an item that lacks a field, leaves one empty or names an unknown mode is no item: the run passes and the journal says what is wrong; a field given on the command line counts', async () => {
-    const partial: Record<string, string> = { ...RELAY, 'mail-relay/port': '', 'mail-relay/mode': 'pigeon' };
+  test('an item that lacks a field, leaves one empty, names a port that is no number or an unknown mode is no item: the run passes and the journal says what is wrong; a field given on the command line counts', async () => {
+    const partial: Record<string, string> = {
+      ...RELAY,
+      'mail-relay/username': '',
+      'mail-relay/port': 'twenty-five',
+      'mail-relay/mode': 'pigeon',
+    };
     delete partial['mail-relay/mailto'];
     for (const [field, value] of Object.entries(partial))
       put(here, { [`stand-in/vault/acme-ci-host/${field}`]: value });
@@ -422,7 +427,8 @@ describe('a runner host mails its tenant', () => {
       assert.equal((await onHost('systemctl', 'is-active', SLOT)).trim(), 'active');
       const said = await lastSaid();
       assert.match(said, /sends no mail/);
-      assert.match(said, /\bport\b/);
+      assert.match(said, /\busername\b/);
+      assert.match(said, /\btwenty-five\b/);
       assert.match(said, /\bpigeon\b/);
       assert.doesNotMatch(said, /mailto/);
       assert.equal((await shellOnHost('dpkg -s postfix')).ok, false);
