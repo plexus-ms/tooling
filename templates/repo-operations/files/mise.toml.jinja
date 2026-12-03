@@ -20,7 +20,7 @@ ansible = { version = "latest", uvx = true }
 "npm:@plexus-ms/cli-ci" = { version = "{{ _plexus_version }}", allow_low_downloads = true }
 {%- endif %}
 {%- if ci_jobs_strategy == 'byom' %}
-terraform = "1.17.2" # the runner hosts' root, ci/
+terraform = "1" # the runner hosts' root, ci/
 {%- endif %}
 
 [hooks]
