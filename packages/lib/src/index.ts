@@ -62,6 +62,7 @@ export {
   type DeployTargets,
   deployLegs,
   deploymentSlug,
+  ENVIRONMENT_BRANCHES,
   type EnvironmentTargets,
   environmentOf,
   type InventoryFile,

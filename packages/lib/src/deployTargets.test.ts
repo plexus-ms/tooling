@@ -4,6 +4,7 @@ import { Context } from './context.ts';
 import {
   deployLegs,
   deploymentSlug,
+  ENVIRONMENT_BRANCHES,
   environmentOf,
   parseInventoryFile,
   readDeployTargets,
@@ -176,4 +177,15 @@ test('the environment follows the branch on a push or a run by hand, and a given
   assert.equal(environmentOf('push', 'feature'), '');
   assert.equal(environmentOf('pull_request', 'main'), '');
   assert.equal(environmentOf('pull_request', '12/merge', 'staging'), 'staging');
+});
+
+test('the branches that deploy are the ones environmentOf maps to an environment', () => {
+  for (const [branch, environment] of Object.entries(ENVIRONMENT_BRANCHES))
+    assert.equal(environmentOf('push', branch), environment);
+  assert.deepEqual(Object.keys(ENVIRONMENT_BRANCHES), ['main', 'develop']);
+});
+
+test('a branch named like a property of every object deploys nowhere', () => {
+  for (const ref of ['constructor', 'toString', '__proto__', 'hasOwnProperty'])
+    assert.equal(environmentOf('push', ref), '', ref);
 });
