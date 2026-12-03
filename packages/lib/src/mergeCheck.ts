@@ -6,7 +6,7 @@
 // of the repo fails. Held to this check, that merge is a conflict between
 // markers instead, at the template's line, which a person resolves.
 //
-// A file named `*.toml` must parse as TOML, which refuses a key defined twice
+// A file named `*.toml` must be UTF-8 and parse as TOML, which refuses a key defined twice
 // in one table among other errors; every other file passes. It holds for every
 // TOML file a template renders and for every key, not for one tool.
 import type { MergeCheck } from '@plexus-ms/cli-template';
@@ -16,7 +16,7 @@ import { parse } from 'smol-toml';
 export const readable: MergeCheck = (path, bytes) => {
   if (!path.endsWith('.toml')) return true;
   try {
-    parse(new TextDecoder().decode(bytes));
+    parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
     return true;
   } catch {
     return false;
