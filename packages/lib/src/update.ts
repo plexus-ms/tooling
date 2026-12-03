@@ -45,10 +45,13 @@
 //      fails the run, which pushes nothing.
 //   2. The two renders are merged into each site by the engine's rules
 //      (sync.ts): a local edit merges, a conflict stays in the file between
-//      `<<<<<<< current` and `>>>>>>> new render`, a file the version drops and
-//      the user edited is kept without markers, named by the commit and the
-//      pull request since nothing in the file shows it, and a born-once file
-//      the old render holds stays as the user left it. The defaults of
+//      `<<<<<<< current` and `>>>>>>> new render`, a merge that leaves a
+//      TOML file unreadable (a key the template starts to render that the repo
+//      has already, mergeCheck.ts) is such a conflict at the template's line,
+//      a file the version drops and the user edited is kept without markers,
+//      named by the commit and the pull request since nothing in the file
+//      shows it, and a born-once file the old render holds stays as the user
+//      left it. The defaults of
 //      questions that became applicable and the new `version` are spliced
 //      into the markers, and the answers no template asks any more taken out
 //      of them, in one write each; the commit names each default it set, a
