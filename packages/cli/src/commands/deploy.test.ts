@@ -225,8 +225,8 @@ test('in an operations repo, plx deploy --environment deploys every app under ap
   assert.match(err, /^docs has no record in staging; nothing to deploy$/m);
   const last = err.trim().split('\n').slice(-3);
   assert.match(last[0] ?? '', /^✗ api has a record in staging in .*b\.yml, which names no plexus_deploy_target$/);
-  assert.match(last[1] ?? '', /^✓ beszel:/);
-  assert.match(last[2] ?? '', /^✓ web:/);
+  assert.match(last[1] ?? '', /^✓ beszel: as pinned in its compose\.yaml$/);
+  assert.match(last[2] ?? '', /^✓ web: as pinned in its compose\.yaml$/);
   assert.equal(process.exitCode, 1, 'one app failed');
 });
 
@@ -237,7 +237,7 @@ test('in an operations repo one app that cannot deploy stops no other', async ()
   const err = await plx(['-n', 'deploy', '-e', 'staging', '-C', root]);
   const last = err.trim().split('\n').slice(-2);
   assert.match(last[0] ?? '', /^✗ broken: no compose\.yaml under apps\/broken/);
-  assert.match(last[1] ?? '', /^✓ web:/);
+  assert.match(last[1] ?? '', /^✓ web: as pinned in its compose\.yaml$/);
   assert.equal(process.exitCode, 1);
 });
 
@@ -284,11 +284,47 @@ test('in an operations repo the form for one app is unchanged', async () => {
   assert.doesNotMatch(err, /^── /m);
 });
 
-test('plx deploy-targets is no command', async () => {
-  const program = buildProgram();
-  assert.equal(
-    program.commands.some((c) => c.name() === 'deploy-targets'),
-    false,
+test('--image in an operations repo is refused with the reason that holds there', async () => {
+  const root = operations(['web']);
+  for (const flag of ['--image', '--commit-sha', '--app-dir', '--source'])
+    await refuses(
+      plx(['-n', 'deploy', '-e', 'staging', '-C', root, flag, 'x']),
+      /takes no .*pinned in its compose\.yaml/,
+    );
+  assert.equal(wrote.err, '');
+});
+
+test('a root marker that cannot be parsed makes the checkout an app repo, as the overview reads it', async () => {
+  const root = fixture();
+  writeFileSync(join(root, 'repo/PLEXUS.md'), '---\ntemplates: repo-operations\n---\n');
+  const err = await plx(everyApp(root, '--commit', SHA));
+  assert.match(err, /^── web → /m);
+  writeFileSync(join(root, 'repo/PLEXUS.md'), '---\n: [unclosed\n---\n');
+  assert.match(await plx(everyApp(root, '--commit', SHA)), /^── web → /m);
+});
+
+test('a marker that lists repo-operations beside another template is an operations repo', async () => {
+  const root = operations(['web'], '[repo-turbo, repo-operations]');
+  assert.match(await plx(['-n', 'deploy', '-e', 'staging', '-C', root]), /^── web → /m);
+});
+
+test('an app repo with an empty apps/ reads its inventory and prints no operations repo line', async () => {
+  const root = fixture();
+  rmSync(join(root, 'repo/apps'), { recursive: true });
+  mkdirSync(join(root, 'repo/apps'));
+  const err = await plx(everyApp(root, '--commit', SHA));
+  assert.doesNotMatch(err, /no apps under apps/);
+  await refuses(
+    plx(['-n', 'deploy', '-e', 'staging', '--inventory', join(root, 'nowhere'), '-C', join(root, 'repo')]),
+    /no inventory directory/,
+  );
+});
+
+test('plx deploy-targets is refused as an unknown command', async () => {
+  const program = buildProgram().exitOverride();
+  await assert.rejects(
+    program.parseAsync(['deploy-targets'], { from: 'user' }),
+    (e: unknown) => (e as { code?: string }).code === 'commander.unknownCommand',
   );
 });
 
