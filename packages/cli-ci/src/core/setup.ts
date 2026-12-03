@@ -437,8 +437,8 @@ async function appOf(
  * nothing else, masked as soon as it exists; undefined under --dry-run, which
  * calls nothing. The App's key stays in this process: the job is handed the
  * token alone, which expires within the hour. A call GitHub answers with an
- * error fails in one line that names the App by its client ID and the repo,
- * never the JWT.
+ * error, or does not answer within the limits of `curlConfig`, fails in one
+ * line that names the App by its client ID and the repo, never the JWT.
  */
 async function mint(
   ctx: Context,
@@ -459,10 +459,13 @@ async function mint(
   const { clean } = withoutSecrets(env);
   const app = `the tenant’s GitHub App (client ID ${clientId})`;
   const call = async (method: string, path: string, body?: unknown) => {
-    const out = await ctx.read('curl', ['-K', '-'], {
-      input: curlConfig(method, `${api}${path}`, jwt, body),
-      env: clean,
-    });
+    const out = await ctx
+      .read('curl', ['-K', '-'], { input: curlConfig(method, `${api}${path}`, jwt, body), env: clean })
+      .catch((error: unknown) => {
+        throw new Error(
+          `GitHub did not answer ${app} for ${owner}/${repo}: no connection within ${API_CONNECT} s, or no answer within ${API_LIMIT} s (${detailOf(error)})`,
+        );
+      });
     const status = Number(out.slice(out.lastIndexOf('\n') + 1));
     const answer = parsed(out.slice(0, out.lastIndexOf('\n'))) as { id?: number; token?: string; message?: string };
     if (status >= 200 && status < 300) return answer;
@@ -493,10 +496,16 @@ function parsed(body: string): unknown {
   }
 }
 
+/** How long a call to the forge's API waits for a connection, and for its whole answer, in seconds. */
+const API_CONNECT = 10;
+const API_LIMIT = 30;
+
 /**
  * A request for `curl -K -`: the credential on stdin, never on argv, where a
  * process listing would show it. The answer's body, then a line with its HTTP
- * status, which a caller reads to say what failed.
+ * status, which a caller reads to say what failed. curl gives up without a
+ * connection after API_CONNECT seconds and without the whole answer after
+ * API_LIMIT, so that a forge that never answers fails the step.
  */
 function curlConfig(method: string, url: string, bearer: string, body?: unknown): string {
   const lines = [
@@ -508,6 +517,8 @@ function curlConfig(method: string, url: string, bearer: string, body?: unknown)
     'header = "Accept: application/vnd.github+json"',
     'header = "X-GitHub-Api-Version: 2026-03-10"',
     'write-out = "\\n%{http_code}"',
+    `connect-timeout = ${API_CONNECT}`,
+    `max-time = ${API_LIMIT}`,
   ];
   if (body !== undefined) lines.push(`data = ${JSON.stringify(JSON.stringify(body))}`);
   return `${lines.join('\n')}\n`;

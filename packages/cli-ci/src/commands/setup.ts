@@ -84,9 +84,10 @@
 //        changeset  the job's own repo, contents write
 //        update     the job's own repo, contents, pull requests and workflows
 //                   write
-//      Where GitHub refuses the App (401) or finds it not installed on the
-//      repo (404), the job fails in one line naming the App's client ID and
-//      the repo. update: where the runner has no `gh`, which plx update asks
+//      Each call waits 10 s for a connection and 30 s for its answer. Where
+//      GitHub refuses the App (401), finds it not installed on the repo
+//      (404), or does not answer, the job fails in one line naming the App's
+//      client ID and the repo. update: where the runner has no `gh`, which plx update asks
 //      the forge with, install the pinned version with mise (core/gh.ts); a
 //      runner without mise either fails in one line.
 //   6. Say where the App's credentials or the vault were read.
