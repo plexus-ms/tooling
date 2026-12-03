@@ -3,11 +3,15 @@
 // written into the root marker with the defaults. `apply`'s use of it is
 // tested through `apply` (apply.test.ts).
 import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { type Answers, readTree, render } from '@plexus-ms/cli-template';
 import { planSync, type Source } from './index.ts';
-import { resolvedAnswers } from './sync.ts';
+import { type RenderTemplates, resolvedAnswers } from './sync.ts';
+import { templatesRoot } from './templatesRoot.ts';
+import { CURRENT, REUSED, templatesBefore } from './testing/before.ts';
+import { renderAt } from './testing/bundled.ts';
 import { quietContext, repoWith, scratchDir, templatesAt, text } from './testing/siteRepo.ts';
 
 const scratch = scratchDir('sync');
@@ -235,6 +239,62 @@ test('planSync conflicts where the merge would leave a TOML file with a key that
       '',
     ].join('\n'),
     "the template's line between markers, the repo's own where it was",
+  );
+});
+
+/** The templates below `root` rendered as a version's plx renders them, with the variables of this workspace's version. */
+const renderFrom =
+  (root: string): RenderTemplates =>
+  async (names, answers) => {
+    const result = renderAt(await Promise.all(names.map((n) => readTree(join(root, n)))), answers);
+    return {
+      rendered: { tree: result.tree, policies: result.files, answers: result.answers },
+      errors: result.errors.map((e) => e.message),
+    };
+  };
+
+test('planSync conflicts in mise.toml where repo-operations starts to pin terraform after 0.134.1 and the repo pins it already', async () => {
+  const into = scratch.fresh('before');
+  mkdirSync(into);
+  const before = templatesBefore(into, CURRENT, REUSED);
+  const answers = { tenant: 'acme', ci_strategy: 'on-prem' };
+  const old = await renderFrom(before)(['repo-operations'], answers);
+  assert.deepEqual(old.errors, []);
+  const files = Object.fromEntries(
+    [...(old.rendered?.tree ?? [])].map(([path, entry]) => [path, Buffer.from(entry.bytes).toString()]),
+  );
+  const ours = 'terraform = "1.9.8" # ours';
+  files['mise.toml'] = files['mise.toml']?.replace('node = "24"\n', `node = "24"\n${ours}\n`) ?? '';
+  assert.ok(files['mise.toml'].includes(ours));
+  files['PLEXUS.md'] = marker(
+    `version: ${CURRENT}\ntemplates: [repo-operations]\ntenant: acme\nci_strategy: on-prem\n`,
+  );
+  const repo = repoWith(scratch.fresh('repo'), files);
+  const site: Source = { templates: ['repo-operations'], answers };
+  const plan = await planSync(
+    quietContext(),
+    repo,
+    {
+      old: { root: before, render: renderFrom(before) },
+      new: { root: templatesRoot(), render: renderFrom(templatesRoot()) },
+    },
+    [{ dir: '.', old: site, new: site }],
+  );
+  await plan.perform();
+  const mise = text(repo, 'mise.toml');
+  assert.deepEqual(
+    plan.sites[0]?.report.filter((e) => e.path === 'mise.toml'),
+    [{ path: 'mise.toml', outcome: 'conflicted' }],
+    mise,
+  );
+  const [outside, between] = mise
+    .split(/^<<<<<<< current\n|^>>>>>>> new render\n/m)
+    .reduce<[string, string]>(([o, b], part, i) => (i % 2 === 0 ? [o + part, b] : [o, b + part]), ['', '']);
+  assert.deepEqual(outside.match(/^terraform = .*$/gm), [ours], "the repo's own pin, once, outside the markers");
+  assert.match(
+    between,
+    /^=======\n(?:.*\n)*terraform = /m,
+    "the template's pin between them, on the new render's side",
   );
 });
 
