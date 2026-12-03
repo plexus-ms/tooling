@@ -11,9 +11,11 @@
 //             as on a runner without it, and only one that was unzipped works
 //   curl      the forge's API, as curl answers with the config's `fail-with-body`
 //             or `write-out`: a repository's installation, and a token for it,
-//             or for every call the status `apiStatus`; a download to a file
+//             or for every call the status `apiStatus`; a cache server's status
+//             request, the status `cacheStatus`, or without one no connection,
+//             as curl fails where nothing listens; a download to a file
 //             (`--output`), which `fake download of <url>` fills; any other
-//             download, a key
+//             download, a key; with `realCurl`, curl itself
 //   unzip     puts a working `op` (the fake itself) and its `op.sig` into the `-d` directory
 //   gpg       `--import` succeeds; `--verify` reports the signature valid for the pinned key,
 //             `gpgSigner` for another key's, or fails as gpg does for `gpgSigner: false`
@@ -77,6 +79,15 @@ switch (tool) {
       break;
     }
     const url = /^url = "(.*)"$/m.exec(input)[1];
+    if (url.endsWith('/v8/artifacts/status')) {
+      const answer = process.env.FAKE_CACHE_STATUS;
+      if (!answer) {
+        process.stderr.write('curl: (7) Failed to connect to ' + new URL(url).host + ': Could not connect to server\\n');
+        process.exit(7);
+      }
+      process.stdout.write(/^write-out = "(.*)"$/m.exec(input)[1].replaceAll('\\\\n', '\\n').replaceAll('%{http_code}', answer));
+      break;
+    }
     const failed = process.env.FAKE_API_STATUS;
     const [status, body] = failed
       ? [Number(failed), { message: failed === '401' ? 'A JSON web token could not be decoded' : 'Not Found', status: failed }]
@@ -195,6 +206,8 @@ export function runJob(
     /** What gpg says of the signature: `false` for a bad one, a fingerprint for one of another key. */
     gpgSigner?: string | false;
     apiStatus?: number;
+    cacheStatus?: number;
+    realCurl?: boolean;
   } = {},
 ): Job {
   const dir = mkdtempSync(join(tmpdir(), 'plx-ci-setup-'));
@@ -202,7 +215,7 @@ export function runJob(
   const temp = join(dir, 'temp');
   mkdirSync(bin);
   mkdirSync(temp);
-  for (const tool of TOOLS.filter((t) => !options.without?.includes(t))) {
+  for (const tool of TOOLS.filter((t) => !options.without?.includes(t) && !(options.realCurl && t === 'curl'))) {
     writeFileSync(join(bin, tool), FAKE);
     chmodSync(join(bin, tool), 0o755);
   }
@@ -246,6 +259,7 @@ export function runJob(
           : {}),
       ...(options.netbirdFails ? { FAKE_NETBIRD_FAILS: '1' } : {}),
       ...(options.apiStatus ? { FAKE_API_STATUS: String(options.apiStatus) } : {}),
+      ...(options.cacheStatus ? { FAKE_CACHE_STATUS: String(options.cacheStatus) } : {}),
       ...options.env,
     },
   });
