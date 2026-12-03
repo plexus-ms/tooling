@@ -20,7 +20,7 @@ const SERVICE_ACCOUNT = { OP_SERVICE_ACCOUNT_TOKEN: 'ops_service-account' };
 /** The vault's credentials each `op` call saw. */
 const credentialsOf = (calls: ReturnType<typeof runJob>['calls']) =>
   calls
-    .filter((c) => c.tool === 'op')
+    .filter((c) => c.tool === 'op' && c.args[0] === 'read')
     .map((c) =>
       Object.keys(c.seen)
         .filter((k) => k.startsWith('OP_'))
@@ -53,8 +53,8 @@ test('a Connect server’s address without its token is no Connect server', () =
   assert.deepEqual(credentialsOf(job.calls), [['OP_SERVICE_ACCOUNT_TOKEN']]);
 });
 
-test('with neither, the job fails in one line that names both, and nothing is read', () => {
-  const job = runJob(['repo'], { vault: VAULT });
+test('with neither, a deploy job fails in one line that names both, and nothing is read', () => {
+  const job = runJob(['deploy'], { vault: VAULT });
   assert.equal(job.status, 1, job.log);
   assert.deepEqual(credentialsOf(job.calls), []);
   assert.match(job.log, /OP_CONNECT_HOST and OP_CONNECT_TOKEN/);
@@ -264,7 +264,8 @@ test('under --dry-run a deploy job reads and masks, and calls nothing: no API, n
   assert.equal(job.status, 0, job.log);
   assert.deepEqual(
     job.calls.map((c) => c.tool),
-    ['op', 'op', 'op'],
+    ['op', 'op', 'op', 'op'],
+    'the probe for op, then the three reads',
   );
   assert.deepEqual([job.output, job.env], [{}, {}]);
 });

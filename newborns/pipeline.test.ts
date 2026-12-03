@@ -7,7 +7,8 @@
 //   actions/checkout         a fresh clone of the repo's origin at the pushed commit
 //   jdx/mise-action          mise install, and every later command through mise's environment
 //   run                      the command, split on its spaces: plx-ci setup itself, with an `op`
-//                            that reads the vault's items from this file, and the verbs
+//                            that says its version, as plx-ci setup asks before it installs one, and
+//                            reads the vault's items from this file, and the verbs
 //   actions/upload-artifact  the files its path finds in the checkout, as the artifact holds them
 //
 // A step's `if` and the expressions of its environment are the few the
@@ -78,7 +79,7 @@ before(async () => {
   mkdirSync(bin);
   writeFileSync(
     join(bin, 'op'),
-    `#!/bin/sh\n[ "$1 $2" = "read op://acme-ci/repo_web/server-actions-key" ] && echo '${KEY}' && exit 0\necho "op: no item $2" >&2\nexit 1\n`,
+    `#!/bin/sh\n[ "$1" = "--version" ] && echo '2.42.0' && exit 0\n[ "$1 $2" = "read op://acme-ci/repo_web/server-actions-key" ] && echo '${KEY}' && exit 0\necho "op: no item $2" >&2\nexit 1\n`,
   );
   chmodSync(join(bin, 'op'), 0o755);
   env = {
