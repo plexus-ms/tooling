@@ -7,7 +7,7 @@
 // commands/index.ts.
 import { createRequire } from 'node:module';
 import { confirm } from '@inquirer/prompts';
-import { Context, type Options, realIo, UsageError } from '@plexus-ms/lib';
+import { Context, envFlag, type Options, realIo } from '@plexus-ms/lib';
 import { Command, Option } from 'commander';
 import { commands } from './commands/index.ts';
 
@@ -47,19 +47,11 @@ export function buildProgram(): Command {
   return program;
 }
 
-/** PLX_DRY_RUN by its value: `true` and `1` are a dry run, unset, empty, `false` and `0` are not, any other is a usage error. */
-function dryRunFromEnv(): boolean {
-  const value = process.env.PLX_DRY_RUN ?? '';
-  if (['true', '1'].includes(value)) return true;
-  if (['', 'false', '0'].includes(value)) return false;
-  throw new UsageError(`PLX_DRY_RUN is ${JSON.stringify(value)}: say true, 1, false or 0`);
-}
-
 /** The Context for a command's action, built from the root's global options. */
 export function contextOf(command: Command): Context {
   const opts = command.optsWithGlobals() as Options;
   return new Context(
-    { ...opts, dryRun: opts.dryRun || dryRunFromEnv() },
+    { ...opts, dryRun: opts.dryRun || envFlag('PLX_DRY_RUN') },
     realIo((question) => confirm({ message: question, default: false })),
   );
 }
