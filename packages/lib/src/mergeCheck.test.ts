@@ -14,3 +14,7 @@ test('readable takes every file that is not TOML, whatever it holds', () => {
   assert.equal(readable('list.txt', bytes('a = 1\na = 2\n')), true);
   assert.equal(readable('mise.toml.bak', bytes('<<<<<<<\n')), true);
 });
+
+test('readable refuses a TOML file that is not UTF-8, as TOML is', () => {
+  assert.equal(readable('mise.toml', Uint8Array.from([...bytes('a = "'), 0xff, ...bytes('"\n')])), false);
+});
