@@ -10,12 +10,16 @@
 // With neither host nor app, every app of the checkout that has a record in
 // the environment is deployed at once (lib's `deployEnvironment`, whose header
 // says how): the environment is --environment, else follows from the branch of
-// the forge's run (GITHUB_EVENT_NAME, GITHUB_REF_NAME), the images live at
-// IMAGE_PREFIX, else ghcr.io/<owner of GITHUB_REPOSITORY>, and the commit is
-// --commit, else the checkout's HEAD. Exit code 1 when any app failed.
+// the forge's run (GITHUB_EVENT_NAME, GITHUB_REF_NAME). In an app repo the
+// images live at IMAGE_PREFIX, else ghcr.io/<owner of GITHUB_REPOSITORY>, the
+// commit is --commit, else the checkout's HEAD, and --inventory is the
+// operations repo's. In the operations repo (`isOperationsRepo`) none of the
+// three is read or accepted: its inventory is its own and each app's image is
+// the one its compose.yaml pins. Exit code 1 when any app failed.
 //
 //   plx deploy --environment staging --inventory ../operations/inventory
 //   plx deploy --inventory ../operations/inventory       # on a push to main or develop in a job of the forge
+//   plx deploy --environment production                  # in the operations repo: every app under apps/
 //   plx deploy deploy@1.2.3.4 website --image ghcr.io/org/website:<sha>
 //   plx deploy deploy@1.2.3.4 beszel            # third-party: image pinned in the file
 //   plx deploy deploy@1.2.3.4 website -e staging --image …   # the staging deployment, /opt/stacks/website-staging
@@ -29,6 +33,7 @@ import {
   ENVIRONMENT_BRANCHES,
   environmentOf,
   imagePrefix,
+  isOperationsRepo,
   UsageError,
 } from '@plexus-ms/lib';
 import type { Command } from 'commander';
@@ -98,7 +103,16 @@ export function register(program: Command): void {
           throw new UsageError(
             `deploying every app takes no ${stray.map(([, flag]) => flag).join(', ')}: each app’s image follows from the commit`,
           );
-        if (!opts.inventory) throw new UsageError('deploying every app needs --inventory, the operations repo’s');
+        const dir = resolve(opts.dir);
+        const operations = await isOperationsRepo(ctx, dir);
+        if (operations) {
+          const misplaced = REPO_FLAGS.filter(([key]) => opts[key]);
+          if (misplaced.length > 0)
+            throw new UsageError(
+              `deploying every app of the operations repo takes no ${misplaced.map(([, flag]) => flag).join(', ')}: its inventory is its own and each app’s image is pinned in its compose.yaml`,
+            );
+        } else if (!opts.inventory)
+          throw new UsageError('deploying every app needs --inventory, the operations repo’s');
         if (opts.commit && !/^[0-9a-f]{40}$/.test(opts.commit))
           throw new UsageError(`--commit ${opts.commit}: a full commit hash, 40 hex digits in lower case`);
         const env = process.env;
@@ -107,14 +121,18 @@ export function register(program: Command): void {
           throw new UsageError(
             `no environment: pass --environment, or run on a push to ${Object.keys(ENVIRONMENT_BRANCHES).join(' or ')}`,
           );
-        const result = await deployEnvironment(ctx, {
-          environment,
-          inventory: resolve(opts.inventory),
-          prefix: imagePrefix(env),
-          commit: opts.commit,
-          retries: Number(opts.retries),
-          dir: resolve(opts.dir),
-        });
+        const everyone = { environment, retries: Number(opts.retries), dir };
+        const result = await deployEnvironment(
+          ctx,
+          operations
+            ? { ...everyone, operations }
+            : {
+                ...everyone,
+                inventory: resolve(opts.inventory as string),
+                prefix: imagePrefix(env),
+                commit: opts.commit,
+              },
+        );
         ctx.result(result, () => '');
         if (!result.ok) process.exitCode = 1;
         return;

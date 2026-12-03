@@ -1,28 +1,25 @@
-// deploy-targets: where the deploy verb reaches each app a platform repo
+// deploy targets: where the deploy verb reaches each app a platform repo
 // operates (§ 3 PLX-Platform), read from the repo's inventory.
 //
 // An inventory file, host_vars for a VM or group_vars for a group, carries
 // `plexus_deploy_target` (ssh://<deploy user>@<address>[:<port>]) and the
 // `plexus_apps` records it hosts, each with a `name` and an optional
-// `environment` (`production` when absent). The verb maps every deployment,
-// an app in an environment, of a file that names a target to that target. A
-// deployment whose file carries no target is left out of the map, so the app
-// has no target in that environment, and `plx deploy` deploys nothing for
-// it. `--apps` asks for the apps a platform repo holds itself and is
-// stricter: an app under <dir> whose record in the environment sits in a
-// file without a target is an error that names the app and the file, since
-// the repo means to deploy it and nothing would; an app under <dir> with no
-// record in the environment at all is named in one line and gets no leg. The
-// same app may have one record per environment, on the same VM or on two;
-// the same app in the same environment declared in two files that both name
-// a target has no one place to deploy to, and that is an error, never a pick.
+// `environment` (`production` when absent). `selectDeployTargets` maps every
+// deployment, an app in an environment, of a file that names a target to that
+// target. A deployment whose file carries no target is left out of the map,
+// so the app has no target in that environment, and `plx deploy` deploys
+// nothing for it. `deployLegs` takes the apps a repo holds itself, the
+// directories under its `apps/`, and is stricter: an app whose record in the
+// environment sits in a file without a target is an error that names the app
+// and the file, since the repo means to deploy it and nothing would; an app
+// with no record in the environment at all is named in one line and gets no
+// leg. The same app may have one record per environment, on the same VM or on
+// two; the same app in the same environment declared in two files that both
+// name a target has no one place to deploy to, and that is an error, never a
+// pick.
 //
 // `environmentOf` is the one place that says which environment a branch deploys
 // into, for `plx` and `plx-ci`.
-//
-//   plx deploy-targets [inventory]                    # {"app": {"production": "ssh://...", "staging": "ssh://..."}, ...}
-//   plx deploy-targets --environment production [inventory] # {"app": "ssh://...", ...}, one environment, flat
-//   plx deploy-targets --environment production --apps apps # [{"app": "...", "host": "ssh://..."}], the apps under apps/, for a matrix
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import type { Context } from './context.ts';

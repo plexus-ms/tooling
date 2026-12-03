@@ -40,6 +40,7 @@ export { type Consumer, expectedBranch, findRepos } from './consumers.ts';
 export { Context, type Options } from './context.ts';
 export {
   type AppOutcome,
+  type AppRepoEnvironment,
   type Deploy,
   type DeployOptions,
   defaultAppDir,
@@ -50,6 +51,8 @@ export {
   type EnvironmentOptions,
   imagePrefix,
   imageRef,
+  isOperationsRepo,
+  type OperationsEnvironment,
   q as shellQuote,
   renderCommitSha,
   renderCompose,

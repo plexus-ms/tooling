@@ -46,18 +46,27 @@
 // serves, and with it the commit sha it was last started with.
 //
 // Two forms. One app, by hand or from the operations repo, as above: the host,
-// the app and the image are given. A whole repo, in one environment, from the
-// pipeline of an app repo (`deployEnvironment`):
+// the app and the image are given. A whole repo, in one environment
+// (`deployEnvironment`), from the pipeline of an app repo or of the operations
+// repo. Which of the two a checkout is the one rule `plx` has for it
+// (`isOperationsRepo`): the root marker lists the operations template
+// (`listsOperations`, model.ts); a checkout without a marker is an app repo.
 //
 //   the environment: given, or from the branch (`environmentOf`)
-//   → the apps: the directories under apps/ of the checkout
+//   → the apps: the directories under apps/ of the checkout; an app repo
+//     without apps/ is an error, an operations repo without any apps says so
+//     in one line and deploys nothing
 //   → each one's deploy target: the record of the app in that environment in
-//     the operations repo's inventory (deployTargets.ts); an app with no
-//     record is named in one line and is no failure; one whose record sits in
-//     a file without a target is a failure that names the app and the file
-//   → the commit: given, or the checkout's HEAD; each app's image is
+//     an operations repo's inventory (deployTargets.ts), the one given for an
+//     app repo and the repo's own `inventory/` for the operations repo; an
+//     app with no record is named in one line and is no failure; one whose
+//     record sits in a file without a target is a failure that names the app
+//     and the file
+//   → the image: in an app repo the commit's, given or the checkout's HEAD,
 //     `<prefix>/<app>:<commit>` (PLX-App), the whole contract with `publish`:
-//     nothing else is passed in, and the app is handed the commit
+//     nothing else is passed in, and the app is handed the commit; in an
+//     operations repo the one each app's compose.yaml pins, with no commit
+//     and no registry read
 //   → every app deploys as above, all at once, each in a Context of its own:
 //     its narration is buffered and written as one block, under a line that
 //     names the app and its target, when its deploy ends; so no two apps'
@@ -69,7 +78,8 @@
 //   plx deploy deploy@1.2.3.4 website --image ghcr.io/org/website:<sha>
 //   plx deploy deploy@1.2.3.4 website --environment staging --image …   # into /opt/stacks/website-staging
 //   plx -n deploy deploy@host beszel          # the ssh lines it would run
-//   plx deploy --environment staging --inventory ../ops/inventory   # every app of the checkout
+//   plx deploy --environment staging --inventory ../ops/inventory   # every app of an app repo's checkout
+//   plx deploy --environment production    # in the operations repo: every app under apps/
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -98,6 +108,8 @@ import {
 } from './deployTargets.ts';
 import { run } from './effects.ts';
 import { detailOf, orAbsent } from './io.ts';
+import { MARKER_FILE, parseMarkerConfig } from './marker.ts';
+import { listsOperations } from './model.ts';
 import { UsageError } from './version.ts';
 
 export interface DeployOptions {
@@ -622,17 +634,36 @@ export function imagePrefix(env: NodeJS.ProcessEnv = process.env): string {
   return `ghcr.io/${repo.split('/')[0]}`;
 }
 
-export interface EnvironmentOptions {
+/** What every whole-repo deploy is given. */
+interface EnvironmentBase {
   environment: string;
+  retries?: number;
+  /** The checkout; default the cwd. */
+  dir?: string;
+}
+
+/** An app repo's: the images are its commit's, the targets are in the operations repo's inventory. */
+export interface AppRepoEnvironment extends EnvironmentBase {
+  operations?: false;
   /** The operations repo's inventory directory, as the records are read from it. */
   inventory: string;
   /** Where the images live, `<registry>/<owner>`. */
   prefix: string;
   /** The commit whose images are deployed; default the checkout's HEAD. */
   commit?: string;
-  retries?: number;
-  /** The checkout; default the cwd. */
-  dir?: string;
+}
+
+/** The operations repo's: the targets are in its own `inventory/`, the images in its compose files. */
+export interface OperationsEnvironment extends EnvironmentBase {
+  operations: true;
+}
+
+export type EnvironmentOptions = AppRepoEnvironment | OperationsEnvironment;
+
+/** Whether the checkout at `dir` is an operations repo: its root marker lists the operations template. */
+export async function isOperationsRepo(ctx: Context, dir = '.'): Promise<boolean> {
+  const text = await ctx.readFile(join(dir, MARKER_FILE)).catch(() => undefined);
+  return text !== undefined && listsOperations(parseMarkerConfig(text));
 }
 
 /** How one app of the repo ended: the line it ends the run with, and its deploy where it got as far as one. */
@@ -647,7 +678,8 @@ export interface AppOutcome {
 
 export interface EnvironmentDeploy {
   environment: string;
-  commit: string;
+  /** The commit the images are of; absent in an operations repo, whose images are pinned in its files. */
+  commit?: string;
   /** Every app with a record in the environment, in the order of the names. */
   apps: AppOutcome[];
   /** The apps of the repo with no record in the environment. */
@@ -664,23 +696,31 @@ export interface EnvironmentDeploy {
  * app's block and line and no other.
  */
 export async function deployEnvironment(ctx: Context, options: EnvironmentOptions): Promise<EnvironmentDeploy> {
-  const { environment, prefix } = options;
+  const { environment } = options;
   const dir = options.dir ?? '.';
-  const files = await readInventory(ctx, options.inventory);
   const entries = await ctx.readDir(join(dir, 'apps')).catch(() => {
+    if (options.operations) return [];
     throw new UsageError(`${dir} has no apps/: the apps of an app repo are the directories there`);
   });
+  const names = entries.filter((e) => e.directory).map((e) => e.name);
+  if (options.operations && names.length === 0) {
+    ctx.say('no apps under apps/; nothing to deploy');
+    return { environment, apps: [], without: [], ok: true };
+  }
+  const files = await readInventory(ctx, options.operations ? join(dir, 'inventory') : options.inventory);
   const { legs, untargeted, without } = deployLegs(
     targetsIn(selectDeployTargets(files), environment),
-    entries.filter((e) => e.directory).map((e) => e.name),
+    names,
     recordsWithoutTarget(files, environment),
   );
-  const commit = options.commit || (await ctx.read('git', ['-C', dir, 'rev-parse', 'HEAD'])).trim();
+  const commit = options.operations
+    ? undefined
+    : options.commit || (await ctx.read('git', ['-C', dir, 'rev-parse', 'HEAD'])).trim();
   for (const app of without) ctx.say(`${app} has no record in ${environment}; nothing to deploy`);
 
   const outcomes: AppOutcome[] = await Promise.all([
     ...legs.map(async ({ app, host }): Promise<AppOutcome> => {
-      const image = imageRef(prefix, app, commit);
+      const image = options.operations || commit === undefined ? undefined : imageRef(options.prefix, app, commit);
       let text = '';
       const buffer = new Writable({
         write(chunk, _encoding, done) {
