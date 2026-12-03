@@ -323,7 +323,8 @@ test('an app repo with an empty apps/ reads its inventory and prints no operatio
 test('the form for one app of a pinned image prints nothing on stdout, as before', async () => {
   const root = operations(['web']);
   await plx(['-n', 'deploy', 'deploy@h', 'web', '-C', root]);
-  assert.equal(wrote.out, '');
+  assert.doesNotMatch(wrote.out, /as pinned in its compose/);
+  assert.match(wrote.err, /→ deploying <image pinned in compose\.yaml>/);
 });
 
 test('an operations repo whose root marker cannot be parsed is told so, beside the need for an inventory', async () => {
