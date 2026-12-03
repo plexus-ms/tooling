@@ -136,7 +136,15 @@ test('a new repo is born with git and mise', async () => {
 
 test('the repo keeps Python and uv, which Ansible is built through', async () => {
   const mise = textOf(await render(), 'mise.toml');
-  assert.deepEqual(toolsOf(mise), ['node', 'hk', 'python', 'uv', 'ansible', '"npm:@plexus-ms/cli"']);
+  assert.deepEqual(toolsOf(mise), [
+    'node',
+    'hk',
+    'python',
+    'uv',
+    'ansible',
+    '"npm:@plexus-ms/cli"',
+    '"npm:@plexus-ms/cli-ci"',
+  ]);
 });
 
 test('the marker says the version is its own, and the pin follows it', async () => {
