@@ -39,8 +39,11 @@ export function vaultAccess(env: NodeJS.ProcessEnv = process.env): VaultAccess |
   return env.OP_SERVICE_ACCOUNT_TOKEN ? 'service account' : undefined;
 }
 
-/** The vault as this runner reaches it; an error naming both ways where it reaches it neither way. */
-export function vaultOf(ctx: Context, env: NodeJS.ProcessEnv = process.env): Vault {
+/**
+ * The vault as this runner reaches it, read with the CLI at `op` (the runner's own, unless core/op.ts installed
+ * one); an error naming both ways where it reaches it neither way.
+ */
+export function vaultOf(ctx: Context, env: NodeJS.ProcessEnv = process.env, op = 'op'): Vault {
   const access = vaultAccess(env);
   if (!access)
     throw new Error(
@@ -52,7 +55,7 @@ export function vaultOf(ctx: Context, env: NodeJS.ProcessEnv = process.env): Vau
   return {
     access,
     read: async (ref, { secret = true } = {}) => {
-      const value = (await ctx.read('op', ['read', ref], { env: opEnv })).replace(/\n$/, '');
+      const value = (await ctx.read(op, ['read', ref], { env: opEnv })).replace(/\n$/, '');
       if (secret) mask(ctx, value);
       return value;
     },

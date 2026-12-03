@@ -58,6 +58,19 @@
 // Under --dry-run it reads and masks, calls no API, and writes and starts
 // nothing. Exit code 1 where that refusal, a read, the token or a deploy job's join fails.
 //
+// Where the job is handed no credential for the vault, as the job of a pull
+// request from a fork is (the forge gives it no secrets), a repo job reads
+// nothing from it, says so in one line, and goes on with the logins, which are
+// its own token's: it gets no server-actions key and joins no overlay, so the
+// verbs run without the remote cache. A deploy job, and a repo job of the
+// workflow on_push, which publishes images that carry the repo's one key,
+// fail there in a line that names the credentials missing.
+// Where the job has a credential and the runner no `op`, as the forge's own
+// runners have none, the command installs the pinned version into
+// RUNNER_TEMP/op and reads with it, after verifying its signature; a runner
+// that has `op` is left as it is (core/op.ts says how, and where the version
+// is stated).
+//
 //   plx-ci setup repo --overlay netbird --private-packages
 //   plx-ci setup deploy --overlay netbird
 import type { Command } from 'commander';

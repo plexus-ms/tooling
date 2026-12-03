@@ -13,6 +13,7 @@ import {
   write,
 } from '@plexus-ms/lib';
 import { need, ownerOf } from '../commands/shared.ts';
+import { opOf } from './op.ts';
 import { mask, type Vault, vaultAccess, vaultOf } from './vault.ts';
 
 export const JOBS = ['repo', 'deploy'] as const;
@@ -67,12 +68,20 @@ function refuseOnPushWithoutEnvironment(env: NodeJS.ProcessEnv): void {
  * forge gives such a job no secrets. It says so in one line and goes on with
  * what needs none: the logins are the job's own token's, and without the key
  * and the cache tokens the verbs run with a key of Next's own making and
- * without the remote cache. A deploy job cannot deploy without the vault, and
+ * without the remote cache. A job with a credential reads with the runner's
+ * `op`, or with one installed for the job where the runner has none
+ * (core/op.ts). A deploy job cannot deploy without the vault, and
  * a run of on_push publishes images of the repo's one key (§ 3.8): both fail
  * here, in a line that names the credentials missing.
  */
-function vaultFor(ctx: Context, options: SetupOptions, env: NodeJS.ProcessEnv): Vault | undefined {
-  if (vaultAccess(env) || options.job === 'deploy') return vaultOf(ctx, env);
+async function vaultFor(
+  ctx: Context,
+  options: SetupOptions,
+  env: NodeJS.ProcessEnv,
+  temp: string,
+): Promise<Vault | undefined> {
+  if (vaultAccess(env)) return vaultOf(ctx, env, await opOf(ctx, env, temp));
+  if (options.job === 'deploy') return vaultOf(ctx, env);
   if (env.GITHUB_WORKFLOW === 'on_push') {
     try {
       vaultOf(ctx, env);
@@ -93,7 +102,7 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
   const repo = repository.split('/')[1] ?? repository;
   const vaultName = `${owner}-ci`;
   const temp = need('RUNNER_TEMP', env);
-  const vault = vaultFor(ctx, options, env);
+  const vault = await vaultFor(ctx, options, env, temp);
   const outputs: Record<string, string> = {};
   const variables: Record<string, string> = {};
   const plan: Plan = [];

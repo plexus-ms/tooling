@@ -10,7 +10,9 @@
 # the update bot (§ 1 PLX-Updates); allow_low_downloads only waives npm's
 # young-package heuristics. It runs on the base image's node.
 "npm:@plexus-ms/cli-ci" = { version = "0.135.0", allow_low_downloads = true }
-# The vault's CLI, which load-secrets-action uses where it finds one.
+# The vault's CLI, which plx-ci setup reads the vault with. A runner without it, the forge's own, gets the same
+# version installed by plx-ci setup (packages/cli-ci/src/core/op.ts, which holds the version in code; a test of
+# cli-ci holds the two equal, so the update bot's pull request for a new one stays red until that moves too).
 "aqua:1password/cli" = "2.42.0"
 # What jobs installed for themselves: gh for plx-update. exo stays for the
 # transition, for the sweep of the instances an earlier version launched; the
