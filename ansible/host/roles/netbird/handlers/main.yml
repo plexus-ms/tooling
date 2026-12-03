@@ -1,6 +1,0 @@
----
-# resolvconf writes /etc/resolv.conf again from its records, in the new order.
-- name: Update resolv.conf
-  ansible.builtin.command:
-    cmd: resolvconf -u
-  changed_when: true

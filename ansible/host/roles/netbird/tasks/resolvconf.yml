@@ -7,8 +7,8 @@
 # which only the last line, *, matches. A provider whose interface brings
 # three or more nameservers therefore cuts the overlay's resolver off, and no
 # overlay name resolves. Ranked first, the resolver answers the overlay's
-# zones and forwards every other name to the nameservers the host had when
-# the daemon started; a daemon that stops takes its record with it.
+# zones and forwards every other name to the nameservers /etc/resolv.conf
+# held when the daemon started; a daemon that stops takes its record with it.
 #
 # resolvconf writes the file where /etc/resolv.conf links to its own, as its
 # package links it on installation; anywhere else, systemd-resolved's stub,
@@ -40,8 +40,13 @@
   when:
     - netbird_resolv_conf.stat.lnk_source | default('') == '/run/resolvconf/resolv.conf'
     - netbird_interface_order.stat.exists
-  notify: Update resolv.conf
+  register: netbird_ranked
 
-# A record already registered moves now, not at the end of the play.
-- name: Flush handlers
-  ansible.builtin.meta: flush_handlers
+# A task, not a handler: a record already registered moves within this run,
+# before the play's next task, and the flush a handler would need here, this
+# early in the play, would run every other role's pending handler with it.
+- name: Have resolvconf write resolv.conf in the new order
+  ansible.builtin.command:
+    cmd: resolvconf -u
+  when: netbird_ranked is changed # noqa: no-handler
+  changed_when: true

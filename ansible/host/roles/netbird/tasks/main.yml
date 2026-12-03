@@ -32,7 +32,7 @@
 
 # Before the daemon starts, so that a host that joins below registers its
 # resolver into the order already.
-- name: Rank the overlay's resolver first where resolvconf writes resolv.conf
+- name: Put the overlay's resolver ahead of the provider's where resolvconf writes resolv.conf
   ansible.builtin.import_tasks: resolvconf.yml
 
 - name: Enable and start the NetBird daemon
