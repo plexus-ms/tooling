@@ -2,7 +2,17 @@
 import { createSign } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { type Context, detailOf, orAbsent, type Plan, run, write } from '@plexus-ms/lib';
+import {
+  type Context,
+  detailOf,
+  ENVIRONMENT_BRANCHES,
+  environmentOf,
+  orAbsent,
+  type Plan,
+  run,
+  UsageError,
+  write,
+} from '@plexus-ms/lib';
 import { need, ownerOf } from '../commands/shared.ts';
 import { mask, vaultOf } from './vault.ts';
 
@@ -36,7 +46,23 @@ const NETBIRD_VERSION = '0.82.0';
  */
 const cacheHostOf = (env: NodeJS.ProcessEnv): string | undefined => env.PLX_TURBO_CACHE_HOST?.trim() || undefined;
 
+/**
+ * A run of the workflow on_push, which a person can start on any branch, on a
+ * branch that deploys nowhere would build and push images and only then fail
+ * in the deploy: it fails here, before anything is read, built or pushed. The
+ * workflow is told by its name, which the forge hands every step.
+ */
+function refuseOnPushWithoutEnvironment(env: NodeJS.ProcessEnv): void {
+  if (env.GITHUB_WORKFLOW !== 'on_push') return;
+  const branch = env.GITHUB_REF_NAME ?? '';
+  if (environmentOf(env.GITHUB_EVENT_NAME ?? '', branch)) return;
+  throw new UsageError(
+    `on_push on ${branch || 'a ref that is no branch'} deploys nowhere: only ${Object.keys(ENVIRONMENT_BRANCHES).join(' and ')} deploy; run on_push there`,
+  );
+}
+
 export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  refuseOnPushWithoutEnvironment(env);
   const repository = need('GITHUB_REPOSITORY', env);
   const owner = ownerOf(repository);
   const repo = repository.split('/')[1] ?? repository;

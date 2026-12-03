@@ -43,8 +43,11 @@ export const DEFAULT_ENVIRONMENT = 'production';
 export function environmentOf(event: string, ref: string, given = ''): string {
   if (given) return given;
   if (event !== 'push' && event !== 'workflow_dispatch') return '';
-  return ref === 'main' ? DEFAULT_ENVIRONMENT : ref === 'develop' ? 'staging' : '';
+  return ENVIRONMENT_BRANCHES[ref] ?? '';
 }
+
+/** The branches that deploy, each into its environment: the rule `environmentOf` applies, and the list a refusal names. */
+export const ENVIRONMENT_BRANCHES: Readonly<Record<string, string>> = { main: DEFAULT_ENVIRONMENT, develop: 'staging' };
 
 /** App name → environment → deploy target. */
 export type DeployTargets = Record<string, Record<string, string>>;

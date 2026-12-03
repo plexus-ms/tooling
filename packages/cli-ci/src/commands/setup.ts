@@ -51,8 +51,12 @@
 //      PLX_TURBO_TRUSTED_TOKEN where step 1 read them; SSH_AUTH_SOCK. No
 //      secret of the vault is a variable of the job but the two cache tokens.
 //
+// First of all, in the workflow on_push (the forge's GITHUB_WORKFLOW) on a
+// branch that deploys nowhere, a run started by hand: the command fails in one
+// line naming the branch and the branches that deploy, before anything is read.
+//
 // Under --dry-run it reads and masks, calls no API, and writes and starts
-// nothing. Exit code 1 where a read, the token or a deploy job's join fails.
+// nothing. Exit code 1 where that refusal, a read, the token or a deploy job's join fails.
 //
 //   plx-ci setup repo --overlay netbird --private-packages
 //   plx-ci setup deploy --overlay netbird
