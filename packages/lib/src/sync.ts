@@ -45,6 +45,9 @@
 // template asks any more, update.ts) are taken out in the same splice
 // (`removeMarkerKeys`), which leaves every other byte as it was.
 //
+// Each site's merge holds its files to `readable` (mergeCheck.ts): a clean merge
+// that leaves a TOML file with a key twice is a conflict at the template's line.
+//
 // Performing a plan writes the merges, each site's in turn, then the markers.
 // A conflicted path is left in the file between the engine's markers, or kept
 // as it is where the template removed a file the user edited; either way the
@@ -66,6 +69,7 @@ import type { Context } from './context.ts';
 import { type Plan, write } from './effects.ts';
 import { engine } from './engine.ts';
 import { MARKER_FILE, removeMarkerKeys, setMarkerKeys } from './marker.ts';
+import { readable } from './mergeCheck.ts';
 
 /** Templates, by name below a root, and the answers to render them with. */
 export interface Source {
@@ -259,7 +263,7 @@ export async function planSync(
       markers.push(write(path, removeMarkerKeys(setMarkerKeys(await ctx.readFile(path), keys), removed)));
     }
     if (contextOnly) continue;
-    const plan = await planMerge(join(repo, dir), entry.old, entry.new);
+    const plan = await planMerge(join(repo, dir), entry.old, entry.new, readable);
     merges.push({ dir, plan });
     planned.push({ dir, report: plan.report, defaults });
     dropped[dir] = plan.report
