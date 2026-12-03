@@ -13,7 +13,8 @@
 #
 #   the runner       GitHub's Actions runner and the libraries it needs, run
 #                    as the user runner (1001), with sudo where the engine
-#                    allows it (a slot's no-new-privileges does not)
+#                    allows it (a slot's container, which ci-runner-slot
+#                    starts with no capability, does not)
 #   node, pnpm       node from the base; pnpm and yarn through corepack, at
 #                    the version a repo's packageManager names, downloaded
 #                    into ~/.cache/node/corepack

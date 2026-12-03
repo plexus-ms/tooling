@@ -200,6 +200,9 @@ test('the job deploy reads no mise.toml of the repo: its config paths are ignore
     const tool = (name: string) => `'npm:@plexus-ms/${name}[allow_low_downloads=true]@${VERSION}'`;
     assert.equal(deploy?.steps?.[2]?.['working-directory'], '${{ runner.temp }}');
     assert.equal(deploy?.steps?.[2]?.run, `mise use -g node@${node} ${tool('cli')} ${tool('cli-ci')}`);
+    // On a slot mise finds the image's plx-ci at this version and rebuilds the image's shims, which only root can
+    // write: the step's are written into its own temp directory.
+    assert.deepEqual(deploy?.steps?.[2]?.env, { MISE_SYSTEM_SHIMS_DIR: '${{ runner.temp }}/mise-system-shims' });
     assert.deepEqual(
       stepsOf(deploy)
         .slice(0, 3)
