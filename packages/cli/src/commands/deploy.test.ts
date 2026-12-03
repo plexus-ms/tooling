@@ -225,8 +225,8 @@ test('in an operations repo, plx deploy --environment deploys every app under ap
   assert.match(err, /^docs has no record in staging; nothing to deploy$/m);
   const last = err.trim().split('\n').slice(-3);
   assert.match(last[0] ?? '', /^✗ api has a record in staging in .*b\.yml, which names no plexus_deploy_target$/);
-  assert.match(last[1] ?? '', /^✓ beszel: /);
-  assert.match(last[2] ?? '', /^✓ web: /);
+  assert.match(last[1] ?? '', /^✓ beszel:/);
+  assert.match(last[2] ?? '', /^✓ web:/);
   assert.equal(process.exitCode, 1, 'one app failed');
 });
 
@@ -237,7 +237,7 @@ test('in an operations repo one app that cannot deploy stops no other', async ()
   const err = await plx(['-n', 'deploy', '-e', 'staging', '-C', root]);
   const last = err.trim().split('\n').slice(-2);
   assert.match(last[0] ?? '', /^✗ broken: no compose\.yaml under apps\/broken/);
-  assert.match(last[1] ?? '', /^✓ web: /);
+  assert.match(last[1] ?? '', /^✓ web:/);
   assert.equal(process.exitCode, 1);
 });
 
