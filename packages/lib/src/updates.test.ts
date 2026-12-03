@@ -106,7 +106,7 @@ test('its workflow says it is generated from the updates template', async () => 
       [
         [
           '.github/workflows/plx-update.yml',
-          '# Generated from plexus-ms/tooling, templates/updates: edit the template, never this file.',
+          '# Generated from templates/updates of @plexus-ms/cli: edit the template, never this file.',
         ],
       ],
       repo,

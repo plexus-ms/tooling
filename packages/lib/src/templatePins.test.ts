@@ -63,7 +63,6 @@ test('every template that pins the version is among the shapes: the pins are the
       '.github/workflows/on_commit.yml',
       '.github/workflows/on_pr.yml',
       '.github/workflows/on_push.yml',
-      '.github/workflows/plx-update.yml',
       'mise.toml',
       'requirements.yml',
     ].sort(),
