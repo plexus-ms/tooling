@@ -22,7 +22,15 @@
 //   plx deploy deploy@1.2.3.4 website --image … --commit-sha <sha>
 //                                               # the app shows it, where its file uses ${PLEXUS_COMMIT_SHA}
 import { resolve } from 'node:path';
-import { deploy, deployEnvironment, describeDeploy, environmentOf, imagePrefix, UsageError } from '@plexus-ms/lib';
+import {
+  deploy,
+  deployEnvironment,
+  describeDeploy,
+  ENVIRONMENT_BRANCHES,
+  environmentOf,
+  imagePrefix,
+  UsageError,
+} from '@plexus-ms/lib';
 import type { Command } from 'commander';
 import { contextOf } from '../program.ts';
 
@@ -96,7 +104,9 @@ export function register(program: Command): void {
         const env = process.env;
         const environment = environmentOf(env.GITHUB_EVENT_NAME ?? '', env.GITHUB_REF_NAME ?? '', opts.environment);
         if (!environment)
-          throw new UsageError('no environment: pass --environment, or run on a push to main or develop');
+          throw new UsageError(
+            `no environment: pass --environment, or run on a push to ${Object.keys(ENVIRONMENT_BRANCHES).join(' or ')}`,
+          );
         const result = await deployEnvironment(ctx, {
           environment,
           inventory: resolve(opts.inventory),
