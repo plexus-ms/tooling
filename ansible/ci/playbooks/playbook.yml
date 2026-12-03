@@ -49,8 +49,17 @@
 # with the vault's CLI, `op`, which the second play installs from the
 # vendor's repository where the host has none (plexus.ci.actions_runners,
 # vault_cli). The playbook reads every other secret from there itself (vars/vault.yml names the items
-# and fields), and none is passed in. A runner host sends no mail: no mail
-# relay is mounted, and a failed unit shows in the journal alone.
+# and fields), and none is passed in.
+#
+# The host mails the tenant through the tenant's relay, as an app host does
+# (plexus.host.mail): what it needs, the relay, its credentials, the sender
+# and the recipient, is the vault's item mail-relay. It mails once a day at
+# most per unit, when a unit fails: BuildKit, a cache server, a slot, the
+# housekeeping, which fails on a disk fuller than
+# actions_runners_disk_alert_percent. The host takes no mail over SMTP, since its slots share its loopback. A vault
+# without the whole item fails no run: the host is set up, sends no mail, and
+# says so in its journal. A relay that refuses fails no run either; Postfix
+# says so in the journal at each try.
 #
 # The first play locks the host down: the values are checked before
 # anything changes, then the jobs' user takes the runner image's uid, the
@@ -65,7 +74,8 @@
 # for a run that logged in as root over SSH, which this one never did, so it
 # is told the first admin's name instead. The handlers of the first play run
 # even when a task of it fails. The second play reads the vault and sets up
-# the rest: the baseline, the overlay, Docker, the cache servers, the slots.
+# the rest: the baseline, the mail, the overlay, Docker, the cache servers,
+# the slots.
 #
 # Tags: every play carries its layer (`host`, `ci`) and every role its own
 # name.
@@ -196,7 +206,7 @@
       vars:
         unread: >-
           {%- set unread = [] -%}
-          {%- for read in ci_vault_read.results if read.rc is defined and read.rc != 0 -%}
+          {%- for read in ci_vault_read.results if read.rc is defined and read.rc != 0 and not read.item.optional | default(false) -%}
           {%- set _ = unread.append(read.item.item ~ '/' ~ read.item.field ~ ' (' ~ (read.stderr | trim) ~ ')') -%}
           {%- endfor -%}
           {{ unread }}
@@ -207,12 +217,58 @@
       ansible.builtin.set_fact:
         "{{ ci_vault[item].var }}": "{{ ci_vault_read.results[item].stdout }}"
       loop: "{{ range(ci_vault | length) | list }}"
-      when: ci_vault_read.results[item].rc is defined
+      when: ci_vault_read.results[item].rc | default(1) == 0
       no_log: true
       tags: [always]
+
+    - name: What the vault did not give of the mail relay
+      ansible.builtin.set_fact:
+        ci_mail_unread: >-
+          {%- set unread = [] -%}
+          {%- for read in ci_vault_read.results if read.item.item == 'mail-relay' and read.rc | default(1) != 0 -%}
+          {%- set _ = unread.append(read.item.item ~ '/' ~ read.item.field ~ ' (' ~ (read.stderr | default('') | trim) ~ ')') -%}
+          {%- endfor -%}
+          {{ unread }}
+      tags: [always]
+
+    - name: Hand the mail relay to the mail role
+      ansible.builtin.set_fact:
+        mail_smtp:
+          server: "{{ ci_mail_server }}"
+          port: "{{ ci_mail_port }}"
+          mode: "{{ ci_mail_mode }}"
+          username: "{{ ci_mail_username }}"
+          password: "{{ ci_mail_password }}"
+          from_address: "{{ ci_mail_from_address }}"
+          mailto: "{{ ci_mail_mailto }}"
+      when: ci_mail_unread | length == 0
+      no_log: true
+      tags: [always]
+
+    # Under cloud-init the run's output is a log nobody reads; the journal is
+    # where an admin looks first.
+    - name: Say in the journal that the host sends no mail
+      ansible.builtin.command:
+        argv:
+          - logger
+          - --tag
+          - plexus-ci
+          - --priority
+          - user.warning
+          - >-
+            This host sends no mail: the vault {{ ci_owner }}-ci-host gave no
+            {{ ci_mail_unread | join('; no ') }}. A failed unit, a disk over the
+            housekeeping's threshold and a slot that cannot register show in
+            this journal alone.
+      when: ci_mail_unread | length > 0 and mail_smtp | default({}) | length == 0
+      changed_when: false
+      tags: [mail]
   roles:
     - { role: plexus.host.base, tags: [base] }
     - { role: plexus.host.upgrades, tags: [upgrades] }
+    # Before the units it reports on start; its port on loopback closed,
+    # since the slots share the host's network.
+    - { role: plexus.host.mail, tags: [mail], mail_loopback_smtp: false }
     - { role: plexus.host.netbird, tags: [netbird], when: netbird_enabled | bool }
     # Its images are the runner housekeeping's (actions_runners).
     - { role: plexus.host.docker, tags: [docker], docker_image_prune: false }
