@@ -49,8 +49,10 @@
 // the app and the image are given. A whole repo, in one environment
 // (`deployEnvironment`), from the pipeline of an app repo or of the operations
 // repo. Which of the two a checkout is the one rule `plx` has for it
-// (`isOperationsRepo`): the root marker lists the operations template
-// (`listsOperations`, model.ts); a checkout without a marker is an app repo.
+// (`isOperationsRepo`): the marker at the root of the checkout that --dir
+// names (the cwd by default), not the git root's, lists the operations
+// template (`listsOperations`, model.ts); a checkout without such a marker, or
+// with one that cannot be read, is an app repo.
 //
 //   the environment: given, or from the branch (`environmentOf`)
 //   → the apps: the directories under apps/ of the checkout; an app repo
@@ -616,9 +618,9 @@ async function rollback(s: Session, hadPrev: boolean | undefined, retries: numbe
   }
 }
 
-/** What a deploy ended as, in a few words: the image live, or that it was rolled back or is not healthy. */
+/** What a deploy ended as, in a few words: the image live (where none is to name, as pinned in its file), or that it was rolled back or is not healthy. */
 export function describeDeploy(d: Deploy): string {
-  if (d.healthy) return d.live ?? '';
+  if (d.healthy) return d.live ?? 'as pinned in its compose.yaml';
   return d.rolledBack ? `rolled back to ${d.live ?? 'the previous compose.yaml'}` : 'not healthy';
 }
 
@@ -660,10 +662,17 @@ export interface OperationsEnvironment extends EnvironmentBase {
 
 export type EnvironmentOptions = AppRepoEnvironment | OperationsEnvironment;
 
-/** Whether the checkout at `dir` is an operations repo: its root marker lists the operations template. */
+/**
+ * Whether the checkout at `dir` is an operations repo: its root marker lists
+ * the operations template. A marker that is absent or cannot be read as
+ * configuration makes it none, as the overview has it.
+ */
 export async function isOperationsRepo(ctx: Context, dir = '.'): Promise<boolean> {
-  const text = await ctx.readFile(join(dir, MARKER_FILE)).catch(() => undefined);
-  return text !== undefined && listsOperations(parseMarkerConfig(text));
+  try {
+    return listsOperations(parseMarkerConfig(await ctx.readFile(join(dir, MARKER_FILE))));
+  } catch {
+    return false;
+  }
 }
 
 /** How one app of the repo ended: the line it ends the run with, and its deploy where it got as far as one. */
@@ -685,6 +694,17 @@ export interface EnvironmentDeploy {
   /** The apps of the repo with no record in the environment. */
   without: string[];
   ok: boolean;
+}
+
+/** The commit and each app's image, as the form has them: an app repo's are the commit's, an operations repo's are pinned in its files. */
+async function imagesOf(
+  ctx: Context,
+  options: EnvironmentOptions,
+  dir: string,
+): Promise<{ commit?: string; imageOf: (app: string) => string | undefined }> {
+  if (options.operations) return { imageOf: () => undefined };
+  const commit = options.commit || (await ctx.read('git', ['-C', dir, 'rev-parse', 'HEAD'])).trim();
+  return { commit, imageOf: (app) => imageRef(options.prefix, app, commit) };
 }
 
 /**
@@ -713,14 +733,12 @@ export async function deployEnvironment(ctx: Context, options: EnvironmentOption
     names,
     recordsWithoutTarget(files, environment),
   );
-  const commit = options.operations
-    ? undefined
-    : options.commit || (await ctx.read('git', ['-C', dir, 'rev-parse', 'HEAD'])).trim();
+  const { commit, imageOf } = await imagesOf(ctx, options, dir);
   for (const app of without) ctx.say(`${app} has no record in ${environment}; nothing to deploy`);
 
   const outcomes: AppOutcome[] = await Promise.all([
     ...legs.map(async ({ app, host }): Promise<AppOutcome> => {
-      const image = options.operations || commit === undefined ? undefined : imageRef(options.prefix, app, commit);
+      const image = imageOf(app);
       let text = '';
       const buffer = new Writable({
         write(chunk, _encoding, done) {

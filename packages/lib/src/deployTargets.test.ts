@@ -7,7 +7,6 @@ import {
   ENVIRONMENT_BRANCHES,
   environmentOf,
   parseInventoryFile,
-  readDeployTargets,
   readInventory,
   recordsWithoutTarget,
   selectDeployTargets,
@@ -104,25 +103,6 @@ test('the deployment slug is the app in production and app-environment elsewhere
   assert.equal(deploymentSlug('website'), 'website');
   assert.equal(deploymentSlug('website', 'production'), 'website');
   assert.equal(deploymentSlug('website', 'staging'), 'website-staging');
-});
-
-test('readDeployTargets reads group_vars and host_vars, .yml and .yaml, and nothing else', async () => {
-  const io = fakeIo({
-    inv: {
-      group_vars: { 'all.yml': 'ansible_user: deploy\n', 'README.md': 'not yaml' },
-      host_vars: { 'host-a.yml': hostA, 'host-b.yaml': 'plexus_deploy_target: ssh://x\nplexus_apps: [{name: web}]\n' },
-    },
-  });
-  assert.deepEqual(await readDeployTargets(new Context({}, io), '/inv'), {
-    beszel: { production: 'ssh://deploy@host-a.example:22' },
-    'pocket-id': { production: 'ssh://deploy@host-a.example:22' },
-    web: { production: 'ssh://x' },
-  });
-});
-
-test('readDeployTargets: an inventory without vars dirs is empty, a missing one is a usage error', async () => {
-  assert.deepEqual(await readDeployTargets(new Context({}, fakeIo({ inv: { 'hosts.yml': '' } })), '/inv'), {});
-  await assert.rejects(readDeployTargets(new Context({}, fakeIo({})), '/nowhere'), UsageError);
 });
 
 test('deployLegs: a leg per app of the repo with a target, sorted; the rest are named, and foreign records start nothing', () => {

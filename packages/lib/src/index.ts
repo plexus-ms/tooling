@@ -70,7 +70,6 @@ export {
   environmentOf,
   type InventoryFile,
   parseInventoryFile,
-  readDeployTargets,
   readInventory,
   recordsWithoutTarget,
   selectDeployTargets,

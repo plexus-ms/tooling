@@ -1,4 +1,4 @@
-// deploy targets: where the deploy verb reaches each app a platform repo
+// deploy targets: where the deploy verb reaches each app an operations repo
 // operates (§ 3 PLX-Platform), read from the repo's inventory.
 //
 // An inventory file, host_vars for a VM or group_vars for a group, carries
@@ -124,7 +124,7 @@ export function targetsIn(targets: DeployTargets, environment: string): Environm
   return flat;
 }
 
-/** One deploy of a matrix: an app and where it deploys. */
+/** One deploy: an app and where it deploys. */
 export interface DeployLeg {
   app: string;
   host: string;
@@ -159,9 +159,8 @@ export interface Untargeted {
  * The deploys of the apps a repo holds itself, in one environment: a leg per
  * app with a target there; `untargeted`, the apps with a record there whose
  * file names no target, which the caller refuses; and `without`, the apps
- * with no record there at all, which have no deployment in it. A platform
- * repo fans its deploy over the legs, so that the inventory's records of
- * apps built elsewhere start nothing here.
+ * with no record there at all, which have no deployment in it. So the
+ * inventory's records of apps built elsewhere start nothing here.
  */
 export function deployLegs(
   targets: EnvironmentTargets,
@@ -208,9 +207,4 @@ export async function readInventory(ctx: Context, inventory: string): Promise<In
   if (!found && (await ctx.readDir(inventory).catch(() => undefined)) === undefined)
     throw new UsageError(`no inventory directory at ${inventory}`);
   return files;
-}
-
-/** Read the inventory directory and map the deployments. */
-export async function readDeployTargets(ctx: Context, inventory: string): Promise<DeployTargets> {
-  return selectDeployTargets(await readInventory(ctx, inventory));
 }

@@ -88,10 +88,13 @@ export function register(program: Command): void {
       'the app dir on the host (default: /opt/stacks/<app>, or <app>-<environment> outside production)',
     )
     .option('--source <path>', 'the app’s dir in the checkout (default: apps/<app>)')
-    .option('--inventory <dir>', 'with no host and app: the operations repo’s inventory, where each app’s target is')
+    .option(
+      '--inventory <dir>',
+      'in an app repo, with no host and app: the operations repo’s inventory, where each app’s target is',
+    )
     .option(
       '--commit <sha>',
-      'with no host and app: the commit whose images are deployed (default: the checkout’s HEAD)',
+      'in an app repo, with no host and app: the commit whose images are deployed (default: the checkout’s HEAD)',
     )
     .option('-C, --dir <dir>', 'the checkout to read', '.')
     .action(async (host: string | undefined, app: string | undefined, opts: Opts, command: Command) => {
@@ -99,12 +102,12 @@ export function register(program: Command): void {
       if (host === undefined && app === undefined) {
         // An empty value is an absent one, so a mount can always pass the flag.
         const stray = ONE_APP_FLAGS.filter(([key]) => opts[key]);
-        if (stray.length > 0)
-          throw new UsageError(
-            `deploying every app takes no ${stray.map(([, flag]) => flag).join(', ')}: each app’s image follows from the commit`,
-          );
         const dir = resolve(opts.dir);
         const operations = await isOperationsRepo(ctx, dir);
+        if (stray.length > 0)
+          throw new UsageError(
+            `deploying every app takes no ${stray.map(([, flag]) => flag).join(', ')}: ${operations ? 'each app’s image is pinned in its compose.yaml' : 'each app’s image follows from the commit'}`,
+          );
         if (operations) {
           const misplaced = REPO_FLAGS.filter(([key]) => opts[key]);
           if (misplaced.length > 0)
