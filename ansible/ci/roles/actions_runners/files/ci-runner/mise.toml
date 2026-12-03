@@ -1,10 +1,12 @@
 # The tools the environment image carries (Dockerfile beside this file), as
 # mise's system config, /etc/mise/config.toml: the lowest of mise's configs, so
 # that a repo's own pin of any of them wins. Installed at build time into mise's
-# system directory, which mise searches after its data directory and never
-# writes; a version a repo pins and the image lacks installs into the data
-# directory, which a runner host shares between its repo slots; in
-# a delivery slot it stays in the job's container.
+# system directory, which mise searches after its data directory and which only
+# root can write; a version a repo pins and the image lacks installs into the
+# data directory, which a runner host shares between its repo slots; in
+# a delivery slot it stays in the job's container. A job's `mise use` that names
+# a version installed here makes mise rebuild the shims here, through sudo,
+# which fails in a slot: the job deploy has it write them elsewhere.
 [tools]
 # plx-ci at the Plexus version: the pin is written with each version, never by
 # the update bot (§ 1 PLX-Updates); allow_low_downloads only waives npm's
