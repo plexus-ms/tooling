@@ -22,6 +22,13 @@
 // one per file, whatever the marker lists; it names no requirement, and
 // nothing excludes a file from it.
 //
+// Also of no requirement, and no deviation silences it: an app whose compose
+// file still interpolates the display-version variable the deploy verb no
+// longer pins (`holdsRetiredDisplayVersion`, compose.ts, the very test by which the verb refuses)
+// is a failing finding of the app, one per file, which says to remove it. The
+// file is the one the verb reads: `docker/compose.yaml` in the app's
+// directory, else `compose.yaml` there.
+//
 // Also of no requirement, and no deviation silences them: the checks of the
 // markers as configuration (sites.ts, `markerConfig` below). The root marker's
 // `version` equals the repo's `plx` pin (and is set where any marker lists
@@ -77,6 +84,7 @@ import {
   type Compose,
   declaresHealthcheck,
   healthcheckOf,
+  holdsRetiredDisplayVersion,
   isMapping,
   labelsOf,
   type Mapping,
@@ -151,6 +159,8 @@ export interface AppFacts {
   /** `docker/compose.yaml`; neither field set when there is none. */
   compose?: Compose;
   composeProblem?: string;
+  /** The compose file the deploy verb would read, relative to the repo, when it holds the retired display-version variable. */
+  retiredDisplayVersionIn?: string;
   /** Whether `docker/Dockerfile` exists. */
   dockerfile: boolean;
   /** `package.json`; neither field set when there is none. */
@@ -535,6 +545,10 @@ function diagnoseUnit(unit: Facts, known: Set<string>): UnitReport {
     if (deviations.includes(name)) continue;
     for (const problem of run(c, unit, profile)) findings.push({ requirement: name, problem });
   }
+  if (unit.kind === 'app' && unit.retiredDisplayVersionIn)
+    findings.push({
+      problem: `\`${unit.retiredDisplayVersionIn}\` still uses \`\${PLEXUS_DISPLAY_VERSION}\`, which the deploy verb refuses: remove it`,
+    });
   if (unit.kind !== 'app') {
     for (const file of unit.conflicted ?? []) findings.push({ problem: `\`${file}\` holds a conflict marker` });
     for (const problem of markerConfig(unit)) findings.push({ problem });
@@ -870,6 +884,11 @@ async function readApp(ctx: Context, dir: Directory, path: string, inRepo: strin
     ),
   };
   const compose = await ctx.readFile(join(dir.path, 'docker/compose.yaml')).catch(() => undefined);
+  // The deploy verb reads docker/compose.yaml, else compose.yaml, of the app's directory.
+  const verbsFile = compose === undefined ? 'compose.yaml' : 'docker/compose.yaml';
+  const verbsText = compose ?? (await ctx.readFile(join(dir.path, verbsFile)).catch(() => undefined));
+  if (verbsText !== undefined && holdsRetiredDisplayVersion(verbsText))
+    app.retiredDisplayVersionIn = join(inRepo, verbsFile);
   if (compose !== undefined) {
     try {
       app.compose = parseCompose(compose, 'docker/compose.yaml');

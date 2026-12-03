@@ -79,6 +79,7 @@ import {
   COMMIT_SHA_PLACEHOLDER,
   declaresHealthcheck,
   healthcheckOf,
+  holdsRetiredDisplayVersion,
   IMAGE_PLACEHOLDER,
   type Mapping,
   parseCompose,
@@ -137,13 +138,6 @@ export interface Deploy {
 }
 
 const INCOMING = '.incoming';
-
-/**
- * A variable compose would interpolate that the verb pins no more, in either
- * of compose's forms: `${NAME…}` with a default, an error or none, and `$NAME`;
- * `$$` escapes the dollar.
- */
-const INTERPOLATES_RETIRED = /(?<!\$)\$(\{PLEXUS_DISPLAY_VERSION[}:?+-]|PLEXUS_DISPLAY_VERSION(?![A-Za-z0-9_]))/;
 
 /**
  * Pin the image ref in place of the ${PLEXUS_DEPLOYMENT_IMAGE} placeholder
@@ -379,7 +373,7 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
   }
   if (compose === undefined)
     throw new UsageError(`no compose.yaml under ${source}; run from the app's source repo (§ 2 PLX-App)`);
-  if (INTERPOLATES_RETIRED.test(text))
+  if (holdsRetiredDisplayVersion(text))
     throw new UsageError(`${compose} uses \${PLEXUS_DISPLAY_VERSION}, which the deploy verb does not pin; remove it`);
   const withImage = renderCompose(text, image, compose);
   const rendered = renderCommitSha(withImage, options.commitSha || undefined, compose);

@@ -70,6 +70,16 @@ export const IMAGE_PLACEHOLDER = /\$\{PLEXUS_DEPLOYMENT_IMAGE(:[^}]*)?\}/g;
  */
 export const COMMIT_SHA_PLACEHOLDER = /\$\{PLEXUS_COMMIT_SHA(:[^}]*)?\}/g;
 
+/**
+ * Whether a compose text interpolates the display-version variable the deploy
+ * verb pins no more, in either of compose's forms: `${NAME…}` with a default,
+ * an error or none, and `$NAME`; `$$` escapes the dollar. The one definition:
+ * the deploy verb refuses such a file, and `plx doctor` reports it first.
+ * The text is read as text, so a comment that spells the form counts.
+ */
+export const holdsRetiredDisplayVersion = (text: string): boolean =>
+  /(?<!\$)\$(\{PLEXUS_DISPLAY_VERSION[}:?+-]|PLEXUS_DISPLAY_VERSION(?![A-Za-z0-9_]))/.test(text);
+
 /** An image as the deploy verb will run it: every spelling of the placeholder as one. */
 export const normalImage = (image: string): string => image.replace(IMAGE_PLACEHOLDER, '${PLEXUS_DEPLOYMENT_IMAGE}');
 

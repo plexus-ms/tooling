@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { REGULAR, readTree, render, type Tree as Template } from '@plexus-ms/cli-template';
-import { type Compose, type Mapping, parseCompose } from './compose.ts';
+import { type Compose, holdsRetiredDisplayVersion, type Mapping, parseCompose } from './compose.ts';
 import { Context } from './context.ts';
 import { type AppFacts, CHECKS, diagnose, examine, type Facts, type RepoFacts } from './doctor.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
@@ -1520,6 +1520,18 @@ test('what the verb refuses is reported the same, a comment that spells the doll
     ['.', []],
     ['apps/site', [retired('apps/site/docker/compose.yaml')]],
   ]);
+});
+
+test('the definition is one: the spellings the verb refuses are the spellings that are reported', () => {
+  for (const spelling of [
+    '${PLEXUS_DISPLAY_VERSION}',
+    '${PLEXUS_DISPLAY_VERSION:-}',
+    '${PLEXUS_DISPLAY_VERSION?x}',
+    '$PLEXUS_DISPLAY_VERSION',
+  ])
+    assert.equal(holdsRetiredDisplayVersion(`V: ${spelling}\n`), true, spelling);
+  for (const other of ['$$PLEXUS_DISPLAY_VERSION', '$PLEXUS_DISPLAY_VERSION_X', 'PLEXUS_DISPLAY_VERSION: "1"'])
+    assert.equal(holdsRetiredDisplayVersion(`V: ${other}\n`), false, other);
 });
 
 test('every app is judged on its own file, and no deviation silences the report', async () => {
