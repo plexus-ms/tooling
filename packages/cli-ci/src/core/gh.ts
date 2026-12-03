@@ -1,13 +1,13 @@
 // The forge's CLI, `gh`, for a job that runs `plx update`, which asks the
 // forge for the versions and opens the pull request with it. A runner that
-// has one, as the forge's own runners and the environment image of a runner
-// host do, is left as it is. Otherwise `ghOf` installs GH_VERSION with mise,
-// which every job has before plx-ci, as mise's registry names it (`gh`, the
-// aqua package cli/cli): `mise install gh@<version>`, then `mise bin-paths
-// gh@<version>` for the directory that holds it, which needs the tool in no
-// config file. Both run in the job's own temporary directory, so that no
-// config file of a checkout is read, and, as the question whether the runner
-// has gh, without the vault's credentials or the App's key. Later steps find it through the forge's
+// has one, as the environment image of a runner host does, is left as it is.
+// Otherwise `ghOf` installs GH_VERSION with mise, which brings plx-ci to the
+// job, as mise's registry names it (`gh`, the aqua package cli/cli): `mise
+// install gh@<version>`, then `mise bin-paths gh@<version>` for the directory
+// that holds it, which needs the tool in no config file. Both run in the
+// job's own temporary directory, so that no config file of a checkout is
+// read, and, as the question whether the runner has gh, without the vault's
+// credentials or the App's key. Later steps find it through the forge's
 // GITHUB_PATH, which this step's own PATH does not see.
 //
 // The version is stated here and nowhere else in the code. The environment
