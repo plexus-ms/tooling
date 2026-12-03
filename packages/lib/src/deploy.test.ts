@@ -257,7 +257,7 @@ test('a compose file that interpolates the old version placeholder fails with on
         error instanceof UsageError &&
         !error.message.includes('\n') &&
         error.message.includes('apps/web/docker/compose.yaml') &&
-        error.message.includes('PLEXUS_DISPLAY_VERSION') &&
+        error.message.includes('uses PLEXUS_DISPLAY_VERSION,') &&
         /does not pin/.test(error.message),
       line,
     );

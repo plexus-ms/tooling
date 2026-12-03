@@ -1459,7 +1459,7 @@ function webWith(composes: Record<string, string | Record<string, string>>): { t
 }
 
 const retired = (file: string) =>
-  `\`${file}\` still uses \`\${PLEXUS_DISPLAY_VERSION}\`, which the deploy verb refuses: remove it`;
+  `\`${file}\` still uses PLEXUS_DISPLAY_VERSION, which the deploy verb refuses: remove it`;
 
 async function placeholderFindings(composes: Record<string, string | Record<string, string>>) {
   const { tree, tracked } = webWith(composes);
@@ -1496,6 +1496,32 @@ test('the file is the one the deploy verb reads: docker/compose.yaml first, then
   ]);
 });
 
+test('an app with no compose file at either place is reported for nothing here', async () => {
+  const { tree, tracked } = webWith({ site: { 'package.json': '{"scripts":{}}' } });
+  const site = ((tree.web as Tree).apps as Tree).site as Tree;
+  delete (site.docker as Tree)['compose.yaml'];
+  const report = await doctorOver(tree, '/ws/web', ALL_TASKS, { '/ws/web': tracked });
+  assert.deepEqual(
+    report.units.map((u) => [u.path, u.findings.filter((f) => !f.requirement)]),
+    [
+      ['.', []],
+      ['apps/site', []],
+    ],
+  );
+});
+
+test('a docker/compose.yaml that cannot be read leaves the compose.yaml beside it to be read, as the verb does', async () => {
+  assert.deepEqual(
+    await placeholderFindings({
+      site: { 'docker/compose.yaml': UNREADABLE, 'compose.yaml': composeWith('V: $PLEXUS_DISPLAY_VERSION') },
+    }),
+    [
+      ['.', []],
+      ['apps/site', [retired('apps/site/compose.yaml')]],
+    ],
+  );
+});
+
 test('what the verb lets through is not reported: a name that merely holds the words, an escaped dollar, a longer name', async () => {
   const quiet = [
     '# PLEXUS_DISPLAY_VERSION was dropped',
@@ -1522,7 +1548,7 @@ test('what the verb refuses is reported the same, a comment that spells the doll
   ]);
 });
 
-test('the definition is one: the spellings the verb refuses are the spellings that are reported', () => {
+test('the one definition tells the spellings compose interpolates from the ones it does not', () => {
   for (const spelling of [
     '${PLEXUS_DISPLAY_VERSION}',
     '${PLEXUS_DISPLAY_VERSION:-}',
