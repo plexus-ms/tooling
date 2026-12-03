@@ -2280,11 +2280,10 @@ for (const [template, answers, edits] of [
       ),
       executable: false,
     };
-    const workflow = start[MOVED[0] ?? ''];
-    expected[MOVED[0] ?? ''] = {
-      executable: false,
-      text: (workflow?.text ?? '').replace(`templates/${template}: edit`, 'templates/updates: edit'),
-    };
+    // The workflow is what the template renders for the repo's answers: the update deleted it, and `plx apply` made it again.
+    const fresh = await renderBundled([template, 'updates'], { tenant: 'acme', pr_reviewers: 'alice', ...answers });
+    assert.deepEqual(fresh.errors, []);
+    expected[MOVED[0] ?? ''] = { executable: false, text: textOf(fresh, MOVED[0] ?? '') };
     // Both templates have changed since the move (their verbs, their hooks, questions more in repo-turbo), so what the
     // update took in of them is no longer the repo as it was: the marker, with those questions added, and the files the
     // move concerns are compared.
