@@ -27,7 +27,7 @@
 // The diff is the longest common subsequence of the lines between the two
 // sides' common head and tail; bytes are taken as latin1, one character each,
 // so that any bytes split into lines and come back as they were.
-import { LABELS } from './git-merge-file.ts';
+import { LABELS } from './labels.ts';
 import type { MergeFile } from './types.ts';
 
 /** Whether the merged content of the file at `path` is one its reader takes. */
