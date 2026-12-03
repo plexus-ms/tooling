@@ -61,6 +61,8 @@
 // returns the report with `apply`, which makes the directory hold the result.
 // Nothing is written before `apply`, so a caller can show the report first; the
 // merge of the command `plx-template merge` is the same plan applied at once.
+// A caller that knows what its files must be gives `planMerge` a check, and each
+// file's merge is then held to it (checked-merge-file.ts); the command gives none.
 import { chmod, lstat, mkdir, readdir, readFile, readlink, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { checkedMergeFile, type MergeCheck } from './checked-merge-file.ts';

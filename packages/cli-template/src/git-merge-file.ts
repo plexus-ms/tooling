@@ -44,7 +44,7 @@ import { dirname, join } from 'node:path';
 import type { FileSides, MergedFile } from './types.ts';
 
 /** The labels of the three sides, in the order git merge-file takes them. */
-const LABELS = { current: 'current', old: 'old render', new: 'new render' } as const;
+export const LABELS = { current: 'current', old: 'old render', new: 'new render' } as const;
 
 /** The lines that open and close a conflict, without their line ending. */
 const MARKERS = new Set([`<<<<<<< ${LABELS.current}`, `>>>>>>> ${LABELS.new}`]);
