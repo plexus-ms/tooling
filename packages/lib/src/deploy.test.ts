@@ -899,3 +899,92 @@ test('the number of looks reaches each app’s deploy', async () => {
   await deployEnvironment(ctx, { ...REPO, commit: SHA, retries: 7 });
   assert.ok(sent.some((c) => c.includes('seq 1 7')));
 });
+
+// The form for a whole repo in the operations repo: every app under apps/, each image the one its compose.yaml pins.
+
+/** A host that serves another file than the one staged, so that nothing counts as already live. */
+function serving(h: ReturnType<typeof host>): ReturnType<typeof host> {
+  const base = h.answer.bind(h);
+  h.answer = (c, i) => (c.endsWith('cmp -s compose.yaml .incoming/compose.yaml') ? undefined : base(c, i));
+  return h;
+}
+const pinned = (image: string) => `services:\n  web:\n    image: ${image}\n${HEALTHCHECK}`;
+const operationsTree = (files: Record<string, string>): Tree => ({
+  repo: {
+    apps: {
+      alpha: { 'compose.yaml': pinned('ghcr.io/x/alpha:1.0') },
+      beta: { 'compose.yaml': pinned('ghcr.io/x/beta-bad:2.0') },
+    },
+    ...inventory(files),
+  },
+});
+const OPERATIONS = { operations: true as const, environment: 'staging', dir: '/repo', retries: 1 };
+const TWO_HOSTS = {
+  'a.yml': record('ssh://deploy@a', 'alpha'),
+  'b.yml': record('ssh://deploy@b', 'beta'),
+};
+
+test('in the operations repo every app deploys the image its compose.yaml pins, on its own host', async () => {
+  const alpha = serving(host('ghcr.io/x/alpha:0.9'));
+  const beta = serving(host('ghcr.io/x/beta:1.0'));
+  const { ctx, err } = fleet(operationsTree(TWO_HOSTS), { 'ssh://deploy@a': alpha, 'ssh://deploy@b': beta });
+  const result = await deployEnvironment(ctx, { ...OPERATIONS, operations: true });
+  assert.equal(alpha.staged, pinned('ghcr.io/x/alpha:1.0'));
+  assert.equal(beta.staged, pinned('ghcr.io/x/beta-bad:2.0'));
+  assert.equal(result.commit, undefined);
+  assert.equal(
+    result.apps.every((a) => a.image === undefined),
+    true,
+  );
+  assert.deepEqual(
+    result.apps.map(({ app, ok }) => [app, ok]),
+    [
+      ['alpha', true],
+      ['beta', false],
+    ],
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.apps[1]?.deploy?.rolledBack, true);
+  assert.equal(beta.live, 'ghcr.io/x/beta:1.0');
+  assert.equal(alpha.live, 'ghcr.io/x/alpha:1.0');
+  assert.deepEqual(err().split('\n').filter(Boolean).slice(-2), [
+    '✓ alpha: ghcr.io/x/alpha:1.0',
+    '✗ beta: rolled back to ghcr.io/x/beta:1.0',
+  ]);
+});
+
+test('in the operations repo two healthy apps leave the run ok', async () => {
+  const alpha = serving(host('ghcr.io/x/alpha:0.9'));
+  const beta = serving(host('ghcr.io/x/beta:1.0'));
+  const tree = operationsTree(TWO_HOSTS);
+  const { ctx } = fleet(
+    {
+      repo: {
+        ...(tree.repo as Tree),
+        apps: {
+          alpha: { 'compose.yaml': pinned('ghcr.io/x/alpha:1.0') },
+          beta: { 'compose.yaml': pinned('ghcr.io/x/beta:2.0') },
+        },
+      },
+    },
+    { 'ssh://deploy@a': alpha, 'ssh://deploy@b': beta },
+  );
+  const result = await deployEnvironment(ctx, OPERATIONS);
+  assert.equal(result.ok, true);
+  assert.equal(beta.staged, pinned('ghcr.io/x/beta:2.0'));
+});
+
+test('an app repo with an empty apps/ still reads its inventory, and says nothing of an operations repo', async () => {
+  const { ctx, err } = fleet({ repo: { apps: {} } }, {});
+  await assert.rejects(deployEnvironment(ctx, { ...REPO, commit: SHA }), UsageError);
+  assert.doesNotMatch(err(), /no apps under apps/);
+});
+
+test('a dry run of the operations form ends each app as pinned in its compose.yaml', async () => {
+  const { ctx, err } = fleet(operationsTree(TWO_HOSTS), {}, { dryRun: true });
+  await deployEnvironment(ctx, OPERATIONS);
+  assert.deepEqual(err().split('\n').filter(Boolean).slice(-2), [
+    '✓ alpha: as pinned in its compose.yaml',
+    '✓ beta: as pinned in its compose.yaml',
+  ]);
+});

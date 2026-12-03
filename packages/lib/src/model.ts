@@ -81,8 +81,12 @@ export const APPS_DIR = 'apps';
 export const holdsApp = (entries: readonly { name: string }[]): boolean =>
   entries.some((e) => !e.name.startsWith('.')) && !entries.some((e) => e.name === '.git');
 
+/** Whether a root marker, as configuration, lists the operations template. */
+export const listsOperations = (config?: MarkerConfig): boolean =>
+  config?.templates?.includes(OPERATIONS_TEMPLATE) === true;
+
 /** The operations repo is the one whose root marker lists the operations template. */
-export const isOperations = (dir: Directory): boolean => dir.config?.templates?.includes(OPERATIONS_TEMPLATE) === true;
+export const isOperations = (dir: Directory): boolean => listsOperations(dir.config);
 
 /**
  * Every unit of a scanned tree, in tree order, as overview labels them. What

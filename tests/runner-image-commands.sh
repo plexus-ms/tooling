@@ -16,7 +16,7 @@
 # actions those steps use (git for actions/checkout and changesets/action, op
 # for 1password/load-secrets-action, tar and gzip for actions/setup-node), and
 # what plx-ci and plx spawn there: plx-ci's setup, image and hybrid, and
-# plx's deploy, deploy-targets, changeset and update.
+# plx's deploy, changeset and update.
 #
 #   ./tests/runner-image-commands.sh         every source is named in the Dockerfile's or mise.toml's text
 #   ./tests/runner-image-commands.sh IMAGE   every command is on the PATH of a container of IMAGE
