@@ -10,7 +10,6 @@ import {
   orAbsent,
   type Plan,
   run,
-  UsageError,
   write,
 } from '@plexus-ms/lib';
 import { need, ownerOf } from '../commands/shared.ts';
@@ -56,7 +55,7 @@ function refuseOnPushWithoutEnvironment(env: NodeJS.ProcessEnv): void {
   if (env.GITHUB_WORKFLOW !== 'on_push') return;
   const branch = env.GITHUB_REF_NAME ?? '';
   if (environmentOf(env.GITHUB_EVENT_NAME ?? '', branch)) return;
-  throw new UsageError(
+  throw new Error(
     `on_push on ${branch || 'a ref that is no branch'} deploys nowhere: only ${Object.keys(ENVIRONMENT_BRANCHES).join(' and ')} deploy; run on_push there`,
   );
 }
