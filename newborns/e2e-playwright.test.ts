@@ -27,7 +27,7 @@
 // of `mise`, or by SIGKILL of the Playwright runner that started the app,
 // leaves no server, no worker and no PostgreSQL behind. The repo's own `check`
 // passes as generated, also where the app is an ES module, and type-checks each
-// suite after its app's check, without building the app; `plx doctor` in it
+// suite beside its app's check, waiting for no other check and building no app; `plx doctor` in it
 // says nothing of the suites' files. It reads the app's code a spec imports
 // through the app's `exports` as the app's own check reads it: the suite's
 // `tsconfig.json` extends the app's, so an alias of the app's own and a newer
@@ -471,8 +471,8 @@ describe('a repo with two stateless apps, one name the end of the other, and the
           const ran = await tryRun('mise', ['run', 'check'], clone);
           assert.ok(ran.ok, `${type ?? 'commonjs'}:\n${ran.output}`);
         }
-        // A change of the app's that its own check passes and the spec no longer fits; an error in the app's own code
-        // fails the app's check first, which the suite's follows.
+        // A change of the app's that its own check passes and the spec no longer fits, so that the failure is the
+        // suite's alone.
         put(app, {
           'src/lib/greet.ts':
             "import { tail } from './tail';\n\nexport const greet = (times: number): string => `hello${tail.repeat(times)}`;\n",
@@ -591,7 +591,7 @@ describe('a repo with two stateless apps, one name the end of the other, and the
       }
     });
 
-    test("the suite's check needs no build and follows the app's check; editing the app or a spec moves it, a spec neither the app's check nor its build", async () => {
+    test("the suite's check waits for no build and no other check; editing the app or a spec moves it, a spec neither the app's check nor its build", async () => {
       const [suite, app] = ['@acme/stateless-e2e#check', '@acme/stateless#check'];
       /** Turbo's hashes of the suite's check and what it depends on, with the app's build, by task id. */
       const checks = async () => {
@@ -607,8 +607,14 @@ describe('a repo with two stateless apps, one name the end of the other, and the
       };
       try {
         const first = await checks();
-        assert.deepEqual(first.tasks.find((t) => t.taskId === suite)?.dependencies, [app]);
-        assert.deepEqual(first.tasks.find((t) => t.taskId === app)?.dependencies, [], "the app's check builds nothing");
+        // Each check depends on its own project's transit alone, which runs nothing and carries the hashes of what the
+        // project imports.
+        for (const id of [suite, app])
+          assert.deepEqual(
+            first.tasks.find((t) => t.taskId === id)?.dependencies,
+            [id.replace(/#check$/, '#transit')],
+            id,
+          );
         const specFile = join(clone, 'e2e', 'stateless', 'specs', 'home.spec.ts');
         put(clone, { 'e2e/stateless/specs/home.spec.ts': `${readFileSync(specFile, 'utf8')}// edited\n` });
         await gitOk(clone, 'add', '-A');

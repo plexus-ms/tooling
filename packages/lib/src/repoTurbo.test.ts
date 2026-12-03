@@ -287,9 +287,12 @@ test('check and test wait for no build in an app repo, whose packages export the
   const app = turboOf(await render());
   const packages = turboOf(await render({ publishes_packages: true }));
   for (const task of ['check', 'test']) {
-    assert.equal(app[task]?.dependsOn, undefined, `${task} of an app repo`);
+    // The transit of the project itself, a task that runs nothing and carries the hashes of what the project imports.
+    assert.deepEqual(app[task]?.dependsOn, ['transit'], `${task} of an app repo`);
     assert.deepEqual(packages[task]?.dependsOn, ['^build'], `${task} of a package repo`);
   }
+  assert.deepEqual(app.transit, { dependsOn: ['^transit'], inputs: app.test?.inputs }, 'of the transits it imports');
+  assert.equal(packages.transit, undefined, 'a package repo has none');
 });
 
 test('publish is never cached and waits for the build of its own project only, in an app repo', async () => {
