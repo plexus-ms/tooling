@@ -217,7 +217,8 @@ function handed(path: string): Record<string, string> {
 
 /**
  * `plx-ci setup <args>` in a job of the repository acme/web, run 41, with
- * `env` beside the forge's own variables and `vault` as what `op` can read.
+ * `env` beside the forge's own variables and `vault` as what `op` can read,
+ * in a checkout of its own that holds nothing but the root marker `marker`.
  */
 export function runJob(
   args: string[],
@@ -240,6 +241,8 @@ export function runJob(
     /** What gpg says of the signature: `false` for a bad one, a fingerprint for one of another key. */
     gpgSigner?: string | false;
     apiStatus?: number;
+    /** The root marker of the job's checkout, PLEXUS.md, which the step runs in; none where absent. */
+    marker?: string;
     cacheStatus?: number;
     realCurl?: boolean;
   } = {},
@@ -247,8 +250,11 @@ export function runJob(
   const dir = mkdtempSync(join(tmpdir(), 'plx-ci-setup-'));
   const bin = join(dir, 'bin');
   const temp = join(dir, 'temp');
+  const checkout = join(dir, 'checkout');
   mkdirSync(bin);
   mkdirSync(temp);
+  mkdirSync(checkout);
+  if (options.marker !== undefined) writeFileSync(join(checkout, 'PLEXUS.md'), options.marker);
   for (const tool of TOOLS.filter((t) => !options.without?.includes(t) && !(options.realCurl && t === 'curl'))) {
     writeFileSync(join(bin, tool), FAKE);
     chmodSync(join(bin, tool), 0o755);
@@ -263,6 +269,7 @@ export function runJob(
   const logPath = join(dir, 'log');
   const fd = openSync(logPath, 'w');
   const run = spawnSync(process.execPath, [BIN, 'setup', ...args], {
+    cwd: checkout,
     stdio: ['ignore', fd, fd],
     timeout: 60_000,
     env: {
