@@ -7,7 +7,21 @@
 // which is on the overlay already and whose repo slots carry their host's
 // cache servers. In order:
 //
-//   1. Read from the vault `<owner>-ci` what the job needs, every read through
+//   1. Where the job has a credential for the vault (a Connect server or the
+//      service account's token) and the runner no `op`, as the forge's own
+//      runners have none, install the pinned version into RUNNER_TEMP/op,
+//      verified by its signature (core/op.ts says how, and where the version
+//      is stated); a runner that has `op` is left as it is. Where the job has
+//      no credential, as the job of a pull request from a fork has none, a
+//      repo job reads nothing from the vault, says so in one line, a warning
+//      annotation of the run, and goes on at step 5 with the logins, which are
+//      its own token's: no server-actions key and no overlay join, so that the
+//      verbs run without the remote cache, except where the runner itself
+//      names cache servers and tokens, as a slot of a runner host does. A
+//      deploy job, and a repo job of the workflow on_push, which publishes
+//      images that carry the repo's one key, fail there in a line that names
+//      the credentials missing.
+//   2. Read from the vault `<owner>-ci` what the job needs, every read through
 //      the one function of core/vault.ts, which reaches the vault through the
 //      runner's Connect server where the runner carries one and with the
 //      service account otherwise, and masks each secret in the log as it
@@ -22,33 +36,33 @@
 //                 netbird`, also netbird/setup-key
 //      A key pasted into a one-line field gets its lines back, and each of
 //      them is masked as it is restored.
-//   2. deploy: mint a token of the tenant's GitHub App that may read the
+//   3. deploy: mint a token of the tenant's GitHub App that may read the
 //      operations repo (`--operations-repo`, default `operations`) and
 //      nothing else, and mask it. The App's key never leaves this process.
 //      Where GitHub refuses the App (401) or finds it not installed on the
 //      operations repo (404), the job fails in one line naming the App's
 //      client ID and the repo.
-//   3. Say how the vault was read.
-//   4. repo: log the job in to the forge's image registry with its own token
+//   4. Say how the vault was read.
+//   5. repo: log the job in to the forge's image registry with its own token
 //      (GITHUB_TOKEN as GITHUB_ACTOR), in a Docker config of the job's own
 //      under RUNNER_TEMP, which buildx reads; with
 //      `--private-packages`, to the forge's package registry too, in a
 //      user-level npmrc there. Each file is 0600 in a directory 0700.
 //      deploy: start an SSH agent on a socket under RUNNER_TEMP and add the
 //      deploy key.
-//   5. On a forge runner, where step 1 read a setup key: join the overlay as
+//   6. On a forge runner, where step 2 read a setup key: join the overlay as
 //      an ephemeral peer named `ci-<run id>-<job>`, and wait until the cache
 //      host resolves (repo) or the network map names a peer (deploy, whose
 //      key reaches the app hosts and not the cache host). A repo job that
 //      cannot join goes on without the remote cache and warns on the run; a
 //      deploy job fails.
-//   6. Hand later steps what they need. As outputs of the step:
+//   7. Hand later steps what they need. As outputs of the step:
 //        repo     server-actions-key, for the build and publish steps alone
 //        deploy   operations-token, for the checkout of the operations repo
 //        both     joined=true, where the job joined the overlay
 //      As variables of the job (GITHUB_ENV): DOCKER_CONFIG and, with private
 //      packages, NPM_CONFIG_USERCONFIG; PLX_TURBO_SHARED_TOKEN and
-//      PLX_TURBO_TRUSTED_TOKEN where step 1 read them; SSH_AUTH_SOCK. No
+//      PLX_TURBO_TRUSTED_TOKEN where step 2 read them; SSH_AUTH_SOCK. No
 //      secret of the vault is a variable of the job but the two cache tokens.
 //
 // First of all, in the workflow on_push (the forge's GITHUB_WORKFLOW) on a
@@ -57,19 +71,6 @@
 //
 // Under --dry-run it reads and masks, calls no API, and writes and starts
 // nothing. Exit code 1 where that refusal, a read, the token or a deploy job's join fails.
-//
-// Where the job is handed no credential for the vault, as the job of a pull
-// request from a fork is (the forge gives it no secrets), a repo job reads
-// nothing from it, says so in one line, and goes on with the logins, which are
-// its own token's: it gets no server-actions key and joins no overlay, so the
-// verbs run without the remote cache. A deploy job, and a repo job of the
-// workflow on_push, which publishes images that carry the repo's one key,
-// fail there in a line that names the credentials missing.
-// Where the job has a credential and the runner no `op`, as the forge's own
-// runners have none, the command installs the pinned version into
-// RUNNER_TEMP/op and reads with it, after verifying its signature; a runner
-// that has `op` is left as it is (core/op.ts says how, and where the version
-// is stated).
 //
 //   plx-ci setup repo --overlay netbird --private-packages
 //   plx-ci setup deploy --overlay netbird

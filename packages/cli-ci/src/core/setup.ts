@@ -65,10 +65,13 @@ function refuseOnPushWithoutEnvironment(env: NodeJS.ProcessEnv): void {
 /**
  * The vault this job reads, or undefined where it reads none: a repo job handed
  * no credential for it, as the job of a pull request from a fork is, since the
- * forge gives such a job no secrets. It says so in one line and goes on with
- * what needs none: the logins are the job's own token's, and without the key
- * and the cache tokens the verbs run with a key of Next's own making and
- * without the remote cache. A job with a credential reads with the runner's
+ * forge gives such a job no secrets. It says so in one line, a warning of the
+ * run so that a secret unset or misnamed in a pull request of the repo itself
+ * is seen, and goes on with what needs none: the logins are the job's own
+ * token's, and without the key the build runs with a key of Next's own
+ * making. Without the cache tokens it runs without the remote cache, but a
+ * slot hands its host's cache servers and tokens whatever the job has, and the
+ * line says so there. A job with a credential reads with the runner's
  * `op`, or with one installed for the job where the runner has none
  * (core/op.ts). A deploy job cannot deploy without the vault, and
  * a run of on_push publishes images of the repo's one key (§ 3.8): both fail
@@ -89,8 +92,12 @@ async function vaultFor(
       throw new Error(`on_push publishes the repo’s images and cannot run without the vault; ${detailOf(error)}`);
     }
   }
-  ctx.say(
-    'no token for the vault: reading nothing from it; the job runs without the server-actions key and without the remote cache',
+  // A slot hands its host's cache servers and their tokens whether or not the job has a credential for the vault.
+  const slotCaches = Boolean(env.PLX_TURBO_SHARED_TOKEN || env.PLX_TURBO_TRUSTED_TOKEN);
+  ctx.io.stdout.write(
+    `::warning::no token for the vault: reading nothing from it; the job runs without the server-actions key and ${
+      slotCaches ? 'with the cache servers of this runner’s host' : 'without the remote cache'
+    }\n`,
   );
   return undefined;
 }
