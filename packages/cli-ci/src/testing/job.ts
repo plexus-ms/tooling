@@ -11,12 +11,12 @@
 //             as on a runner without it, and only one that was unzipped works
 //   curl      the forge's API, as curl answers with the config's `fail-with-body`
 //             or `write-out`: a repository's installation, and a token for it,
-//             or for every call the status `apiStatus`; any other download, a key
-//             and a download to a file (`--output`), which `fake download of <url>`
-//             fills; `noOp` leaves the runner without the vault's CLI
+//             or for every call the status `apiStatus`; a download to a file
+//             (`--output`), which `fake download of <url>` fills; any other
+//             download, a key
 //   unzip     puts a working `op` (the fake itself) and its `op.sig` into the `-d` directory
 //   gpg       `--import` succeeds; `--verify` reports the signature valid for the pinned key,
-//             `gpgSigner` for another key, or `gpgBad` fails as gpg does
+//             `gpgSigner` for another key's, or fails as gpg does for `gpgSigner: false`
 //   sudo      runs the rest of its arguments, its own options dropped
 //   netbird   `up` and `down` succeed unless `netbirdFails`; `status` is connected
 //   getent    every name resolves
