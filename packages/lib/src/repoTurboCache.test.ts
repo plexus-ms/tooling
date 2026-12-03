@@ -446,6 +446,40 @@ test('in a job, a trusted server without the trusted token fails build, e2e and 
     }
 });
 
+test('in a job where plx-ci setup found no trusted server that answers, build, e2e and publish use the job’s local cache, need no token, and say so in one line', async () => {
+  const dir = checkout(REMOTE);
+  // setup hands the job PLX_TURBO_TRUSTED=local, over a slot's own address and the cache host alike.
+  for (const named of [{}, HOST(), { ...HOST(), PLX_TURBO_TRUSTED: answering }])
+    for (const tokens of [{}, TOKENS]) {
+      const ran = await turbowIn(dir, 'trusted', { ...STRAY, ...JOB, ...named, ...tokens, PLX_TURBO_TRUSTED: 'local' });
+      const label = `${JSON.stringify(named)} ${JSON.stringify(tokens)}`;
+      assert.equal(ran.status, 0, `${label}\n${ran.said.join('\n')}`);
+      assert.deepEqual(ran.turbo?.env, uncached('local:rw'), label);
+      assert.deepEqual(ran.turbo?.args, ARGS);
+      assert.equal(ran.said.length, 1, ran.said.join('\n'));
+      assert.match(ran.said[0] ?? '', /^turbow: without a remote cache: plx-ci setup .*the job’s local cache/, label);
+    }
+});
+
+test('PLX_TURBO_TRUSTED=local changes nothing for check and test in a job, nor for any verb outside one', async () => {
+  const dir = checkout(REMOTE);
+  for (const [where, cache] of [
+    [JOB, 'shared'],
+    [{}, 'shared'],
+    [{}, 'trusted'],
+  ] as const) {
+    const ran = await turbowIn(dir, cache, { ...where, ...HOST(), ...TOKENS, PLX_TURBO_TRUSTED: 'local' });
+    assert.equal(ran.status, 0, ran.said.join('\n'));
+    assert.deepEqual(ran.turbo?.env, {
+      TURBO_API: hostShared(),
+      TURBO_TEAM: 'acme-web',
+      TURBO_TEAMID: '',
+      TURBO_TOKEN: SHARED_TOKEN,
+      TURBO_CACHE: 'local:rw,remote:rw',
+    });
+  }
+});
+
 test('CI alone is no job: build and e2e on a machine with CI=true use the shared server, and need no trusted token', async () => {
   const dir = checkout(REMOTE);
   for (const ci of ['true', '1', 'yes']) {
