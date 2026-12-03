@@ -70,13 +70,15 @@
 #
 # Where the playbook sets up the host's mail (plexus.host.mail), a unit that
 # fails is a mail, at most once a day per unit: a slot's container, BuildKit,
-# the housekeeping, which fails on a disk fuller than
-# actions_runners_disk_alert_percent. A slot fails at every attempt that
-# fails, and is started again: one whose minting failed is held back from the
-# mail until the minting has failed for actions_runners_slot_alert_after
-# (files/ci-runner-mail-hold), so that one refusal of the forge mails nobody
-# and a slot that cannot register does, with how long in its journal. Without
-# the host's mail every failure shows in the journal alone.
+# the housekeeping. Two units exist to fail, so that a mail says so, each with
+# a budget of its own: ci-runner-disk, hourly, on a disk fuller than
+# actions_runners_disk_alert_percent, and ci-runner-cannot-register@<slot>,
+# on a slot whose minting has failed at every attempt for
+# actions_runners_slot_alert_after, which says for how long. A slot fails at
+# every attempt that fails, and is started again; its own mail is held back
+# for a failed minting (files/ci-runner-mail-hold), so that one refusal of the
+# forge mails nobody. Without the host's mail every failure shows in the
+# journal alone.
 
 # Where the slots register: `org` at the organisation, in a runner group of
 # it, `repo` on one repository (they are then that repository's alone,
@@ -215,8 +217,9 @@ actions_runners_connect_uid: 999
 actions_runners_connect_port: 8080
 
 # Housekeeping, hourly: the registry pair onto this week's buckets, the
-# pinned image pulled, stopped containers, unused images and volumes removed;
-# fails when the root file system is fuller than this afterwards.
+# pinned image pulled, stopped containers, unused images and volumes removed.
+# The disk check, hourly too, a unit of its own: fails when the root file
+# system is fuller than this, in percent.
 actions_runners_disk_alert_percent: 85
 
 # How long, in seconds, a slot's minting fails at every attempt before the

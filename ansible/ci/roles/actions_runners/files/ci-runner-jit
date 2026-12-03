@@ -33,31 +33,31 @@ esac
 name="$HOST-$instance"
 out=/run/ci-runner/$instance.env
 
-# A failure waits before it fails, so that a forge outage costs one attempt
-# per slot every half minute rather than every restart interval. It also
-# keeps the time of the first of the failed attempts in a row, in $failing,
-# and says, as it fails, for how long the slot has failed: the host's mail
-# on a failed unit (plexus.host.mail) holds back a slot's while the minting
-# has failed for less than a few minutes (ci-runner-mail-hold), and the
-# mail, which carries the slot's journal, then says for how long. A minting
-# that succeeds ends the row.
+# The row of failed attempts, $failing: the host's uptime in seconds as the
+# row's first attempt started, a clock no time step moves and that starts
+# again with /run at a boot. Each attempt starts the row where there is none,
+# so that an attempt systemd ends for its time counts too, and a minting that
+# succeeds ends it. A start of the slot that is not one of systemd's restarts
+# (NRestarts 0) begins a new row, since a stop between two attempts runs no
+# ExecStopPost and leaves the old one. After an attempt that failed the
+# slot's ExecStopPost starts ci-runner-cannot-register@<slot>, which mails
+# once the row is older than a few minutes; ci-runner-mail-hold keeps the
+# slot's own mail for a container that failed after it minted.
 failing=/run/ci-runner/$instance.failing
+mkdir -p /run/ci-runner
+if [ "$(systemctl show -P NRestarts "ci-runner@$instance.service")" = 0 ]; then
+  rm -f "$failing"
+fi
+if [ ! -e "$failing" ]; then
+  read -r up _ </proc/uptime
+  echo "${up%.*}" >"$failing"
+fi
+
+# A failure waits before it fails, so that a forge outage costs one attempt
+# per slot every half minute rather than every restart interval.
 minting_failed() {
-  local since took
   echo "ci-runner-jit: minting the config of $name failed" >&2
-  mkdir -p /run/ci-runner
-  [ -s "$failing" ] || date +%s >"$failing"
   sleep 30
-  since=$(cat "$failing")
-  took=$(($(date +%s) - since))
-  if [ "$took" -ge 3600 ]; then
-    took="$((took / 3600)) h $((took % 3600 / 60)) min"
-  elif [ "$took" -ge 60 ]; then
-    took="$((took / 60)) min $((took % 60)) s"
-  else
-    took="$took s"
-  fi
-  echo "ci-runner-jit: $name has failed to mint its config at every attempt for $took, since $(date -u -d "@$since" '+%Y-%m-%d %H:%M:%S UTC')" >&2
 }
 trap minting_failed ERR
 

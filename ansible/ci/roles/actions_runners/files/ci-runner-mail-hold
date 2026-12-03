@@ -1,23 +1,20 @@
 #!/bin/sh
-# Holds back the host's mail on a failed slot while the slot's minting has
-# failed for less than ALERT_AFTER seconds (ExecCondition of
-# failure-mail@.service, plexus.host.mail, by a drop-in of this role).
-# Managed by Ansible (actions_runners).
+# Holds back the host's mail on a slot that failed in its minting
+# (ExecCondition of failure-mail@.service, plexus.host.mail, by a drop-in of
+# this role): ci-runner-cannot-register@<slot> mails that, once the minting
+# has failed for a few minutes, with a daily budget of its own. Managed by
+# Ansible (actions_runners).
 #
-# A slot fails as a unit at every failed attempt and is started again; a
-# failed unit starts failure-mail@<unit>, which mails the unit's status and
-# journal at most once a day (mail_failure_interval). One forge that refuses
-# one minting is no news, a slot that has not registered for minutes is:
-# jobs queue. So the mail on a slot whose minting failed waits until
-# ci-runner-jit has kept the first failed attempt of the row for
-# ALERT_AFTER seconds (/run/ci-runner/<slot>.failing, which a minting that
-# succeeds removes); the slot's journal, which the mail carries, then says
-# for how long. A slot whose container failed after it minted, and every
-# other unit, is mailed at once, as on any host. Exits 0 to mail, 1 to hold
-# back, which systemd counts as no failure of failure-mail@.
+# A slot fails as a unit at every attempt that fails, and is started again.
+# The slot's row of failed mintings, /run/ci-runner/<slot>.failing, which
+# ci-runner-jit writes as an attempt starts and removes once it has minted,
+# tells a minting that failed from a container that failed after it: the
+# second is mailed at once, as every other unit is. It fails towards mailing:
+# a row that is missing or holds no number lets the slot's mail go. Exits 0
+# to mail, 1 to hold back, which systemd counts as no failure of
+# failure-mail@.
 #
-#   ALERT_AFTER=300 ci-runner-mail-hold ci-runner@repo-1.service; echo $?
-set -eu
+#   ci-runner-mail-hold ci-runner@repo-1.service; echo $?
 unit=${1:?the unit that failed, e.g. ci-runner@repo-1.service}
 case $unit in
   ci-runner@*.service) ;;
@@ -26,8 +23,8 @@ esac
 slot=${unit#ci-runner@}
 slot=${slot%.service}
 since=$(cat "/run/ci-runner/$slot.failing" 2>/dev/null) || exit 0
-[ -n "$since" ] || exit 0
-if [ $(($(date +%s) - since)) -lt "${ALERT_AFTER:?}" ]; then
-  echo "ci-runner-mail-hold: the minting of $slot has failed for less than $ALERT_AFTER s; no mail yet"
-  exit 1
-fi
+case $since in
+  '' | *[!0-9]*) exit 0 ;;
+esac
+echo "ci-runner-mail-hold: $slot failed in its minting; ci-runner-cannot-register@$slot.service mails that"
+exit 1
