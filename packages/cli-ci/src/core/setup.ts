@@ -199,11 +199,14 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
   } else {
     if (!vault) throw new Error('a deploy job reads the vault');
     const sshKey = keyLines(ctx, await vault.read(`op://${vaultName}/deploy-ssh/private key?ssh-format=openssh`));
-    const app = await appOf(ctx, vault, vaultName);
+    // The operations repo's own deploy job has the inventory in its checkout; any other reads it with the App's token.
     const operations = options.operationsRepo || 'operations';
-    const token = await mint(ctx, env, { owner, repo: operations, permissions: { contents: 'read' }, ...app });
-    if (token) outputs['operations-token'] = token;
-    else ctx.say(`[dry-run] a token of the tenant’s App that may read ${owner}/${operations}`);
+    if (repo !== operations) {
+      const app = await appOf(ctx, vault, vaultName);
+      const token = await mint(ctx, env, { owner, repo: operations, permissions: { contents: 'read' }, ...app });
+      if (token) outputs['operations-token'] = token;
+      else ctx.say(`[dry-run] a token of the tenant’s App that may read ${owner}/${operations}`);
+    }
     const socket = join(temp, 'ssh-agent.sock');
     plan.push(
       run('ssh-agent', ['-a', socket]),
