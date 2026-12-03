@@ -36,7 +36,8 @@ interface Workflow {
 }
 type Rendered = { text: string; workflow: Workflow };
 
-type Name = 'on_commit' | 'on_pr' | 'deploy';
+const NAMES = ['on_commit', 'on_pr', 'deploy'] as const;
+type Name = (typeof NAMES)[number];
 
 /** The operations repo's three workflows rendered with `answers`, as text and parsed. */
 async function operations(answers: Answers = {}, version?: string): Promise<Record<Name, Rendered>> {
@@ -155,6 +156,7 @@ test('the job deploy is the checkout, mise without an install, the install of pl
   for (const answers of SHAPES) {
     const result = await renderBundled(['repo-operations'], { tenant: 'acme', ...answers }, VERSION);
     const deploy = (parse(textOf(result, '.github/workflows/deploy.yml')) as Workflow).jobs.deploy;
+    const leave = answers.ci_overlay === 'netbird' ? ['sudo netbird down || true'] : [];
     const tool = (name: string) => `'npm:@plexus-ms/${name}[allow_low_downloads=true]@${VERSION}'`;
     assert.deepEqual(
       stepsOf(deploy),
@@ -163,7 +165,8 @@ test('the job deploy is the checkout, mise without an install, the install of pl
         'jdx/mise-action',
         `mise use -g node@24 ${tool('cli')} ${tool('cli-ci')}`,
         `plx-ci setup deploy --overlay ${answers.ci_overlay}`,
-        'plx deploy --environment production',
+        "plx ${{ inputs.dry_run && '-n' || '' }} deploy --environment production",
+        ...leave,
       ],
       JSON.stringify(answers),
     );
@@ -212,4 +215,51 @@ test('no workflow of an operations repo but the housekeeping’s names plexus-ms
         assert.equal(text.includes(VERSION), path.endsWith('deploy.yml'), path);
       }
     }
+});
+
+test('a job that may join the overlay leaves it last, and a repo with no overlay has no step for it', async () => {
+  const leave = { if: "${{ always() && steps.setup.outputs.joined == 'true' }}", run: 'sudo netbird down || true' };
+  assert.deepEqual((await operations({ ci_overlay: 'netbird' })).deploy.workflow.jobs.deploy?.steps?.at(-1), leave);
+  const none = await operations({ ci_overlay: 'none' });
+  for (const name of NAMES) assert.doesNotMatch(none[name].text, /netbird/, name);
+});
+
+test('started by hand, deploy.yml can be run dry: one boolean input, off by default, which makes the verb `plx -n deploy`', async () => {
+  const { workflow } = (await operations()).deploy;
+  assert.deepEqual(workflow.on.workflow_dispatch, {
+    inputs: {
+      dry_run: {
+        description: 'Print every line the deploys would run, and change no host',
+        type: 'boolean',
+        default: false,
+      },
+    },
+  });
+});
+
+test('a step of an operations repo’s workflows is one command or one pinned action, and the only expressions are the few the runner and the job give', async () => {
+  const allowed = (ci_strategy: string) =>
+    new Set([
+      runner(ci_strategy, 'ci-repo'),
+      runner(ci_strategy, 'ci-delivery'),
+      "${{ runner.environment == 'github-hosted' }}",
+      '${{ github.ref }}',
+      '${{ github.workspace }}',
+      '${{ runner.temp }}',
+      '${{ github.token }}',
+      '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}',
+      "${{ inputs.dry_run && '-n' || '' }}",
+      "${{ always() && steps.setup.outputs.joined == 'true' }}",
+    ]);
+  for (const answers of SHAPES) {
+    const workflows = await operations(answers);
+    for (const name of NAMES) {
+      for (const [expression] of workflows[name].text.matchAll(/\$\{\{.*?\}\}/g))
+        assert.ok(allowed(String(answers.ci_strategy)).has(expression), `${name}: ${expression}`);
+      for (const job of Object.values(workflows[name].workflow.jobs))
+        for (const step of job.steps ?? [])
+          if (step.run && step.run !== 'sudo netbird down || true')
+            assert.doesNotMatch(step.run, /[\n;|&$`<>]/, `${name}: ${step.run}`);
+    }
+  }
 });
