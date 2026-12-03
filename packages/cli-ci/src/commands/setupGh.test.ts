@@ -1,0 +1,74 @@
+// plx-ci setup in the job that takes a version, which runs `plx update`, and that asks the forge with `gh`: a runner
+// without `gh` gets the pinned version from mise, and later steps find it first on the PATH. The fakes of
+// testing/job.ts stand in for `gh` and mise.
+import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { GH_VERSION } from '../core/gh.ts';
+import { runJob } from '../testing/job.ts';
+
+const { privateKey } = generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+});
+const FORGE_APP = { GH_CLIENT_ID: 'Iv23acmeclientid', GH_PRIVATE_KEY: privateKey };
+const mise = (job: ReturnType<typeof runJob>) => job.calls.filter((c) => c.tool === 'mise');
+
+test('an update job on a runner with gh installs nothing and hands no path', () => {
+  const job = runJob(['update'], { env: FORGE_APP });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(
+    job.calls.filter((c) => c.tool === 'gh').map((c) => c.args),
+    [['--version']],
+  );
+  assert.deepEqual(mise(job), []);
+  assert.deepEqual(job.path, []);
+});
+
+test('an update job on a runner without gh installs the pinned version with mise, outside the checkout, and puts it first on the PATH', () => {
+  const job = runJob(['update'], { env: FORGE_APP, without: ['gh'] });
+  assert.equal(job.status, 0, job.log);
+  const [install, binPaths, ...more] = mise(job);
+  assert.equal(more.length, 0);
+  assert.deepEqual(install?.args, ['install', `gh@${GH_VERSION}`]);
+  assert.deepEqual(binPaths?.args, ['bin-paths', `gh@${GH_VERSION}`]);
+  for (const call of [install, binPaths]) assert.equal(call?.cwd, job.temp, 'where no config of the checkout is read');
+  assert.deepEqual(job.path, [join(dirname(job.temp), 'mise', 'installs', 'gh', GH_VERSION, 'bin')]);
+  assert.match(job.log, new RegExp(`installed gh ${GH_VERSION.replaceAll('.', '\\.')}`));
+  assert.deepEqual(job.output, { 'app-token': 'ghs_web' });
+});
+
+test('an update job on a runner without gh and without mise fails in one line that names both', () => {
+  const job = runJob(['update'], { env: FORGE_APP, without: ['gh', 'mise'] });
+  assert.equal(job.status, 1, job.log);
+  assert.match(job.log, /cannot install gh: mise is not on this runner/);
+  assert.deepEqual(job.output, {});
+});
+
+test('a changeset job asks nothing of gh', () => {
+  const job = runJob(['changeset'], { env: FORGE_APP, without: ['gh'] });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(
+    job.calls.filter((c) => c.tool === 'gh' || c.tool === 'mise'),
+    [],
+  );
+});
+
+test('under --dry-run nothing is installed and no path is handed', () => {
+  const job = runJob(['--dry-run', 'update'], { env: FORGE_APP, without: ['gh'] });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(mise(job), []);
+  assert.deepEqual(job.path, []);
+  assert.match(job.log, /\[dry-run\].*gh/);
+});
+
+test('the version is the one the environment image carries', () => {
+  const image = readFileSync(
+    join(import.meta.dirname, '../../../../ansible/ci/roles/actions_runners/files/ci-runner/mise.toml'),
+    'utf8',
+  );
+  assert.match(image, new RegExp(`^gh = "${GH_VERSION.replaceAll('.', '\\.')}"$`, 'm'));
+});
