@@ -26,7 +26,9 @@
 // without one. The first run passes every step and pushes each app's image
 // under build-<hash> and the commit. A second run on the same content replays
 // check, test, build and e2e from the caches and only tags each image with the
-// new commit. Where a suite fails, the step after e2e finds in the checkout, at
+// new commit. A run on a machine that names no cache server builds each app
+// once, in the step build: e2e and publish replay that build from the job's
+// local cache, and the image is made from it. Where a suite fails, the step after e2e finds in the checkout, at
 // the path it names, the failed suite's results under the suite's directory
 // name and nothing of the suite that passed, and publish does not run. Needs
 // Docker and the network, as the newborns do.
@@ -171,16 +173,19 @@ const handed = (file: string): Record<string, string> =>
 let jobs = 0;
 
 /**
- * The job repo of on_push.yml on a push of `sha`: its steps as the job's checkout lists them, in their order, each
- * as the forge would run it. A failed step skips the steps after it, except those whose condition holds.
+ * The job repo of on_push.yml on a push of `sha`, on a machine whose environment is `env` and `machine` over it: its
+ * steps as the job's checkout lists them, in their order, each as the forge would run it. A failed step skips the steps after it, except those whose condition holds.
  */
-async function repoJob(sha: string): Promise<{ job: string; done: Done[]; ok: boolean }> {
+async function repoJob(
+  sha: string,
+  machine: Record<string, string> = {},
+): Promise<{ job: string; done: Done[]; ok: boolean }> {
   const job = join(here, 'jobs', String(jobs));
   // The runner's own directory, outside the checkout, as the forge's is.
   const temp = join(here, 'runner', String(jobs++));
   const files = { GITHUB_OUTPUT: join(temp, 'output'), GITHUB_ENV: join(temp, 'env') };
   /** The job's environment: the world's, the forge's, and what setup handed on. */
-  let jobEnv: Record<string, string> = { ...env, GITHUB_SHA: sha, RUNNER_TEMP: temp };
+  let jobEnv: Record<string, string> = { ...env, ...machine, GITHUB_SHA: sha, RUNNER_TEMP: temp };
   let outputs: Record<string, string> = {};
   let failed = false;
   let withMise = false;
@@ -344,6 +349,41 @@ test('a second run on the same content replays check, test, build and e2e, and o
     assert.match(publish, new RegExp(`${image}:build-${hashes[app]} is there already, tagging it ${sha}`));
     assert.equal(await digestOf(`${image}:${sha}`), await digestOf(`${image}:${firstSha}`), app);
   }
+});
+
+/**
+ * Turbo's line for a task it runs, in a job of the forge as a group of the log, with the hash it runs under: a miss,
+ * or where Turbo has no cache at all a bypass.
+ */
+const executed = (task: string) =>
+  new RegExp(`(?:${task}: |::group::${task}\\n)cache (?:miss,|bypass, force) executing (\\w+)`, 'g');
+
+test('on a machine that names no cache server, the step build builds each app once, and e2e and publish replay that build, which the image is made from', async () => {
+  // A source file of web's own moves its hash, so that the registry has no image of it yet; site's stays.
+  const sha = await push('push-uncached', (dir) => {
+    put(dir, { 'apps/web/src/uncached.ts': "export const uncached = 'a job without a cache server';\n" });
+  });
+  const run = await repoJob(sha, {
+    PLX_TURBO_SHARED: '',
+    PLX_TURBO_SHARED_TOKEN: '',
+    PLX_TURBO_TRUSTED: '',
+    PLX_TURBO_TRUSTED_TOKEN: '',
+  });
+  const failure = run.done.find((d) => d.conclusion === 'failure');
+  assert.ok(run.ok, `${failure?.step} failed:\n${failure?.output}`);
+  const build = of(run, 'mise run build').output;
+  const web = [...build.matchAll(executed('@acme/web:build'))].map((m) => m[1]);
+  assert.equal(web.length, 1, build);
+  assert.equal([...build.matchAll(executed('@acme/site:build'))].length, 1, build);
+  for (const step of ['e2e', 'mise run publish']) {
+    const output = of(run, step).output;
+    assert.match(output, /@acme\/web:build/, `${step} asks for web's build`);
+    const again = [...output.matchAll(executed('@acme/\\w+:build'))].map((m) => m[0]);
+    assert.deepEqual(again, [], `${step} built again:\n${output}`);
+  }
+  const publish = of(run, 'mise run publish').output;
+  assert.match(publish, new RegExp(`${registry}/acme/web:build-${web[0]} is missing, building it`), publish);
+  assert.match(publish, new RegExp(`${registry}/acme/site:build-${hashes.site} is there already, tagging it ${sha}`));
 });
 
 test('where a suite fails, the step after e2e keeps that suite’s results alone, and publish does not run', async () => {
