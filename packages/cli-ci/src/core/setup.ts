@@ -87,7 +87,9 @@ function refuseOnPushWithoutEnvironment(env: NodeJS.ProcessEnv): void {
  * `op`, or with one installed for the job where the runner has none
  * (core/op.ts). A deploy job cannot deploy without the vault, and
  * a run of on_push publishes images of the repo's one key (§ 3.8): both fail
- * here, in a line that names the credentials missing.
+ * here, in a line that names the credentials missing. So does a job that
+ * pushes to its repo where the forge does not hand it the App's credentials,
+ * which it then reads from the vault (`appOf`).
  */
 async function vaultFor(
   ctx: Context,
@@ -96,6 +98,15 @@ async function vaultFor(
   temp: string,
 ): Promise<Vault | undefined> {
   if (vaultAccess(env)) return vaultOf(ctx, env, await opOf(ctx, env, temp));
+  if (PUSHES[options.job]) {
+    try {
+      vaultOf(ctx, env);
+    } catch (error) {
+      throw new Error(
+        `no credentials for the tenant’s GitHub App: the step has neither the variable GH_CLIENT_ID with the secret GH_PRIVATE_KEY, nor a vault to read the item github-app from; ${detailOf(error)}`,
+      );
+    }
+  }
   if (options.job === 'deploy') return vaultOf(ctx, env);
   if (env.GITHUB_WORKFLOW === 'on_push') {
     try {
@@ -124,7 +135,8 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
   const vaultName = `${owner}-ci`;
   const temp = need('RUNNER_TEMP', env);
   const permissions = PUSHES[options.job];
-  const vault = permissions ? undefined : await vaultFor(ctx, options, env, temp);
+  const forgeApp = permissions && env.GH_CLIENT_ID && env.GH_PRIVATE_KEY ? appOfForge(ctx, env) : undefined;
+  const vault = forgeApp ? undefined : await vaultFor(ctx, options, env, temp);
   const outputs: Record<string, string> = {};
   const variables: Record<string, string> = {};
   const plan: Plan = [];
@@ -156,24 +168,18 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
       variables.NPM_CONFIG_USERCONFIG = npmrc;
     }
   } else if (permissions) {
-    const token = await mint(ctx, env, { owner, repo, permissions, ...appOfForge(ctx, env) });
+    const app = forgeApp ?? (await appOf(ctx, vault, vaultName));
+    const token = await mint(ctx, env, { owner, repo, permissions, ...app });
     if (token) outputs['app-token'] = token;
     else
       ctx.say(`[dry-run] a token of the tenant’s App for ${repository}: ${Object.keys(permissions).join(', ')} write`);
-    ctx.say('the tenant’s GitHub App, from the variable GH_CLIENT_ID and the secret GH_PRIVATE_KEY');
+    if (forgeApp) ctx.say('the tenant’s GitHub App, from the variable GH_CLIENT_ID and the secret GH_PRIVATE_KEY');
   } else {
     if (!vault) throw new Error('a deploy job reads the vault');
     const sshKey = keyLines(ctx, await vault.read(`op://${vaultName}/deploy-ssh/private key?ssh-format=openssh`));
-    const clientId = await vault.read(`op://${vaultName}/github-app/client-id`, { secret: false });
-    const appKey = keyLines(ctx, await vault.read(`op://${vaultName}/github-app/private-key`));
+    const app = await appOf(ctx, vault, vaultName);
     const operations = options.operationsRepo || 'operations';
-    const token = await mint(ctx, env, {
-      owner,
-      repo: operations,
-      permissions: { contents: 'read' },
-      clientId,
-      key: appKey,
-    });
+    const token = await mint(ctx, env, { owner, repo: operations, permissions: { contents: 'read' }, ...app });
     if (token) outputs['operations-token'] = token;
     else ctx.say(`[dry-run] a token of the tenant’s App that may read ${owner}/${operations}`);
     const socket = join(temp, 'ssh-agent.sock');
@@ -367,6 +373,20 @@ function jwtOf(clientId: string, key: string): string {
 function appOfForge(ctx: Context, env: NodeJS.ProcessEnv): { clientId: string; key: string } {
   const clientId = need('GH_CLIENT_ID', env);
   return { clientId, key: keyLines(ctx, need('GH_PRIVATE_KEY', env)) };
+}
+
+/**
+ * The tenant's GitHub App as the vault holds it, in the item `github-app`:
+ * its client ID, which is no secret and is not masked, and its private key.
+ */
+async function appOf(
+  ctx: Context,
+  vault: Vault | undefined,
+  vaultName: string,
+): Promise<{ clientId: string; key: string }> {
+  if (!vault) throw new Error('the tenant’s GitHub App is read from the vault');
+  const clientId = await vault.read(`op://${vaultName}/github-app/client-id`, { secret: false });
+  return { clientId, key: keyLines(ctx, await vault.read(`op://${vaultName}/github-app/private-key`)) };
 }
 
 /**
