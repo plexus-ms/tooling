@@ -426,7 +426,8 @@ test('a repo job whose trusted server does not answer, or refuses the token, han
     assert.equal(job.status, 0, job.log);
     assert.equal(job.env.PLX_TURBO_TRUSTED, 'local', String(cacheStatus));
     assert.equal(asked(job).length, 1, String(cacheStatus));
-    assert.match(job.log, /^without a trusted remote cache: nothing answers at http:\/\/127\.0\.0\.1:8586 /m);
+    assert.match(job.log, /^without a trusted remote cache: the trusted server does not answer/m);
+    assert.ok(!job.log.includes('127.0.0.1:8586'), 'the line names the case, not the server');
   }
 });
 
@@ -449,6 +450,8 @@ test('a forge runner’s repo job whose join fails hands the job’s local cache
   });
   assert.equal(job.status, 0, job.log);
   assert.equal(job.env.PLX_TURBO_TRUSTED, 'local');
+  assert.match(job.log, /^without a trusted remote cache: the job is not on the overlay, where the cache host is;/m);
+  assert.ok(!job.log.includes(':8586'), 'the line names the case, not the server');
 });
 
 test('where the trusted server answers, nothing changes: the job is handed no local cache, and the token goes on stdin', () => {
