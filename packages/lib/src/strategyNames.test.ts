@@ -89,11 +89,11 @@ test('alerts_email is asked of an operations repo exactly where it mounts the sw
   }
 });
 
-test('an operations repo pins plx-ci where it mounts the sweep, and nowhere else', async () => {
+test('an operations repo pins plx-ci beside plx, whatever it answers for the strategy and the sweep', async () => {
   for (const ci_strategy of ['github', 'byom', 'on-prem', 'hybrid'])
     for (const housekeeping of [true, false]) {
       const mise = textOf(await operations({ ci_strategy, housekeeping }), 'mise.toml');
-      assert.equal(mise.includes('"npm:@plexus-ms/cli-ci"'), housekeeping, `${ci_strategy} ${housekeeping}`);
+      assert.ok(mise.includes('"npm:@plexus-ms/cli-ci"'), `${ci_strategy} ${housekeeping}`);
     }
 });
 

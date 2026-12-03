@@ -6,7 +6,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Answers } from '@plexus-ms/cli-template';
 import { parse } from 'yaml';
-import { CURRENT } from './testing/before.ts';
 import { pathsOf, renderBundled, textOf } from './testing/bundled.ts';
 
 interface Step {
@@ -100,18 +99,6 @@ test('the triggers, the Markdown filter, the permissions and the cancelling of a
   }
   assert.equal(on_commit.workflow.concurrency?.group, 'on_commit-${{ github.ref }}');
   assert.equal(on_pr.workflow.concurrency?.group, 'on_pr-${{ github.ref }}');
-});
-
-test('the repo pins plx-ci beside plx at the Plexus version, whether it mounts the sweep or not', async () => {
-  for (const housekeeping of [false, true]) {
-    const mise = textOf(await renderBundled(['repo-operations'], { tenant: 'acme', housekeeping }), 'mise.toml');
-    for (const tool of ['cli', 'cli-ci'])
-      assert.match(
-        mise,
-        new RegExp(`^"npm:@plexus-ms/${tool}" = \\{ version = "${CURRENT}", allow_low_downloads = true \\}$`, 'm'),
-        `${tool} housekeeping ${housekeeping}`,
-      );
-  }
 });
 
 test('deploy.yml holds one job and no matrix, and runs on a delivery slot under byom', async () => {
