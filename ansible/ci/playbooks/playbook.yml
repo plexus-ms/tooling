@@ -55,14 +55,17 @@
 # (plexus.host.mail): what it needs, the relay, its credentials, the sender
 # and the recipient, is the vault's item mail-relay. It mails once a day at
 # most per unit: when a unit fails (BuildKit, a cache server, a slot's
-# container, the housekeeping, which fails on a disk fuller than
-# actions_runners_disk_alert_percent), and when a slot has failed to mint its
+# container, the housekeeping), when the disk is fuller than
+# actions_runners_disk_alert_percent, and when a slot has failed to mint its
 # runner config for longer than actions_runners_slot_alert_after, saying for
-# how long; one failed minting mails nobody (plexus.ci.actions_runners). The
-# host takes no mail over SMTP, since its slots share its loopback. A vault
-# without the whole item fails no run: the host is set up, sends no mail, and
-# says so in its journal. A relay that refuses fails no run either; Postfix
-# says so in the journal at each try.
+# how long; the last two are units of their own, so that no other failure of
+# the day takes their mail, and one failed minting mails nobody
+# (plexus.ci.actions_runners). The host takes no mail over SMTP, since its
+# slots share its loopback. An item that is missing, lacks a field, leaves one
+# empty or names a mode Postfix does not know fails no run: the host is set
+# up, sends no mail, and says so and why in its journal; so does a mail role
+# that fails. A relay that refuses fails no run either; Postfix says so in the
+# journal at each try.
 #
 # The first play locks the host down: the values are checked before
 # anything changes, then the jobs' user takes the runner image's uid, the
@@ -77,7 +80,7 @@
 # for a run that logged in as root over SSH, which this one never did, so it
 # is told the first admin's name instead. The handlers of the first play run
 # even when a task of it fails. The second play reads the vault and sets up
-# the rest: the baseline, the mail, the overlay, Docker, the cache servers,
+# the rest: the mail, the baseline, the overlay, Docker, the cache servers,
 # the slots.
 #
 # Tags: every play carries its layer (`host`, `ci`) and every role its own
@@ -224,14 +227,28 @@
       no_log: true
       tags: [always]
 
-    - name: What the vault did not give of the mail relay
+    # From the variables, not from the reads, so that one given on the command
+    # line counts. A field that is empty counts as missing; a mode is one the
+    # mail role knows. Anything wrong leaves the host without mail.
+    - name: What is wrong with the mail relay
       ansible.builtin.set_fact:
-        ci_mail_unread: >-
-          {%- set unread = [] -%}
-          {%- for read in ci_vault_read.results if read.item.item == 'mail-relay' and read.rc | default(1) != 0 -%}
-          {%- set _ = unread.append(read.item.item ~ '/' ~ read.item.field ~ ' (' ~ (read.stderr | default('') | trim) ~ ')') -%}
+        ci_mail_wrong: >-
+          {%- set fields = ci_vault | selectattr('item', 'eq', 'mail-relay') | list -%}
+          {%- set lacks = [] -%}
+          {%- for entry in fields if lookup('ansible.builtin.vars', entry.var, default='') | string | trim | length == 0 -%}
+          {%- set _ = lacks.append(entry.field) -%}
           {%- endfor -%}
-          {{ unread }}
+          {%- set wrong = [] -%}
+          {%- if lacks | length == fields | length -%}
+          {%- set _ = wrong.append('the vault ' ~ ci_owner ~ '-ci-host has no item mail-relay') -%}
+          {%- elif lacks | length > 0 -%}
+          {%- set _ = wrong.append('the item mail-relay of the vault ' ~ ci_owner ~ '-ci-host lacks ' ~ lacks | join(', ')) -%}
+          {%- endif -%}
+          {%- set mode = lookup('ansible.builtin.vars', 'ci_mail_mode', default='') | string | trim -%}
+          {%- if mode | length > 0 and mode not in ['starttls', 'tls'] -%}
+          {%- set _ = wrong.append('the item mail-relay names the mode ' ~ mode ~ ', which is neither starttls nor tls') -%}
+          {%- endif -%}
+          {{ wrong }}
       tags: [always]
 
     - name: Hand the mail relay to the mail role
@@ -244,9 +261,32 @@
           password: "{{ ci_mail_password }}"
           from_address: "{{ ci_mail_from_address }}"
           mailto: "{{ ci_mail_mailto }}"
-      when: ci_mail_unread | length == 0
+      when: ci_mail_wrong | length == 0
       no_log: true
       tags: [always]
+
+    # Before the roles, so that a unit of theirs that fails is mailed about
+    # from its first start, a slot whose first run cannot register among them,
+    # and rescued, so that a mail role that fails (a Postfix that cannot be
+    # installed) fails no run: the host is set up all the same and says so
+    # below. Its port on loopback closed, since the slots share the host's
+    # network.
+    - name: The host's mail
+      when: ci_mail_wrong | length == 0
+      tags: [mail]
+      block:
+        - name: The mail role
+          ansible.builtin.import_role:
+            name: plexus.host.mail
+          vars:
+            mail_loopback_smtp: false
+      rescue:
+        - name: What failed of the mail role
+          ansible.builtin.set_fact:
+            ci_mail_wrong:
+              - >-
+                the role plexus.host.mail failed at '{{ ansible_failed_task.name | default('?') }}':
+                {{ ansible_failed_result.msg | default('') | truncate(400) }}
 
     # Under cloud-init the run's output is a log nobody reads; the journal is
     # where an admin looks first.
@@ -259,19 +299,15 @@
           - --priority
           - user.warning
           - >-
-            This host sends no mail: the vault {{ ci_owner }}-ci-host gave no
-            {{ ci_mail_unread | join('; no ') }}. A failed unit, a disk over the
-            housekeeping's threshold and a slot that cannot register show in
-            this journal alone.
-      when: ci_mail_unread | length > 0 and mail_smtp | default({}) | length == 0
+            This host sends no mail: {{ ci_mail_wrong | join('; ') }}. A failed
+            unit, a disk over its threshold and a slot that cannot register
+            show in this journal alone.
+      when: ci_mail_wrong | length > 0
       changed_when: false
       tags: [mail]
   roles:
     - { role: plexus.host.base, tags: [base] }
     - { role: plexus.host.upgrades, tags: [upgrades] }
-    # Before the units it reports on start; its port on loopback closed,
-    # since the slots share the host's network.
-    - { role: plexus.host.mail, tags: [mail], mail_loopback_smtp: false }
     - { role: plexus.host.netbird, tags: [netbird], when: netbird_enabled | bool }
     # Its images are the runner housekeeping's (actions_runners).
     - { role: plexus.host.docker, tags: [docker], docker_image_prune: false }
