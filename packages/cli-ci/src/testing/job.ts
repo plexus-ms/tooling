@@ -9,7 +9,10 @@
 //   op        `op read <ref>` answers from `vault`, else fails as op does
 //   curl      the forge's API, as curl answers with the config's `fail-with-body`
 //             or `write-out`: a repository's installation, and a token for it,
-//             or for every call the status `apiStatus`; any other download, a key
+//             or for every call the status `apiStatus`; a cache server's status
+//             request, the status `cacheStatus`, or without one no connection,
+//             as curl fails where nothing listens; any other download, a key;
+//             with `realCurl`, curl itself
 //   sudo      runs the rest of its arguments, its own options dropped
 //   netbird   `up` and `down` succeed unless `netbirdFails`; `status` is connected
 //   getent    every name resolves
@@ -56,6 +59,15 @@ switch (tool) {
       break;
     }
     const url = /^url = "(.*)"$/m.exec(input)[1];
+    if (url.endsWith('/v8/artifacts/status')) {
+      const answer = process.env.FAKE_CACHE_STATUS;
+      if (!answer) {
+        process.stderr.write('curl: (7) Failed to connect to ' + new URL(url).host + ': Could not connect to server\\n');
+        process.exit(7);
+      }
+      process.stdout.write(/^write-out = "(.*)"$/m.exec(input)[1].replaceAll('\\\\n', '\\n').replaceAll('%{http_code}', answer));
+      break;
+    }
     const failed = process.env.FAKE_API_STATUS;
     const [status, body] = failed
       ? [Number(failed), { message: failed === '401' ? 'A JSON web token could not be decoded' : 'Not Found', status: failed }]
@@ -133,6 +145,8 @@ export function runJob(
     vault?: Record<string, string>;
     netbirdFails?: boolean;
     apiStatus?: number;
+    cacheStatus?: number;
+    realCurl?: boolean;
   } = {},
 ): Job {
   const dir = mkdtempSync(join(tmpdir(), 'plx-ci-setup-'));
@@ -140,7 +154,7 @@ export function runJob(
   const temp = join(dir, 'temp');
   mkdirSync(bin);
   mkdirSync(temp);
-  for (const tool of TOOLS) {
+  for (const tool of TOOLS.filter((t) => !(options.realCurl && t === 'curl'))) {
     writeFileSync(join(bin, tool), FAKE);
     chmodSync(join(bin, tool), 0o755);
   }
@@ -167,6 +181,7 @@ export function runJob(
       FAKE_VAULT: vault,
       ...(options.netbirdFails ? { FAKE_NETBIRD_FAILS: '1' } : {}),
       ...(options.apiStatus ? { FAKE_API_STATUS: String(options.apiStatus) } : {}),
+      ...(options.cacheStatus ? { FAKE_CACHE_STATUS: String(options.cacheStatus) } : {}),
       ...options.env,
     },
   });
