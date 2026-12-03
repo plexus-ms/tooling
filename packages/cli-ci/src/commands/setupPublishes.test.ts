@@ -93,3 +93,21 @@ test('--publishes npm without a token, where the job would have joined, says in 
   );
   assert.doesNotMatch(job.log, /server-actions/);
 });
+
+test('--publishes npm in a run of on_push without a token, where the job would have joined, warns and goes on', () => {
+  const job = runJob(['repo', '--publishes', 'npm', '--overlay', 'netbird'], {
+    env: {
+      ...FORGE_RUNNER,
+      ...CACHE_HOST,
+      GITHUB_WORKFLOW: 'on_push',
+      GITHUB_EVENT_NAME: 'push',
+      GITHUB_REF_NAME: 'main',
+    },
+    vault: OVERLAY_VAULT,
+  });
+  assert.equal(job.status, 0, job.log);
+  assert.match(
+    job.log,
+    /^::warning::no token for the vault: reading nothing from it; the job runs without the remote cache$/m,
+  );
+});

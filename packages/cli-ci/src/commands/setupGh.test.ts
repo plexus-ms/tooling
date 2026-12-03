@@ -103,3 +103,11 @@ test('an update job finds or installs gh before it mints the token, so that a ru
   const order = job.calls.map((c) => c.tool);
   assert.ok(order.lastIndexOf('mise') < order.indexOf('curl'), order.join(', '));
 });
+
+test('the question whether the runner has gh is asked without the vault’s credentials or the App’s key', () => {
+  const job = runJob(['update'], { env: { ...FORGE_APP, OP_SERVICE_ACCOUNT_TOKEN: 'ops_x' } });
+  assert.equal(job.status, 0, job.log);
+  const [probe] = job.calls.filter((c) => c.tool === 'gh');
+  assert.deepEqual(probe?.args, ['--version']);
+  assert.deepEqual(probe?.seen, {});
+});

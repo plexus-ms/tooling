@@ -258,3 +258,35 @@ test('a changeset job’s App not installed on its repo is told it may not write
   assert.equal(job.status, 1, job.log);
   assert.match(job.log, /is not installed on acme\/web, or may not write to it \(GitHub answered 404/);
 });
+
+test('the App’s key on the forge without its client ID is no credential: the App’s are read from the vault', () => {
+  const job = runJob(['changeset'], { env: { GH_PRIVATE_KEY: APP.privateKey, ...SERVICE_ACCOUNT }, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(
+    reads(job).map((c) => c.args[1]),
+    ['op://acme-ci/github-app/client-id', 'op://acme-ci/github-app/private-key'],
+  );
+  assert.deepEqual(job.output, { 'app-token': 'ghs_web' });
+});
+
+test('nothing the install of op starts sees the App’s key that the forge handed without its client ID', () => {
+  const job = runJob(['update'], {
+    env: { GH_PRIVATE_KEY: APP.privateKey, ...SERVICE_ACCOUNT },
+    vault: VAULT,
+    noOp: true,
+  });
+  assert.equal(job.status, 0, job.log);
+  const install = job.calls.filter(
+    (c) => ['curl', 'unzip', 'gpg'].includes(c.tool) || (c.tool === 'op' && c.args[0] === '--version'),
+  );
+  assert.ok(install.length >= 7, 'the probe, the downloads, gpg, unzip and the installed op');
+  for (const call of install) assert.ok(!('GH_PRIVATE_KEY' in call.seen), `${call.tool} ${call.args.join(' ')}`);
+});
+
+test('the JWT is masked before anything could print it', () => {
+  const job = runJob(['changeset'], { env: FORGE_APP });
+  assert.equal(job.status, 0, job.log);
+  const { jwt } = apiCalls(job)[0] ?? { jwt: '' };
+  assert.ok(jwt.length > 0);
+  assert.ok(masksFirst(job.log).includes(`::add-mask::${jwt}`), job.log);
+});
