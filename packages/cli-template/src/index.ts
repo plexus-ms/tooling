@@ -6,9 +6,11 @@
 // meaning are in types.ts: `render` and `merge`. It reads and writes no
 // directory and runs no command (boundary.test.ts). `gitMergeFile`, the real
 // merge of one file that the caller hands to `merge`, is the one function
-// that does: it writes temporary files and runs git. The functions that touch
+// that does: it writes temporary files and runs git; `checkedMergeFile` holds
+// its merges to a check of the caller's. The functions that touch
 // a directory for a caller of the library are exported beside them, `readTree`,
 // `readManifest`, `readRender` and `planMerge` (directory.ts).
+export { checkedMergeFile, type MergeCheck } from './checked-merge-file.ts';
 export {
   type MergePlan,
   planMerge,
