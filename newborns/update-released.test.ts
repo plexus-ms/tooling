@@ -357,7 +357,11 @@ async function updateJob(
   };
   script('plx', `echo "$*" >> '${calls}'\nexec node '${plxOf(by)}' "$@"`);
   script('plx-ci', `exec node '${CI}' "$@"`);
-  script('gh', `echo "$GH_TOKEN $*" >> '${tokens}'\nexec '${join(here, 'shims', 'gh')}' "$@"`);
+  // The releases are the one of the version the repo is on, so that a run with nothing named finds nothing newer.
+  script(
+    'gh',
+    `echo "$GH_TOKEN $*" >> '${tokens}'\n[ "$1 $2" = "api repos/plexus-ms/compendium/releases" ] && echo '${by} 2026-01-01T00:00:00Z' && exit 0\nexec '${join(here, 'shims', 'gh')}' "$@"`,
+  );
   await sh('git', ['clone', '-q', '--branch', branch, originOf(repo), job], here, env);
   const workflow = parse(readFileSync(join(job, '.github', 'workflows', 'plx-update.yml'), 'utf8'));
   const files = { GITHUB_OUTPUT: join(temp, 'output'), GITHUB_ENV: join(temp, 'env'), GITHUB_PATH: join(temp, 'path') };
@@ -410,7 +414,7 @@ async function updateJob(
     const stepEnv = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, value(v)]));
     const ran = await tryRun('bash', ['-e', '-c', value(step.run)], job, { ...jobEnv, ...stepEnv });
     done.push({ step: step.id ?? step.run, ...ran });
-    if (step.id === 'setup')
+    if (step.id === 'setup' && ran.ok)
       outputs = Object.fromEntries(
         readFileSync(files.GITHUB_OUTPUT, 'utf8')
           .split('\n')
@@ -431,7 +435,7 @@ for (const [kind, branch] of [
     const repo = await repoAt(FIRST, kind);
     const run = await updateJob(FIRST, repo, branch, 'workflow_dispatch', SECOND);
     const failure = run.done.find((d) => !d.ok);
-    assert.ok(!run.failed, `${failure?.step}:\n${failure?.output}`);
+    assert.ok(!run.failed, `${failure?.step}:\n${failure?.output.slice(-600)}`);
     assert.deepEqual(run.calls, [`-y update --now --to ${SECOND}`]);
     assert.equal(run.checkoutToken, MINTED, 'the second checkout is handed the App’s token');
     const origin = originOf(repo);
@@ -451,9 +455,10 @@ for (const [kind, branch] of [
 test('app: the scheduled run asks for nothing but plx -y update, and a manual run without a version for the newest', async () => {
   const repo = await repoAt(FIRST, 'app');
   const scheduled = await updateJob(FIRST, repo, 'develop', 'schedule');
-  assert.ok(!scheduled.failed, scheduled.done.map((d) => d.output).join('\n'));
+  assert.ok(!scheduled.failed, scheduled.done.map((d) => d.output.slice(-600)).join('\n'));
   assert.deepEqual(scheduled.calls, ['-y update']);
   const manual = await updateJob(FIRST, repo, 'develop', 'workflow_dispatch');
+  assert.ok(!manual.failed, manual.done.map((d) => d.output.slice(-600)).join('\n'));
   assert.deepEqual(manual.calls, ['-y update --now']);
 });
 
