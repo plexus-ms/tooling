@@ -13,6 +13,7 @@ import {
   write,
 } from '@plexus-ms/lib';
 import { need, ownerOf } from '../commands/shared.ts';
+import { ghOf } from './gh.ts';
 import { opOf } from './op.ts';
 import { mask, type Vault, vaultAccess, vaultOf } from './vault.ts';
 
@@ -139,6 +140,8 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
   const vault = forgeApp ? undefined : await vaultFor(ctx, options, env, temp);
   const outputs: Record<string, string> = {};
   const variables: Record<string, string> = {};
+  /** Directories later steps put first on their PATH. */
+  const paths: string[] = [];
   const plan: Plan = [];
   // A slot of a runner host shares the host's network, which is on the overlay, and a repo slot carries its host's
   // cache tokens: only a forge runner joins, and only for what it reaches there.
@@ -174,6 +177,9 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
     else
       ctx.say(`[dry-run] a token of the tenant’s App for ${repository}: ${Object.keys(permissions).join(', ')} write`);
     if (forgeApp) ctx.say('the tenant’s GitHub App, from the variable GH_CLIENT_ID and the secret GH_PRIVATE_KEY');
+    // plx update asks the forge for the versions and opens its pull request with gh.
+    const gh = options.job === 'update' ? await ghOf(ctx, temp) : undefined;
+    if (gh) paths.push(gh);
   } else {
     if (!vault) throw new Error('a deploy job reads the vault');
     const sshKey = keyLines(ctx, await vault.read(`op://${vaultName}/deploy-ssh/private key?ssh-format=openssh`));
@@ -226,6 +232,10 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
   }
   hand(ctx, 'the outputs of the step', () => need('GITHUB_OUTPUT', env), outputs);
   hand(ctx, 'the environment of the job', () => need('GITHUB_ENV', env), variables);
+  if (paths.length > 0) {
+    ctx.say(`the PATH of the job, first: ${paths.join(', ')}`);
+    appendFileSync(need('GITHUB_PATH', env), paths.map((path) => `${path}\n`).join(''));
+  }
 }
 
 /**
