@@ -92,10 +92,10 @@ test('the answers are the questions’ defaults, and the org follows the tenant'
 
 test('the tenant is required, and the error carries its help', async () => {
   const result = await renderBundled(['repo-operations'], {});
-  // The org defaults to the tenant, so its question fails with it.
+  // The org and the key of the state default to the tenant, so their questions fail with it.
   assert.deepEqual(
     result.errors.map((e) => e.question),
-    ['tenant', 'github_org'],
+    ['tenant', 'github_org', 'ci_state_key'],
   );
   assert.match(result.errors[0]?.message ?? '', /Tenant slug/);
 });

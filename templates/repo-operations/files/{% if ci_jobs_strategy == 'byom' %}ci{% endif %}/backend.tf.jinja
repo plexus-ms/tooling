@@ -1,0 +1,27 @@
+# Born from plexus-ms/tooling, templates/repo-operations, and the tenant's: plx update never changes it. The state is the only record of which hosts exist, so a lost one leaves billed machines nobody manages and a second developer sees none of them: keep it somewhere durable and private.
+# It holds a hash of each host's user-data, not the bootstrap token; a saved plan file (plan -out) holds the token in clear, so keep none. Commit .terraform.lock.hcl, which init writes.
+{%- if ci_state_bucket %}
+# It is kept in the bucket named below, an S3-compatible store reached at its own endpoint: the settings that skip what only AWS answers are for such a store. The bucket's keys come from secrets.env, as AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, through terraformw.
+terraform {
+  backend "s3" {
+    bucket = "{{ ci_state_bucket }}"
+    key    = "{{ ci_state_key }}"
+    region = "{{ ci_state_region }}"
+
+    endpoints = { s3 = "{{ ci_state_endpoint }}" }
+
+    use_path_style              = true
+    skip_credentials_validation = true
+    skip_region_validation      = true
+    skip_requesting_account_id  = true
+    skip_metadata_api_check     = true
+  }
+}
+{%- else %}
+# This backend is local, the state on one disk. To keep it in a bucket instead, answer ci_state_bucket, ci_state_endpoint and ci_state_region in a render of this template, copy its backend block over this one, and run `terraform init -migrate-state`.
+terraform {
+  backend "local" {
+    path = "terraform.tfstate"
+  }
+}
+{%- endif %}
