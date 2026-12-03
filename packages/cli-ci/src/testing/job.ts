@@ -44,8 +44,15 @@ import { OP_SIGNING_KEY, OP_VERSION } from '../core/op.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin.ts');
 
-/** The variables a fake reports having seen, by name; each a value or absent. */
-const SEEN = ['OP_CONNECT_HOST', 'OP_CONNECT_TOKEN', 'OP_SERVICE_ACCOUNT_TOKEN', 'NB_SETUP_KEY', 'SSH_AUTH_SOCK'];
+/** The variables a fake reports having seen, by name; each a value or absent: the secrets a step may hold, and the agent. */
+const SEEN = [
+  'OP_CONNECT_HOST',
+  'OP_CONNECT_TOKEN',
+  'OP_SERVICE_ACCOUNT_TOKEN',
+  'NB_SETUP_KEY',
+  'SSH_AUTH_SOCK',
+  'GH_PRIVATE_KEY',
+];
 
 const FAKE = `#!/usr/bin/env node
 const { appendFileSync, chmodSync, copyFileSync, readFileSync, writeFileSync } = require('node:fs');

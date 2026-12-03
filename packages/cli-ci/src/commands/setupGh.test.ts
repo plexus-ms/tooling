@@ -72,3 +72,21 @@ test('the version is the one the environment image carries', () => {
   );
   assert.match(image, new RegExp(`^gh = "${GH_VERSION.replaceAll('.', '\\.')}"$`, 'm'));
 });
+
+test('nothing the install of gh starts sees the vault’s credentials or the App’s key', () => {
+  const job = runJob(['update'], {
+    env: { GH_CLIENT_ID: 'Iv23other', OP_SERVICE_ACCOUNT_TOKEN: 'ops_x', GH_PRIVATE_KEY: '' },
+    vault: {
+      'op://acme-ci/github-app/client-id': 'Iv23acmeclientid',
+      'op://acme-ci/github-app/private-key': privateKey,
+    },
+    without: ['gh'],
+  });
+  assert.equal(job.status, 0, job.log);
+  const started = job.calls.filter((c) => c.tool === 'gh' || c.tool === 'mise');
+  assert.equal(started.length, 2, 'the install and the question for its directory');
+  for (const call of started) assert.deepEqual(call.seen, {}, `${call.tool} ${call.args.join(' ')}`);
+  const forge = runJob(['update'], { env: FORGE_APP, without: ['gh'] });
+  assert.equal(forge.status, 0, forge.log);
+  for (const call of forge.calls.filter((c) => c.tool === 'mise')) assert.deepEqual(call.seen, {}, call.args.join(' '));
+});
