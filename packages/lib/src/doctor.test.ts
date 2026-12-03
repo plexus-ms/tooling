@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { REGULAR, readTree, render, type Tree as Template } from '@plexus-ms/cli-template';
-import { type Compose, type Mapping, parseCompose } from './compose.ts';
+import { type Compose, holdsRetiredDisplayVersion, type Mapping, parseCompose } from './compose.ts';
 import { Context } from './context.ts';
 import { type AppFacts, CHECKS, diagnose, examine, type Facts, type RepoFacts } from './doctor.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
@@ -1431,6 +1431,170 @@ test('doctor reads which tracked files hold a conflict marker, and fails the rep
       ['.', [{ problem: '`mise.toml` holds a conflict marker' }]],
       ['apps/site', []],
     ],
+  );
+});
+
+// --- the retired display-version placeholder ---------------------------------------------
+
+/** The compose file of the fixtures with `extra` lines under the app service's `environment`. */
+const composeWith = (...extra: string[]): string =>
+  `${COMPOSE}    environment:\n${extra.map((line) => `      ${line}\n`).join('')}`;
+
+/** The workspace's `web` repo with its apps' compose files replaced: by app name, a text, or a path under the app to a text. */
+function webWith(composes: Record<string, string | Record<string, string>>): { tree: Tree; tracked: string[] } {
+  const tree = ws();
+  const apps = (tree.web as Tree).apps as Tree;
+  for (const [name, files] of Object.entries(composes)) {
+    const site = (apps[name] ?? {}) as Tree;
+    site['PLEXUS.md'] = '---\nprofile: stateless\n---\n';
+    site['package.json'] = '{"scripts":{}}';
+    site.docker = { Dockerfile: 'FROM node' };
+    for (const [path, text] of Object.entries(typeof files === 'string' ? { 'docker/compose.yaml': files } : files)) {
+      if (path.startsWith('docker/')) (site.docker as Tree)[path.slice('docker/'.length)] = text;
+      else site[path] = text;
+    }
+    apps[name] = site;
+  }
+  return { tree, tracked: ['PLEXUS.md', ...Object.keys(composes).map((n) => `apps/${n}/PLEXUS.md`)] };
+}
+
+const retired = (file: string) =>
+  `\`${file}\` still uses PLEXUS_DISPLAY_VERSION, which the deploy verb refuses: remove it`;
+
+async function placeholderFindings(composes: Record<string, string | Record<string, string>>) {
+  const { tree, tracked } = webWith(composes);
+  const report = await doctorOver(tree, '/ws/web', ALL_TASKS, { '/ws/web': tracked });
+  // Only what belongs to no requirement: the report of the placeholder is one.
+  return report.units.map((u) => [u.path, u.findings.filter((f) => !f.requirement).map((f) => f.problem)] as const);
+}
+
+test('an app whose compose file carries the commit and no display version is reported for nothing', async () => {
+  const text = composeWith('PLEXUS_COMMIT_SHA: ${PLEXUS_COMMIT_SHA:-}');
+  assert.deepEqual(await placeholderFindings({ site: text }), [
+    ['.', []],
+    ['apps/site', []],
+  ]);
+});
+
+test('an app with a compose file of its own that still interpolates the display version is reported, one line naming the file', async () => {
+  const text = composeWith('PLEXUS_DISPLAY_VERSION: ${PLEXUS_DISPLAY_VERSION:-}');
+  assert.deepEqual(await placeholderFindings({ site: text }), [
+    ['.', []],
+    ['apps/site', [retired('apps/site/docker/compose.yaml')]],
+  ]);
+});
+
+test('the file is the one the deploy verb reads: docker/compose.yaml first, then compose.yaml in the app directory', async () => {
+  const bad = composeWith('V: $PLEXUS_DISPLAY_VERSION');
+  assert.deepEqual(await placeholderFindings({ site: { 'docker/compose.yaml': COMPOSE, 'compose.yaml': bad } }), [
+    ['.', []],
+    ['apps/site', []],
+  ]);
+  assert.deepEqual(await placeholderFindings({ site: { 'compose.yaml': bad } }), [
+    ['.', []],
+    ['apps/site', [retired('apps/site/compose.yaml')]],
+  ]);
+});
+
+test('an app with no compose file at either place is reported for nothing here', async () => {
+  const { tree, tracked } = webWith({ site: { 'package.json': '{"scripts":{}}' } });
+  const site = ((tree.web as Tree).apps as Tree).site as Tree;
+  delete (site.docker as Tree)['compose.yaml'];
+  const report = await doctorOver(tree, '/ws/web', ALL_TASKS, { '/ws/web': tracked });
+  assert.deepEqual(
+    report.units.map((u) => [u.path, u.findings.filter((f) => !f.requirement)]),
+    [
+      ['.', []],
+      ['apps/site', []],
+    ],
+  );
+});
+
+test('a docker/compose.yaml that cannot be read leaves the compose.yaml beside it to be read, as the verb does', async () => {
+  assert.deepEqual(
+    await placeholderFindings({
+      site: { 'docker/compose.yaml': UNREADABLE, 'compose.yaml': composeWith('V: $PLEXUS_DISPLAY_VERSION') },
+    }),
+    [
+      ['.', []],
+      ['apps/site', [retired('apps/site/compose.yaml')]],
+    ],
+  );
+});
+
+test('what the verb lets through is not reported: a name that merely holds the words, an escaped dollar, a longer name', async () => {
+  const quiet = [
+    '# PLEXUS_DISPLAY_VERSION was dropped',
+    'PLEXUS_DISPLAY_VERSION: "1.0"',
+    'V: $$PLEXUS_DISPLAY_VERSION',
+    'V: $PLEXUS_DISPLAY_VERSION_X',
+  ];
+  for (const line of quiet)
+    assert.deepEqual(
+      await placeholderFindings({ site: line.startsWith('#') ? `${COMPOSE}${line}\n` : composeWith(line) }),
+      [
+        ['.', []],
+        ['apps/site', []],
+      ],
+      line,
+    );
+});
+
+test('what the verb refuses is reported the same, a comment that spells the dollar form included', async () => {
+  const text = `${COMPOSE}# was $\{PLEXUS_DISPLAY_VERSION:-}\n`;
+  assert.deepEqual(await placeholderFindings({ site: text }), [
+    ['.', []],
+    ['apps/site', [retired('apps/site/docker/compose.yaml')]],
+  ]);
+});
+
+test('the one definition tells the spellings compose interpolates from the ones it does not', () => {
+  for (const spelling of [
+    '${PLEXUS_DISPLAY_VERSION}',
+    '${PLEXUS_DISPLAY_VERSION:-}',
+    '${PLEXUS_DISPLAY_VERSION?x}',
+    '$PLEXUS_DISPLAY_VERSION',
+  ])
+    assert.equal(holdsRetiredDisplayVersion(`V: ${spelling}\n`), true, spelling);
+  for (const other of ['$$PLEXUS_DISPLAY_VERSION', '$PLEXUS_DISPLAY_VERSION_X', 'PLEXUS_DISPLAY_VERSION: "1"'])
+    assert.equal(holdsRetiredDisplayVersion(`V: ${other}\n`), false, other);
+});
+
+test('every app is judged on its own file, and no deviation silences the report', async () => {
+  const bad = composeWith('V: ${PLEXUS_DISPLAY_VERSION}');
+  const good = composeWith('V: ${PLEXUS_COMMIT_SHA:-}');
+  const { tree, tracked } = webWith({ one: bad, two: good, three: bad });
+  const web = tree.web as Tree;
+  const silenced = ((web.apps as Tree).three as Tree)['PLEXUS.md'] as string;
+  assert.ok(silenced);
+  (web.apps as Tree).three = {
+    ...((web.apps as Tree).three as Tree),
+    'PLEXUS.md': `---\nprofile: stateless\ndeviations: [${UNCHECKED}]\n---\n\n${reasoned([UNCHECKED])}\n`,
+  };
+  const report = await doctorOver(tree, '/ws/web', ALL_TASKS, { '/ws/web': tracked });
+  assert.deepEqual(
+    report.units.map((u) => [u.path, u.findings.map((f) => [f.requirement, f.problem])]),
+    [
+      ['.', []],
+      ['apps/one', [[undefined, retired('apps/one/docker/compose.yaml')]]],
+      ['apps/site', []],
+      ['apps/three', [[undefined, retired('apps/three/docker/compose.yaml')]]],
+      ['apps/two', []],
+    ],
+  );
+});
+
+test('a third-party app of an operations repo is reported too', async () => {
+  const tree = ws();
+  const id = (((tree.ops as Tree).apps as Tree).id as Tree).docker as Tree;
+  id['compose.yaml'] = `${String(id['compose.yaml'])}\n# $PLEXUS_DISPLAY_VERSION\n`;
+  const report = await doctorOver(tree, '/ws/ops', ALL_TASKS, {
+    '/ws/ops': ['PLEXUS.md', 'apps/id/PLEXUS.md'],
+  });
+  const found = report.units.find((u) => u.path === 'apps/id');
+  assert.deepEqual(
+    found?.findings.filter((f) => f.requirement === undefined).map((f) => f.problem),
+    [retired('apps/id/docker/compose.yaml')],
   );
 });
 
