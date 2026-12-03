@@ -163,7 +163,7 @@ const linesNaming = (log: string, ...texts: string[]) =>
   log.split('\n').filter((l) => !l.startsWith('::add-mask::') && texts.every((t) => l.includes(t)));
 
 for (const [apiStatus, says] of [
-  [404, /not installed/],
+  [404, /is not installed on acme\/web, or may not write to it/],
   [401, /refused/],
 ] as const)
   test(`an App GitHub answers ${apiStatus} fails the job in one line that names the App and the job’s repo`, () => {
@@ -251,4 +251,10 @@ test('a forge that is down fails the job in one line that names the App and the 
   assert.deepEqual(more, [], job.log);
   assert.match(line ?? '', /did not answer/);
   assert.equal(shown(job.log).length, 1, job.log);
+});
+
+test('a changeset job’s App not installed on its repo is told it may not write to it', () => {
+  const job = runJob(['changeset'], { env: FORGE_APP, apiStatus: 404 });
+  assert.equal(job.status, 1, job.log);
+  assert.match(job.log, /is not installed on acme\/web, or may not write to it \(GitHub answered 404/);
 });
