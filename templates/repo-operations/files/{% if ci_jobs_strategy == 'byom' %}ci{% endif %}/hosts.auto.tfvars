@@ -9,11 +9,12 @@ defaults = {
   location               = "fsn1"
   ssh_source_ips         = []
   turbo_cache_overlay    = false
-  connect_server         = false
   overlay_management_url = ""
   # The people who administer a host, [{ name, ssh_keys }], and the names of the project's SSH keys that open it until the first run.
   iam_admins = []
   ssh_keys   = []
+  # A 1Password Connect server of the host's own, which its slots read the CI vault through: every slot of the host, repo and delivery, then holds a token that reads the whole vault, the deploy key included. Whether one set of Connect credentials serves several hosts at once is untried. Its credentials are the item 1password-connect of the vault <owner>-ci-host.
+  connect_server = false
 }
 
 # A host is its name and what it sets differently from the defaults: hosts = { "ci-1" = {}, "ci-2" = { location = "nbg1" } }

@@ -14,9 +14,13 @@
 #   - installs the collections, then runs plexus.ci.playbook on the host.
 #
 # The role is the implementation: the playbook installs the vault's CLI and
-# reads every other secret from the vault itself, the credentials of a Connect
-# server (connect_server) among them. The user-data states the
+# reads every other secret from the vault itself, among them the credentials
+# and the token of a Connect server (connect_server). The user-data states the
 # host and holds no logic.
+#
+# A value is written only where it differs from the role's default, so that a
+# new setting replaces no host: connect_server and the overlay's management
+# server are in the values file when set and absent otherwise.
 #
 # The output carries the one secret, so it is sensitive, and so is the state
 # or plan file of a caller that keeps it. The text is a function of the

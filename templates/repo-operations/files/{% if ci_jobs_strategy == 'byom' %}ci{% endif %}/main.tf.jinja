@@ -13,7 +13,7 @@ provider "hcloud" {}
 
 locals {
   # Each host's own values over the tenant's usual ones.
-  settings = { for name, host in var.hosts : name => merge(var.defaults, host) }
+  settings = { for name, host in var.hosts : name => merge(local.fallbacks, var.defaults, host) }
 }
 
 module "runner_host" {

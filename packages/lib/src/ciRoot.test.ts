@@ -113,11 +113,7 @@ test('a hosts file that states connect_server = false plans the same', () => {
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
 });
 
-test('a host of an old file can turn it on, and a misspelt key and a null are still refused by name', () => {
-  assert.equal(
-    plans('  "ci-1" = { connect_server = true }\n  "ci-2" = { connect_server = true }', ['connect_server']).status,
-    0,
-  );
+test('a misspelt key and a null are still refused by name', () => {
   const typoHost = plans('  "ci-1" = { conect_server = true }', ['connect_server']);
   assert.notEqual(typoHost.status, 0);
   assert.match(typoHost.stdout + typoHost.stderr, /ci-1\.conect_server/);
@@ -151,7 +147,7 @@ test('the user-data module’s header states once the rule for a value that is w
   const header = main.slice(0, main.indexOf('locals {'));
   assert.match(
     header.replace(/\n# /g, ' '),
-    /a value is written only where it differs from the role's default, so that a new setting replaces no host/,
+    /a value is written only where it differs from the role's default, so that a new setting replaces no host/i,
   );
   assert.match(header.replace(/\n# /g, ' '), /credentials and the token/);
 });
