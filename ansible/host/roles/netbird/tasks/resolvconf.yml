@@ -1,0 +1,52 @@
+---
+# The overlay's resolver first, where Debian's resolvconf writes
+# /etc/resolv.conf. NetBird's daemon registers its resolver and the overlay's
+# search domain as the record of its interface; resolvconf writes at most
+# three nameservers, in the order of /etc/resolvconf/interface-order, whose
+# patterns name br*, en*, eth*, wl* and others but not NetBird's interface,
+# which only the last line, *, matches. A provider whose interface brings
+# three or more nameservers therefore cuts the overlay's resolver off, and no
+# overlay name resolves. Ranked first, the resolver answers the overlay's
+# zones and forwards every other name to the nameservers /etc/resolv.conf
+# held when the daemon started; a daemon that stops takes its record with it.
+#
+# resolvconf writes the file where /etc/resolv.conf links to its own, as its
+# package links it on installation; anywhere else, systemd-resolved's stub,
+# NetworkManager's file, a file by hand, nothing here runs. Without
+# interface-order resolvconf takes a built-in list, which the role does not
+# write out, and nothing here runs either.
+#
+# interface-order is a conffile of resolvconf, so the role adds its line
+# above the package's and leaves the rest as it is: an upgrade keeps the
+# file, and where a new version of the package changes it, dpkg asks, and
+# unattended-upgrades holds the package back for a person. A person who takes
+# the package's file drops the line until the next run writes it again.
+- name: Find whether resolvconf writes /etc/resolv.conf
+  ansible.builtin.stat:
+    path: /etc/resolv.conf
+  register: netbird_resolv_conf
+
+- name: Find resolvconf's interface order
+  ansible.builtin.stat:
+    path: /etc/resolvconf/interface-order
+  register: netbird_interface_order
+
+- name: Rank the overlay's resolver first
+  ansible.builtin.blockinfile:
+    path: /etc/resolvconf/interface-order
+    insertbefore: BOF
+    marker: "# {mark} plexus.host.netbird: the overlay's resolver first"
+    block: "{{ netbird_interface }}"
+  when:
+    - netbird_resolv_conf.stat.lnk_source | default('') == '/run/resolvconf/resolv.conf'
+    - netbird_interface_order.stat.exists
+  register: netbird_ranked
+
+# A task, not a handler: a record already registered moves within this run,
+# before the play's next task, and the flush a handler would need here, this
+# early in the play, would run every other role's pending handler with it.
+- name: Have resolvconf write resolv.conf in the new order
+  ansible.builtin.command:
+    cmd: resolvconf -u
+  when: netbird_ranked is changed # noqa: no-handler
+  changed_when: true

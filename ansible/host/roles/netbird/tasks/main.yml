@@ -30,6 +30,11 @@
       };
   when: netbird_unattended_upgrades
 
+# Before the daemon starts, so that a host that joins below registers its
+# resolver into the order already.
+- name: Put the overlay's resolver ahead of the provider's where resolvconf writes resolv.conf
+  ansible.builtin.import_tasks: resolvconf.yml
+
 - name: Enable and start the NetBird daemon
   ansible.builtin.systemd_service:
     name: netbird
