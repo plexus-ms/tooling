@@ -22,8 +22,8 @@ ci_vault:
   # its mail_smtp): the relay's name or address, its port, `starttls` or
   # `tls` (implicit TLS), the relay's user and password, the sender every
   # mail goes from and the one mailbox it goes to. An item that is missing,
-  # lacks a field, leaves one empty or names another mode leaves the host
-  # without mail, which it says in its journal.
+  # lacks a field, leaves one empty, or names a port that is no number or
+  # another mode leaves the host without mail, which it says in its journal.
   - { var: ci_mail_server, item: mail-relay, field: server, optional: true }
   - { var: ci_mail_port, item: mail-relay, field: port, optional: true }
   - { var: ci_mail_mode, item: mail-relay, field: mode, optional: true }

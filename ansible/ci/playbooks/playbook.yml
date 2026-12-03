@@ -62,10 +62,10 @@
 # the day takes their mail, and one failed minting mails nobody
 # (plexus.ci.actions_runners). The host takes no mail over SMTP, since its
 # slots share its loopback. An item that is missing, lacks a field, leaves one
-# empty or names a mode Postfix does not know fails no run: the host is set
-# up, sends no mail, and says so and why in its journal; so does a mail role
-# that fails. A relay that refuses fails no run either; Postfix says so in the
-# journal at each try.
+# empty or names a port that is no number or a mode Postfix does not know
+# fails no run: the host is set up, sends no mail, and says so and why in its
+# journal; so does a mail role that fails. A relay that refuses fails no run
+# either; Postfix says so in the journal at each try.
 #
 # The first play locks the host down: the values are checked before
 # anything changes, then the jobs' user takes the runner image's uid, the
@@ -228,8 +228,9 @@
       tags: [always]
 
     # From the variables, not from the reads, so that one given on the command
-    # line counts. A field that is empty counts as missing; a mode is one the
-    # mail role knows. Anything wrong leaves the host without mail.
+    # line counts. A field that is empty counts as missing; a port is digits,
+    # and a mode one the mail role knows. Anything wrong leaves the host
+    # without mail.
     - name: What is wrong with the mail relay
       ansible.builtin.set_fact:
         ci_mail_wrong: >-
@@ -243,6 +244,10 @@
           {%- set _ = wrong.append('the vault ' ~ ci_owner ~ '-ci-host has no item mail-relay') -%}
           {%- elif lacks | length > 0 -%}
           {%- set _ = wrong.append('the item mail-relay of the vault ' ~ ci_owner ~ '-ci-host lacks ' ~ lacks | join(', ')) -%}
+          {%- endif -%}
+          {%- set port = lookup('ansible.builtin.vars', 'ci_mail_port', default='') | string | trim -%}
+          {%- if port | length > 0 and port is not match('^[0-9]+$') -%}
+          {%- set _ = wrong.append('the item mail-relay names the port ' ~ port ~ ', which is no number') -%}
           {%- endif -%}
           {%- set mode = lookup('ansible.builtin.vars', 'ci_mail_mode', default='') | string | trim -%}
           {%- if mode | length > 0 and mode not in ['starttls', 'tls'] -%}

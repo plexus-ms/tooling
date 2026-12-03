@@ -10,9 +10,10 @@
 # ci-runner-jit writes as an attempt starts and removes once it has minted,
 # tells a minting that failed from a container that failed after it: the
 # second is mailed at once, as every other unit is. It fails towards mailing:
-# a row that is missing or holds no number lets the slot's mail go. Exits 0
-# to mail, 1 to hold back, which systemd counts as no failure of
-# failure-mail@.
+# a row that is missing or holds no number lets the slot's mail go. A failed
+# minting it holds back is mailed only if the slot's ExecStopPost can start
+# ci-runner-cannot-register@<slot>. Exits 0 to mail, 1 to hold back, which
+# systemd counts as no failure of failure-mail@.
 #
 #   ci-runner-mail-hold ci-runner@repo-1.service; echo $?
 unit=${1:?the unit that failed, e.g. ci-runner@repo-1.service}
