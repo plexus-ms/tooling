@@ -215,3 +215,40 @@ test('the calls to the forge’s API see neither the App’s key nor the vault�
     for (const call of api) assert.deepEqual(call.seen, {}, `${args[0]} ${JSON.stringify(Object.keys(env))}`);
   }
 });
+
+/** The lines of a job's log that are no mask. */
+const shown = (log: string) => log.split('\n').filter((l) => l && !l.startsWith('::add-mask::'));
+
+test('the calls to the forge’s API give up after 10 s without a connection and after 30 s without an answer', () => {
+  const job = runJob(['update'], { env: FORGE_APP });
+  assert.equal(job.status, 0, job.log);
+  for (const call of job.calls.filter((c) => c.tool === 'curl')) {
+    assert.match(call.input ?? '', /^connect-timeout = 10$/m);
+    assert.match(call.input ?? '', /^max-time = 30$/m);
+  }
+});
+
+for (const job of ['update', 'deploy'] as const)
+  test(`${job}: a forge that never answers fails the job in one line that names the App and the repo`, () => {
+    const vault = {
+      ...VAULT,
+      'op://acme-ci/deploy-ssh/private key?ssh-format=openssh':
+        '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----',
+    };
+    const run = runJob([job], { env: job === 'update' ? FORGE_APP : CONNECT, vault, apiHangs: true });
+    assert.equal(run.status, 1, run.log);
+    const repo = job === 'update' ? 'acme/web' : 'acme/operations';
+    const [line, ...more] = linesNaming(run.log, CLIENT_ID, repo);
+    assert.deepEqual(more, [], run.log);
+    assert.match(line ?? '', /did not answer/);
+    assert.equal(shown(run.log).filter((l) => !/^the vault /.test(l)).length, 1, run.log);
+  });
+
+test('a forge that is down fails the job in one line that names the App and the repo, with curl itself', () => {
+  const job = runJob(['changeset'], { env: { ...FORGE_APP, GITHUB_API_URL: 'http://127.0.0.1:1' }, realCurl: true });
+  assert.equal(job.status, 1, job.log);
+  const [line, ...more] = linesNaming(job.log, CLIENT_ID, 'acme/web');
+  assert.deepEqual(more, [], job.log);
+  assert.match(line ?? '', /did not answer/);
+  assert.equal(shown(job.log).length, 1, job.log);
+});

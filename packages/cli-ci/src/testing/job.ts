@@ -12,7 +12,8 @@
 //   curl      the forge's API, as curl answers with the config's `fail-with-body`
 //             or `write-out`: a repository's installation, and a token for it
 //             (`ghs_<repo>`, for the repo the request names),
-//             or for every call the status `apiStatus`; a cache server's status
+//             or for every call the status `apiStatus`, or with `apiHangs` no
+//             answer, which curl's own limits end; a cache server's status
 //             request, the status `cacheStatus`, or without one no connection,
 //             as curl fails where nothing listens; a download to a file
 //             (`--output`), which `fake download of <url>` fills; any other
@@ -97,6 +98,14 @@ switch (tool) {
       }
       process.stdout.write(/^write-out = "(.*)"$/m.exec(input)[1].replaceAll('\\\\n', '\\n').replaceAll('%{http_code}', answer));
       break;
+    }
+    if (process.env.FAKE_API_HANGS) {
+      // As curl does with its limits; without them it waits as long as the forge does, longer than the test.
+      if (/^connect-timeout = \\d+$/m.test(input) && /^max-time = (\\d+)$/m.test(input)) {
+        process.stderr.write('curl: (28) Operation timed out after ' + /^max-time = (\\d+)$/m.exec(input)[1] + '000 milliseconds with 0 bytes received\\n');
+        process.exit(28);
+      }
+      require('node:child_process').execFileSync('sleep', ['90']);
     }
     const failed = process.env.FAKE_API_STATUS;
     const [status, body] = failed
@@ -241,6 +250,8 @@ export function runJob(
     /** What gpg says of the signature: `false` for a bad one, a fingerprint for one of another key. */
     gpgSigner?: string | false;
     apiStatus?: number;
+    /** The forge's API never answers: curl times out where it was given its limits, and hangs where not. */
+    apiHangs?: boolean;
     /** The root marker of the job's checkout, PLEXUS.md, which the step runs in; none where absent. */
     marker?: string;
     cacheStatus?: number;
@@ -301,6 +312,7 @@ export function runJob(
           : {}),
       ...(options.netbirdFails ? { FAKE_NETBIRD_FAILS: '1' } : {}),
       ...(options.apiStatus ? { FAKE_API_STATUS: String(options.apiStatus) } : {}),
+      ...(options.apiHangs ? { FAKE_API_HANGS: '1' } : {}),
       ...(options.cacheStatus ? { FAKE_CACHE_STATUS: String(options.cacheStatus) } : {}),
       ...options.env,
     },
