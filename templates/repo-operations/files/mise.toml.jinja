@@ -13,14 +13,14 @@ hk = "latest"
 python = "3.14"
 uv = "latest"
 ansible = { version = "latest", uvx = true }
+{%- if ci_jobs_strategy == 'byom' %}
+terraform = "1" # the runner hosts' root, ci/
+{%- endif %}
 # The plx pins are written with each Plexus version, never by the update bot (§ 1 PLX-Updates);
 # allow_low_downloads only waives npm's young-package heuristics.
 "npm:@plexus-ms/cli" = { version = "{{ _plexus_version }}", allow_low_downloads = true }
 {%- if housekeeping %}
 "npm:@plexus-ms/cli-ci" = { version = "{{ _plexus_version }}", allow_low_downloads = true }
-{%- endif %}
-{%- if ci_jobs_strategy == 'byom' %}
-terraform = "1" # the runner hosts' root, ci/
 {%- endif %}
 
 [hooks]
