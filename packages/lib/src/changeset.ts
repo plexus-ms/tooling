@@ -30,7 +30,10 @@
 // commit, and the next run adds it back. The commit and the push run no hook:
 // a checkout's hooks run the repo's checks, which the job of the pull request
 // runs already. Where the branch's head holds the file as planned, written or
-// absent, nothing is committed or pushed, so a rerun is a no-op there too.
+// absent, nothing is committed, and the head is pushed only where origin's
+// branch, as the checkout last saw it, does not hold it, as after a refused
+// push; so a rerun is a no-op where both hold it. A detached head has no branch
+// to push to: the command refuses it in one line before it writes anything.
 //
 //   plx changeset                             # on a bot branch, in the repo's root
 //   plx changeset --commit                    # and commit and push it
@@ -248,19 +251,29 @@ export async function readChangeset(ctx: Context, dir: string, base: string, bra
 
 /**
  * The steps that commit a planned changeset to the branch checked out in
- * `dir` and push it to the same branch on origin, past the hooks; none where
- * the branch's head holds the file as planned, written or absent. Reads only.
+ * `dir` and push it to the same branch on origin, past the hooks: none where
+ * the branch's head holds the file as planned, written or absent, and origin's
+ * branch holds the head; the push alone where the head holds the file and
+ * origin's branch does not. Reads only; throws on a detached head.
  */
 export async function commitChangeset(ctx: Context, dir: string, changeset: Changeset): Promise<Plan> {
-  const held = await orAbsent(ctx.read('git', ['show', `HEAD:${changeset.path}`], { cwd: dir }));
-  if (held === changeset.content) return [];
+  const branch = (await orAbsent(ctx.read('git', ['symbolic-ref', '-q', '--short', 'HEAD'], { cwd: dir })))?.trim();
+  if (!branch)
+    throw new Error(`plx changeset --commit pushes to the branch checked out, and ${dir} is on a detached head`);
   const git = (args: string[]) => run('git', args, { cwd: dir });
+  const push = git(['push', '--no-verify', '-q', 'origin', 'HEAD']);
+  const held = await orAbsent(ctx.read('git', ['show', `HEAD:${changeset.path}`], { cwd: dir }));
+  if (held === changeset.content) {
+    const upstream = ['merge-base', '--is-ancestor', 'HEAD', `refs/remotes/origin/${branch}`];
+    const pushed = (await orAbsent(ctx.read('git', upstream, { cwd: dir }))) !== undefined;
+    return pushed ? [] : [push];
+  }
   const { name, email } = CHANGESET_AUTHOR;
   const as = ['-c', `user.name=${name}`, '-c', `user.email=${email}`];
   return [
     git(['add', '--all', '--', changeset.path]),
     git([...as, 'commit', '--no-verify', '-q', '-m', 'chore: the changeset the bump owes', '--', changeset.path]),
-    git(['push', '--no-verify', '-q', 'origin', 'HEAD']),
+    push,
   ];
 }
 
