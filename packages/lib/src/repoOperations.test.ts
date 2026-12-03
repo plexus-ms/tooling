@@ -299,6 +299,42 @@ test('a host turns its Connect server on by connect_server, off in the usual val
   assert.match(textOf(result, 'ci/main.tf'), /connect_server\s+= local\.settings\[each\.key\]\.connect_server/);
 });
 
+test('the root’s list of attributes is the module’s inputs and no more', async () => {
+  const root = textOf(await render({ ci_strategy: 'byom' }), 'ci/variables.tf');
+  const listed =
+    /attributes = \[([^\]]*)\]/
+      .exec(root)?.[1]
+      ?.match(/"([^"]+)"/g)
+      ?.map((name) => name.slice(1, -1)) ?? [];
+  const module = readFileSync(
+    join(import.meta.dirname, '../../../terraform/hcloud_ci_runner_host/variables.tf'),
+    'utf8',
+  );
+  const inputs = [...module.matchAll(/^variable "(\w+)"/gm)]
+    .map((m) => m[1] ?? '')
+    .filter((name) => !['name', 'owner', 'plexus_version', 'op_service_account_token'].includes(name));
+  assert.deepEqual([...listed].sort(), inputs.sort());
+});
+
+test('where a tenant decides on connect_server, it says what the host then holds and what is untried', async () => {
+  const result = await render({ ci_strategy: 'byom' });
+  const tfvars = textOf(result, 'ci/hosts.auto.tfvars');
+  const above = /((?:^ {2}#.*\n)+)^ {2}connect_server\s+=/m.exec(tfvars)?.[1] ?? '';
+  assert.match(above, /every slot[^\n]*(repo|delivery)[\s\S]*deploy key/i);
+  assert.match(above, /untried/);
+  const variables = textOf(result, 'ci/variables.tf');
+  assert.match(variables, /connect_server[\s\S]*deploy key[\s\S]*untried/);
+});
+
+test('the root gives an attribute added after a hosts file was born a fallback, by one rule, and never a key that is no attribute', async () => {
+  const result = await render({ ci_strategy: 'byom' });
+  const variables = textOf(result, 'ci/variables.tf');
+  const main = textOf(result, 'ci/main.tf');
+  assert.match(variables, /fallbacks\s+= \{ connect_server = false \}/);
+  assert.match(variables, /byte for byte/);
+  assert.match(main, /merge\(local\.fallbacks, var\.defaults, host\)/);
+});
+
 test('the files hold no secret: the provider’s token and the bootstrap token are pointers, the rest names nothing of a tenant but its answers', async () => {
   const result = await render({ ci_strategy: 'byom' });
   const secrets = textOf(result, 'ci/secrets.env')
