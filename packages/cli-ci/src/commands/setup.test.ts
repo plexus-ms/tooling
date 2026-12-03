@@ -500,3 +500,64 @@ test('a deploy job, and a repo job under --dry-run, ask no cache server', () => 
   assert.deepEqual(asked(dry), []);
   assert.deepEqual(dry.env, {});
 });
+
+/** A run of a workflow of the repo as the forge starts it: its name, its event, and the branch or tag it runs on. */
+const RUN = (workflow: string, ref: string, event = 'workflow_dispatch', type = 'branch') => ({
+  GITHUB_WORKFLOW: workflow,
+  GITHUB_EVENT_NAME: event,
+  GITHUB_REF_NAME: ref,
+  GITHUB_REF_TYPE: type,
+});
+
+for (const job of ['repo', 'deploy'] as const) {
+  test(`${job}: a run of on_push on a branch that deploys nowhere fails in one line naming the branch and the branches that deploy, before anything is read`, () => {
+    const run = runJob([job], { env: { ...CONNECT, ...RUN('on_push', 'feature-x') }, vault: VAULT });
+    assert.equal(run.status, 1, run.log);
+    assert.deepEqual(run.calls, []);
+    assert.match(run.log, /on_push.*feature-x.*main.*develop/);
+    assert.equal(run.log.trim().split('\n').length, 1, run.log);
+    assert.deepEqual([run.output, run.env], [{}, {}]);
+  });
+}
+
+test('a branch named like a property of every object deploys nowhere either', () => {
+  const run = runJob(['repo'], { env: { ...CONNECT, ...RUN('on_push', 'constructor') }, vault: VAULT });
+  assert.equal(run.status, 1, run.log);
+  assert.deepEqual(run.calls, []);
+  assert.match(run.log, /on_push on constructor deploys nowhere/);
+});
+
+for (const tag of ['v1', 'main']) {
+  test(`a run of on_push on the tag ${tag} is refused, and the message says tag`, () => {
+    const run = runJob(['repo'], {
+      env: { ...CONNECT, ...RUN('on_push', tag, 'workflow_dispatch', 'tag') },
+      vault: VAULT,
+    });
+    assert.equal(run.status, 1, run.log);
+    assert.deepEqual(run.calls, []);
+    assert.match(run.log, new RegExp(`on_push on tag ${tag} deploys nowhere`));
+    assert.equal(run.log.trim().split('\n').length, 1, run.log);
+  });
+}
+
+for (const [branch, event] of [
+  ['main', 'push'],
+  ['develop', 'push'],
+  ['main', 'workflow_dispatch'],
+  ['develop', 'workflow_dispatch'],
+]) {
+  test(`a run of on_push on ${branch} by ${event} is not refused`, () => {
+    const run = runJob(['repo'], { env: { ...CONNECT, ...RUN('on_push', branch, event) }, vault: VAULT });
+    assert.equal(run.status, 0, run.log);
+  });
+}
+
+for (const [workflow, event] of [
+  ['on_commit', 'push'],
+  ['on_pr', 'pull_request'],
+]) {
+  test(`a run of ${workflow} on a branch that deploys nowhere is not refused`, () => {
+    const run = runJob(['repo'], { env: { ...CONNECT, ...RUN(workflow, 'feature-x', event) }, vault: VAULT });
+    assert.equal(run.status, 0, run.log);
+  });
+}

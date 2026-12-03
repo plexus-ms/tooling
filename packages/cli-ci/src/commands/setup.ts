@@ -7,7 +7,11 @@
 // which is on the overlay already and whose repo slots carry their host's
 // cache servers. In order:
 //
-//   1. Read from the vault `<owner>-ci` what the job needs, every read through
+//   1. Refuse, before anything is read, a run of the workflow on_push (the
+//      forge's GITHUB_WORKFLOW) on a branch that deploys nowhere, or on a tag,
+//      as a run started by hand can be: the command fails in one line naming
+//      the branch and the branches that deploy.
+//   2. Read from the vault `<owner>-ci` what the job needs, every read through
 //      the one function of core/vault.ts, which reaches the vault through the
 //      runner's Connect server where the runner carries one and with the
 //      service account otherwise, and masks each secret in the log as it
@@ -22,27 +26,27 @@
 //                 netbird`, also netbird/setup-key
 //      A key pasted into a one-line field gets its lines back, and each of
 //      them is masked as it is restored.
-//   2. deploy: mint a token of the tenant's GitHub App that may read the
+//   3. deploy: mint a token of the tenant's GitHub App that may read the
 //      operations repo (`--operations-repo`, default `operations`) and
 //      nothing else, and mask it. The App's key never leaves this process.
 //      Where GitHub refuses the App (401) or finds it not installed on the
 //      operations repo (404), the job fails in one line naming the App's
 //      client ID and the repo.
-//   3. Say how the vault was read.
-//   4. repo: log the job in to the forge's image registry with its own token
+//   4. Say how the vault was read.
+//   5. repo: log the job in to the forge's image registry with its own token
 //      (GITHUB_TOKEN as GITHUB_ACTOR), in a Docker config of the job's own
 //      under RUNNER_TEMP, which buildx reads; with
 //      `--private-packages`, to the forge's package registry too, in a
 //      user-level npmrc there. Each file is 0600 in a directory 0700.
 //      deploy: start an SSH agent on a socket under RUNNER_TEMP and add the
 //      deploy key.
-//   5. On a forge runner, where step 1 read a setup key: join the overlay as
+//   6. On a forge runner, where step 2 read a setup key: join the overlay as
 //      an ephemeral peer named `ci-<run id>-<job>`, and wait until the cache
 //      host resolves (repo) or the network map names a peer (deploy, whose
 //      key reaches the app hosts and not the cache host). A repo job that
 //      cannot join goes on without the remote cache and warns on the run; a
 //      deploy job fails.
-//   6. repo: find the trusted cache server turbow would use for build, e2e and
+//   7. repo: find the trusted cache server turbow would use for build, e2e and
 //      publish (PLX_TURBO_TRUSTED, else port 8586 of the cache host, which a
 //      forge runner reaches only where it joined) and ask it once, with the
 //      trusted token, as turbow does. Where none is named, the forge runner
@@ -53,17 +57,17 @@
 //      image is made from. Asked once, so that every step keeps one answer.
 //      Where the server answers, or is named without a token (which turbow
 //      fails the verb for), nothing is handed and turbow works as ever.
-//   7. Hand later steps what they need. As outputs of the step:
+//   8. Hand later steps what they need. As outputs of the step:
 //        repo     server-actions-key, for the build and publish steps alone
 //        deploy   operations-token, for the checkout of the operations repo
 //        both     joined=true, where the job joined the overlay
 //      As variables of the job (GITHUB_ENV): DOCKER_CONFIG and, with private
 //      packages, NPM_CONFIG_USERCONFIG; PLX_TURBO_SHARED_TOKEN and
-//      PLX_TURBO_TRUSTED_TOKEN where step 1 read them; SSH_AUTH_SOCK. No
+//      PLX_TURBO_TRUSTED_TOKEN where step 2 read them; SSH_AUTH_SOCK. No
 //      secret of the vault is a variable of the job but the two cache tokens.
 //
 // Under --dry-run it reads and masks, calls no API, and writes and starts
-// nothing. Exit code 1 where a read, the token or a deploy job's join fails.
+// nothing. Exit code 1 where that refusal, a read, the token or a deploy job's join fails.
 //
 //   plx-ci setup repo --overlay netbird --private-packages
 //   plx-ci setup deploy --overlay netbird
