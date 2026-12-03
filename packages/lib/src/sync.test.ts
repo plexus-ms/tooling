@@ -8,11 +8,11 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { type Answers, readTree, render } from '@plexus-ms/cli-template';
 import { planSync, type Source } from './index.ts';
-import { type RenderTemplates, resolvedAnswers } from './sync.ts';
+import { type RenderTemplates, resolvedAnswers, type Templates } from './sync.ts';
 import { templatesRoot } from './templatesRoot.ts';
 import { CURRENT, REUSED, templatesBefore } from './testing/before.ts';
 import { renderAt } from './testing/bundled.ts';
-import { quietContext, repoWith, scratchDir, templatesAt, text } from './testing/siteRepo.ts';
+import { git, quietContext, repoWith, scratchDir, templatesAt, text, write } from './testing/siteRepo.ts';
 
 const scratch = scratchDir('sync');
 after(scratch.remove);
@@ -244,9 +244,9 @@ test('planSync conflicts where the merge would leave a TOML file with a key that
 
 /** The templates below `root` rendered as a version's plx renders them, with the variables of this workspace's version. */
 const renderFrom =
-  (root: string): RenderTemplates =>
+  (root: string, version = CURRENT): RenderTemplates =>
   async (names, answers) => {
-    const result = renderAt(await Promise.all(names.map((n) => readTree(join(root, n)))), answers);
+    const result = renderAt(await Promise.all(names.map((n) => readTree(join(root, n)))), answers, version);
     return {
       rendered: { tree: result.tree, policies: result.files, answers: result.answers },
       errors: result.errors.map((e) => e.message),
@@ -296,6 +296,43 @@ test('planSync conflicts in mise.toml where repo-operations starts to pin terraf
     /^=======\n(?:.*\n)*terraform = /m,
     "the template's pin between them, on the new render's side",
   );
+});
+
+test('a repo that kept its own terraform line at the crossing after 0.134.1 takes the next version with mise.toml clean', async () => {
+  const into = scratch.fresh('before');
+  mkdirSync(into);
+  // The pins of 0.134.1 left as they were, so that the crossing moves them as a real one does.
+  const before = templatesBefore(into, REUSED, REUSED);
+  const answers = { tenant: 'acme', ci_strategy: 'on-prem' };
+  const old = await renderFrom(before)(['repo-operations'], answers);
+  const files = Object.fromEntries(
+    [...(old.rendered?.tree ?? [])].map(([path, entry]) => [path, Buffer.from(entry.bytes).toString()]),
+  );
+  const ours = 'terraform = "1.9.8" # ours';
+  files['mise.toml'] = files['mise.toml']?.replace('node = "24"\n', `node = "24"\n${ours}\n`) ?? '';
+  files['PLEXUS.md'] = marker(`version: ${REUSED}\ntemplates: [repo-operations]\ntenant: acme\nci_strategy: on-prem\n`);
+  const repo = repoWith(scratch.fresh('repo'), files);
+  const site: Source = { templates: ['repo-operations'], answers };
+  const cross = async (from: Templates, to: Templates) => {
+    const plan = await planSync(quietContext(), repo, { old: from, new: to }, [{ dir: '.', old: site, new: site }]);
+    await plan.perform();
+    return plan.sites[0]?.report.find((e) => e.path === 'mise.toml')?.outcome;
+  };
+  const here = { root: templatesRoot(), render: renderFrom(templatesRoot()) };
+  assert.equal(await cross({ root: before, render: renderFrom(before) }, here), 'conflicted');
+  // Resolved as a person who keeps the repo's own pin does: the new render's side, without the template's terraform.
+  const resolved = text(repo, 'mise.toml')
+    .replace(/^<<<<<<< current\n(?:.*\n)*?=======\n((?:.*\n)*?)>>>>>>> new render\n/gm, '$1')
+    .replace(/^terraform = (?!"1\.9\.8").*\n/m, '');
+  assert.deepEqual(resolved.match(/^terraform = .*$/gm), [ours]);
+  write(repo, { 'mise.toml': resolved });
+  git(repo, 'commit', '-qam', 'resolved');
+  const next = { root: templatesRoot(), render: renderFrom(templatesRoot(), '0.999.0') };
+  const outcome = await cross(here, next);
+  const mise = text(repo, 'mise.toml');
+  assert.equal(outcome, 'clean', mise);
+  assert.match(mise, /^"npm:@plexus-ms\/cli" = \{ version = "0\.999\.0"/m);
+  assert.deepEqual(mise.match(/^terraform = .*$/gm), [ours]);
 });
 
 test('planSync renders each side with the variables its templates carry, in this process', async () => {
