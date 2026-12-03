@@ -43,7 +43,8 @@ export const DEFAULT_ENVIRONMENT = 'production';
 export function environmentOf(event: string, ref: string, given = ''): string {
   if (given) return given;
   if (event !== 'push' && event !== 'workflow_dispatch') return '';
-  return ENVIRONMENT_BRANCHES[ref] ?? '';
+  // Own keys only: a branch can be named constructor or toString.
+  return Object.hasOwn(ENVIRONMENT_BRANCHES, ref) ? (ENVIRONMENT_BRANCHES[ref] ?? '') : '';
 }
 
 /** The branches that deploy, each into its environment: the rule `environmentOf` applies, and the list a refusal names. */

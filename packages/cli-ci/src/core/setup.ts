@@ -53,10 +53,11 @@ const cacheHostOf = (env: NodeJS.ProcessEnv): string | undefined => env.PLX_TURB
  */
 function refuseOnPushWithoutEnvironment(env: NodeJS.ProcessEnv): void {
   if (env.GITHUB_WORKFLOW !== 'on_push') return;
-  const branch = env.GITHUB_REF_NAME ?? '';
-  if (environmentOf(env.GITHUB_EVENT_NAME ?? '', branch)) return;
+  const ref = env.GITHUB_REF_NAME ?? '';
+  const tag = env.GITHUB_REF_TYPE === 'tag';
+  if (!tag && environmentOf(env.GITHUB_EVENT_NAME ?? '', ref)) return;
   throw new Error(
-    `on_push on ${branch || 'a ref that is no branch'} deploys nowhere: only ${Object.keys(ENVIRONMENT_BRANCHES).join(' and ')} deploy; run on_push there`,
+    `on_push on ${tag ? 'tag ' : ''}${ref} deploys nowhere: only the branches ${Object.keys(ENVIRONMENT_BRANCHES).join(' and ')} deploy; run on_push there`,
   );
 }
 
