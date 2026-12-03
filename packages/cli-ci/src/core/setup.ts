@@ -188,15 +188,16 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
       variables.DOCKER_CONFIG = docker;
     }
   } else if (permissions) {
+    // plx update asks the forge for the versions and opens its pull request with gh; found or installed before the
+    // token is minted, so that a runner that cannot have it fails before any token exists.
+    const gh = options.job === 'update' ? await ghOf(ctx, env, temp) : undefined;
+    if (gh) paths.push(gh);
     const app = forgeApp ?? (await appOf(ctx, vault, vaultName));
     const token = await mint(ctx, env, { owner, repo, permissions, ...app });
     if (token) outputs['app-token'] = token;
     else
       ctx.say(`[dry-run] a token of the tenant’s App for ${repository}: ${Object.keys(permissions).join(', ')} write`);
     if (forgeApp) ctx.say('the tenant’s GitHub App, from the variable GH_CLIENT_ID and the secret GH_PRIVATE_KEY');
-    // plx update asks the forge for the versions and opens its pull request with gh.
-    const gh = options.job === 'update' ? await ghOf(ctx, env, temp) : undefined;
-    if (gh) paths.push(gh);
   } else {
     if (!vault) throw new Error('a deploy job reads the vault');
     const sshKey = keyLines(ctx, await vault.read(`op://${vaultName}/deploy-ssh/private key?ssh-format=openssh`));

@@ -74,10 +74,14 @@
 //        update     github-app/private-key
 //      A key pasted into a one-line field gets its lines back, and each of
 //      them is masked as it is restored.
-//   5. Mint a token of the tenant's GitHub App, masked, for one repo with the
-//      permissions the job needs, and nothing else; the App's key never leaves
-//      this process: the calls to the forge's API are handed the JWT on stdin
-//      and run without the App's key and the vault's credentials.
+//   5. update: where the runner has no `gh`, which plx update asks the forge
+//      with, install the pinned version with mise (core/gh.ts), before any
+//      token is minted; a runner without mise either fails in one line.
+//      Then mint a token of the tenant's GitHub App, masked, for one repo
+//      with the permissions the job needs, and nothing else; the App's key
+//      never leaves this process: the calls to the forge's API are handed the
+//      JWT on stdin and run without the App's key and the vault's
+//      credentials.
 //        deploy     the operations repo (`--operations-repo`, default
 //                   `operations`), contents read; none in the operations
 //                   repo itself, whose checkout holds the inventory
@@ -87,9 +91,7 @@
 //      Each call waits 10 s for a connection and 30 s for its answer. Where
 //      GitHub refuses the App (401), finds it not installed on the repo
 //      (404), or does not answer, the job fails in one line naming the App's
-//      client ID and the repo. update: where the runner has no `gh`, which plx update asks
-//      the forge with, install the pinned version with mise (core/gh.ts); a
-//      runner without mise either fails in one line.
+//      client ID and the repo.
 //   6. Say where the App's credentials or the vault were read.
 //   7. Log in, each file 0600 in a directory 0700 under RUNNER_TEMP:
 //        repo       publishing images: to the forge's image registry with the
