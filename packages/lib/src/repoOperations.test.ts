@@ -157,7 +157,7 @@ test('the marker says the version is its own, and the pin follows it', async () 
 });
 
 /** The workflows an operations repo's template renders in full, whose header names the package that carries it. */
-const IN_FULL = ['.github/workflows/on_commit.yml', '.github/workflows/on_pr.yml'];
+const IN_FULL = ['.github/workflows/on_commit.yml', '.github/workflows/on_pr.yml', '.github/workflows/deploy.yml'];
 
 test('a generated file says its template lives in tooling, and a workflow rendered in full names the package that carries it', async () => {
   const lines = generatedFrom(await render({ infrastructure: true, ci_strategy: 'byom' }));

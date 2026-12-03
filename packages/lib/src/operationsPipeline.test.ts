@@ -112,3 +112,41 @@ test('the repo pins plx-ci beside plx at the Plexus version, whether it mounts t
       );
   }
 });
+
+test('deploy.yml holds one job and no matrix, and runs on a delivery slot under byom', async () => {
+  for (const ci_strategy of ['github', 'byom']) {
+    const { workflow } = (await operations({ ci_strategy })).deploy;
+    assert.deepEqual(Object.keys(workflow.jobs), ['deploy']);
+    const job = workflow.jobs.deploy;
+    assert.equal(job?.uses, undefined);
+    assert.equal(job?.needs, undefined);
+    assert.equal(job?.strategy, undefined);
+    assert.equal(job?.['runs-on'], runner(ci_strategy, 'ci-delivery'));
+  }
+});
+
+test('deploy.yml keeps its triggers and its permissions, and can be started by hand', async () => {
+  const { workflow } = (await operations()).deploy;
+  assert.deepEqual(Object.keys(workflow.on), ['push', 'workflow_dispatch']);
+  assert.deepEqual(workflow.on.push, { branches: ['main'], paths: ['apps/**'] });
+  assert.deepEqual(workflow.permissions, { contents: 'read' });
+  assert.equal(workflow.jobs.deploy?.permissions, undefined);
+});
+
+/** The version the render of the next tests is at. */
+const VERSION = '7.8.9';
+
+test('setup of the job deploy follows the checkout, runs in its root, and alone is handed the service account token', async () => {
+  const { workflow } = (await operations()).deploy;
+  const steps = workflow.jobs.deploy?.steps ?? [];
+  assert.match(steps[0]?.uses ?? '', /^actions\/checkout@/);
+  const setup = steps.find((step) => step.id === 'setup');
+  assert.equal(setup?.['working-directory'], undefined);
+  assert.deepEqual(setup?.env, { OP_SERVICE_ACCOUNT_TOKEN: '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}' });
+  for (const step of steps) if (step !== setup) assert.equal(step.env?.OP_SERVICE_ACCOUNT_TOKEN, undefined, what(step));
+  assert.equal(
+    (await operations()).on_commit.text.includes('OP_SERVICE_ACCOUNT_TOKEN'),
+    false,
+    'the test job reads no vault',
+  );
+});
