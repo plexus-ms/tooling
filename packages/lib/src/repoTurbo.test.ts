@@ -181,12 +181,12 @@ test('the marker says the version is its own, and the pin follows it', async () 
   assert.doesNotMatch(marker, /is its `plx` pin/);
 });
 
-test('a generated file says its template lives in tooling, and an app repo’s workflow names the package that carries it', async () => {
+test('a generated file says its template lives in tooling, and a workflow names the package that carries it', async () => {
   for (const publishes_packages of [false, true]) {
     const lines = generatedFrom(await render({ ci_strategy: 'byom', publishes_packages }));
     assert.ok(lines.length > 0);
     for (const [path, line] of lines)
-      if (!publishes_packages && path.startsWith('.github/workflows/'))
+      if (path.startsWith('.github/workflows/'))
         assert.equal(
           line,
           '# Generated from templates/repo-turbo of @plexus-ms/cli: edit the template, never this file.',
