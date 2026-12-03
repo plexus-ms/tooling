@@ -74,6 +74,8 @@ test('on_commit and on_pr each hold one job in full: checkout, mise, setup, then
         `${name} ${JSON.stringify(answers)}`,
       );
       assert.equal(jobs.repo?.steps?.[2]?.id, undefined, name);
+      // The action's own cache is for the forge's runners; a slot keeps its own.
+      assert.deepEqual(jobs.repo?.steps?.[1]?.with, { cache: "${{ runner.environment == 'github-hosted' }}" }, name);
       // Setup is handed the job's own token and nothing of the vault: a repo that publishes nothing and names no
       // cache host reads none.
       assert.deepEqual(jobs.repo?.steps?.[2]?.env, { GITHUB_TOKEN: '${{ github.token }}' }, name);
@@ -152,12 +154,14 @@ test('the job deploy is the checkout, mise without an install, the install of pl
         'jdx/mise-action',
         `mise use -g node@24 ${tool('cli')} ${tool('cli-ci')}`,
         `plx-ci setup deploy --overlay ${answers.ci_overlay}`,
-        "plx ${{ inputs.dry_run && '-n' || '' }} deploy --environment production",
+        'plx deploy --environment production',
         ...leave,
       ],
       JSON.stringify(answers),
     );
     assert.equal(deploy?.steps?.[3]?.id, 'setup');
+    // The input reaches the tool through the environment, where plx reads it by its value: a push has none.
+    assert.deepEqual(deploy?.steps?.[4]?.env, { PLX_DRY_RUN: '${{ inputs.dry_run }}' });
   }
 });
 
@@ -211,7 +215,7 @@ test('a job that may join the overlay leaves it last, and a repo with no overlay
   for (const name of NAMES) assert.doesNotMatch(none[name].text, /netbird/, name);
 });
 
-test('started by hand, deploy.yml can be run dry: one boolean input, off by default, which makes the verb `plx -n deploy`', async () => {
+test('started by hand, deploy.yml can be run dry: one boolean input, off by default, which the verb reads as PLX_DRY_RUN', async () => {
   const { workflow } = (await operations()).deploy;
   assert.deepEqual(workflow.on.workflow_dispatch, {
     inputs: {
@@ -235,7 +239,7 @@ test('a step of an operations repo’s workflows is one command or one pinned ac
       '${{ runner.temp }}',
       '${{ github.token }}',
       '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}',
-      "${{ inputs.dry_run && '-n' || '' }}",
+      '${{ inputs.dry_run }}',
       "${{ always() && steps.setup.outputs.joined == 'true' }}",
     ]);
   for (const answers of SHAPES) {
@@ -246,7 +250,19 @@ test('a step of an operations repo’s workflows is one command or one pinned ac
       for (const job of Object.values(workflows[name].workflow.jobs))
         for (const step of job.steps ?? [])
           if (step.run && step.run !== 'sudo netbird down || true')
-            assert.doesNotMatch(step.run.replace(/\$\{\{.*?\}\}/g, ''), /[\n;|&$`<>]/, `${name}: ${step.run}`);
+            assert.doesNotMatch(step.run, /[\n;|&$`<>]/, `${name}: ${step.run}`);
     }
   }
+});
+
+test('the job deploy starts as an app repo’s does: the same env, checkout, mise step and install step', async () => {
+  const app = await renderBundled(['repo-turbo'], { tenant: 'acme' });
+  const push = (parse(textOf(app, '.github/workflows/on_push.yml')) as Workflow).jobs.deploy;
+  const mine = (await operations()).deploy.workflow.jobs.deploy;
+  assert.deepEqual(mine?.env, push?.env);
+  assert.deepEqual(mine?.steps?.slice(0, 3), push?.steps?.slice(0, 3));
+});
+
+test('the header of deploy.yml names the push to main and the start by hand', async () => {
+  assert.match((await operations()).deploy.text, /^# .*started by hand, where it can be run dry/m);
 });

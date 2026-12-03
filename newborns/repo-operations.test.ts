@@ -581,21 +581,21 @@ test('the job deploy of a newborn operations repo deploys two third-party apps t
   assert.deepEqual(handedOn(files.GITHUB_OUTPUT), {}, 'it mints no token for another repo');
   assert.match(jobEnv.SSH_AUTH_SOCK ?? '', /ssh-agent\.sock$/);
 
-  /** The verb step of the workflow, with its dry-run expression given the value of the run. */
-  const verb = (dry: boolean): string[] => {
+  /** The verb step of the workflow, run as the forge runs it: its command, and its environment with the input `dry_run` given as `input`. */
+  const verb = async (input: string) => {
     const step = steps.find((s) => /\bdeploy --environment production$/.test(s.run ?? ''));
     assert.ok(step?.run, 'the workflow has the verb step');
-    return step.run
-      .replace("${{ inputs.dry_run && '-n' || '' }}", dry ? '-n' : '')
-      .split(' ')
-      .filter(Boolean);
+    const env = Object.fromEntries(
+      Object.entries(step.env ?? {}).map(([name, value]) => [name, value.replace('${{ inputs.dry_run }}', input)]),
+    );
+    return tryRun('mise', ['exec', '--', ...step.run.split(' ')], dir, { ...jobEnv, ...env });
   };
   const blocks = (output: string) =>
     [...output.matchAll(/^── (\w+) → (\S+) ──$/gm)].map((m) => `${m[1]} → ${m[2]}`).sort();
   const lines = (output: string) => output.trim().split('\n').slice(-2);
 
   // The dry run: both apps shown, no host reached.
-  const dry = await tryRun('mise', ['exec', '--', ...verb(true)], dir, jobEnv);
+  const dry = await verb('true');
   assert.ok(dry.ok, dry.output);
   assert.deepEqual(blocks(dry.output), [
     'broken → ssh://deploy@broken.example.internal',
@@ -608,21 +608,25 @@ test('the job deploy of a newborn operations repo deploys two third-party apps t
     '✓ good: as pinned in its compose.yaml',
   ]);
 
-  // The run: one block and one last line per app; the app that cannot pull fails and the other is deployed.
-  const real = await tryRun('mise', ['exec', '--', ...verb(false)], dir, jobEnv);
-  assert.equal(real.ok, false, real.output);
-  assert.deepEqual(blocks(real.output), [
-    'broken → ssh://deploy@broken.example.internal',
-    'good → ssh://deploy@good.example.internal',
-  ]);
-  const [failed = '', deployed = ''] = lines(real.output);
-  assert.match(failed, /^✗ broken: .*pull/);
-  assert.equal(deployed, '✓ good: docker.io/acme/good:1.2.3');
-  assert.equal(
-    readFileSync(join(fleet, APPS.good, 'stacks', 'good', '.running'), 'utf8').trim(),
-    'docker.io/acme/good:1.2.3',
-  );
-  assert.equal(existsSync(join(fleet, APPS.broken, 'stacks', 'broken', '.running')), false);
+  // The run, with the input empty as on a push and false as on a manual start: one block and one last line per app; the
+  // app that cannot pull fails and the other is deployed.
+  for (const input of ['', 'false']) {
+    const real = await verb(input);
+    assert.equal(real.ok, false, `${input}: ${real.output}`);
+    assert.deepEqual(blocks(real.output), [
+      'broken → ssh://deploy@broken.example.internal',
+      'good → ssh://deploy@good.example.internal',
+    ]);
+    const [failed = '', deployed = ''] = lines(real.output);
+    assert.match(failed, /^✗ broken: .*pull/);
+    assert.equal(deployed, '✓ good: docker.io/acme/good:1.2.3');
+    assert.equal(
+      readFileSync(join(fleet, APPS.good, 'stacks', 'good', '.running'), 'utf8').trim(),
+      'docker.io/acme/good:1.2.3',
+    );
+    assert.equal(existsSync(join(fleet, APPS.broken, 'stacks', 'broken', '.running')), false);
+    assert.ok(existsSync(join(logs, 'hosts')), `${input}: a run that is not dry reaches the hosts`);
+  }
   // Every call to a host carried the agent the setup step handed on.
   for (const socket of readFileSync(join(logs, 'sockets'), 'utf8').trim().split('\n'))
     assert.match(socket, /ssh-agent\.sock$/);
