@@ -69,7 +69,7 @@ test('its steps are the checkout, mise, the setup of the job, the checkout with 
     );
     for (const step of steps) {
       assert.equal(step.if, undefined, `${kind}: ${step.uses ?? step.run}`);
-      if (step.uses) assert.match(step.uses, /^[\w.-]+\/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, kind);
+      if (step.uses) assert.match(step.uses, /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/, kind);
     }
   }
 });
