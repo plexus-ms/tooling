@@ -627,3 +627,44 @@ test('the job deploy of a newborn operations repo deploys two third-party apps t
   for (const socket of readFileSync(join(logs, 'sockets'), 'utf8').trim().split('\n'))
     assert.match(socket, /ssh-agent\.sock$/);
 });
+
+test('the job repo of a newborn operations repo runs its steps: setup reads nothing of the vault and the forge, and test passes', async () => {
+  const env = { ANSIBLE_COLLECTIONS_PATH: join(here, 'collections') };
+  const dir = await born(join(here, 'test-job'), ['repo-operations', 'updates'], { tenant: 'acme' }, env);
+  const root = join(here, 'test-run');
+  const bin = runnerTools(root);
+  const temp = join(root, 'runner');
+  mkdirSync(temp, { recursive: true });
+  const job = {
+    ...env,
+    GITHUB_ACTIONS: 'true',
+    GITHUB_WORKFLOW: 'on_pr',
+    GITHUB_REPOSITORY: 'acme/operations',
+    GITHUB_REPOSITORY_OWNER: 'acme',
+    GITHUB_ACTOR: 'a-maintainer',
+    GITHUB_RUN_ID: '41',
+    GITHUB_EVENT_NAME: 'pull_request',
+    GITHUB_TOKEN: 'a-job-token',
+    GITHUB_OUTPUT: join(temp, 'output'),
+    GITHUB_ENV: join(temp, 'env'),
+    GITHUB_PATH: join(temp, 'path'),
+    RUNNER_TEMP: temp,
+    RUNNER_ENVIRONMENT: 'self-hosted',
+    LOGS: join(root, 'logs'),
+    PATH: `${bin}:${process.env.PATH}`,
+  };
+  for (const name of ['on_commit', 'on_pr']) {
+    const workflow = parse(readFileSync(join(dir, '.github', 'workflows', `${name}.yml`), 'utf8'));
+    const commands = (workflow.jobs.repo.steps as DeployStep[])
+      .filter((step) => !step.uses)
+      .map((step) => step.run ?? '');
+    assert.deepEqual(commands, ['plx-ci setup repo --publishes nothing', 'mise run test'], name);
+    for (const command of commands) {
+      const ran = await tryRun('mise', ['exec', '--', ...command.split(' ')], dir, job);
+      assert.ok(ran.ok, `${name}: ${command}\n${ran.output}`);
+    }
+  }
+  // Nothing was read from the vault, and nothing asked of the forge.
+  assert.equal(existsSync(join(root, 'logs', 'op')), false);
+  assert.equal(existsSync(join(root, 'logs', 'curl')), false);
+});
