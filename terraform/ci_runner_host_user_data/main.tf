@@ -14,7 +14,8 @@
 #   - installs the collections, then runs plexus.ci.playbook on the host.
 #
 # The role is the implementation: the playbook installs the vault's CLI and
-# reads every other secret from the vault itself. The user-data states the
+# reads every other secret from the vault itself, the credentials of a Connect
+# server (connect_server) among them. The user-data states the
 # host and holds no logic.
 #
 # The output carries the one secret, so it is sensitive, and so is the state
@@ -30,5 +31,8 @@ locals {
       turbo_cache_overlay   = var.turbo_cache_overlay
     },
     var.overlay_management_url == "" ? {} : { netbird_management_url = var.overlay_management_url },
+    # Named only when on, so that the text of a host without a Connect server
+    # is what it always was: a changed user-data is a new machine.
+    var.connect_server ? { actions_runners_connect = true } : {},
   )
 }

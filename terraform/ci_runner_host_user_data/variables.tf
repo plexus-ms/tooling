@@ -54,6 +54,12 @@ variable "turbo_cache_overlay" {
   default     = false
 }
 
+variable "connect_server" {
+  description = "Whether the host runs a 1Password Connect server of its own, which its slots read the vault <owner>-ci through. The playbook reads the credentials and the token from the item 1password-connect of the vault <owner>-ci-host. With it, a slot's token reads everything the Connect server's vault holds, the deploy key too."
+  type        = bool
+  default     = false
+}
+
 variable "overlay_management_url" {
   description = "The overlay's management server, where it is not NetBird's own; empty leaves the role's default."
   type        = string
