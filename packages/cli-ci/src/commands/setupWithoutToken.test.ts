@@ -32,7 +32,7 @@ test('a job with no token hands no key and no cache token, and joins no overlay'
   const job = runJob(['repo', '--overlay', 'netbird'], { env: FORK, vault: VAULT });
   assert.equal(job.status, 0, job.log);
   assert.deepEqual(job.output, {});
-  assert.ok(!job.log.includes('::add-mask::'), 'there is nothing to mask');
+  assert.equal(job.log.match(/::add-mask::/g)?.length, 1, 'the registry login’s alone is masked');
   assert.ok(!job.calls.some((c) => ['netbird', 'apt-get', 'curl'].includes(c.tool)), 'no overlay, no download');
   for (const name of Object.keys(job.env)) assert.ok(!/TOKEN/.test(name), name);
 });

@@ -33,18 +33,24 @@ export function mask(ctx: Context, value: string): void {
   for (const line of value.split('\n').map((l) => l.trim())) if (line) ctx.io.stdout.write(`::add-mask::${line}\n`);
 }
 
+/** How this runner reaches the vault, or undefined where it carries no credential for it, which only a job without secrets does. */
+export function vaultAccess(env: NodeJS.ProcessEnv = process.env): VaultAccess | undefined {
+  if (CONNECT.every((name) => env[name])) return 'connect';
+  return env.OP_SERVICE_ACCOUNT_TOKEN ? 'service account' : undefined;
+}
+
 /** The vault as this runner reaches it; an error naming both ways where it reaches it neither way. */
 export function vaultOf(ctx: Context, env: NodeJS.ProcessEnv = process.env): Vault {
-  const connect = CONNECT.every((name) => env[name]);
-  if (!connect && !env.OP_SERVICE_ACCOUNT_TOKEN)
+  const access = vaultAccess(env);
+  if (!access)
     throw new Error(
       'the job cannot read the vault: the runner carries no Connect server (OP_CONNECT_HOST and OP_CONNECT_TOKEN), and the step was handed no OP_SERVICE_ACCOUNT_TOKEN',
     );
   const opEnv = { ...env };
-  if (connect) delete opEnv.OP_SERVICE_ACCOUNT_TOKEN;
+  if (access === 'connect') delete opEnv.OP_SERVICE_ACCOUNT_TOKEN;
   else for (const name of CONNECT) delete opEnv[name];
   return {
-    access: connect ? 'connect' : 'service account',
+    access,
     read: async (ref, { secret = true } = {}) => {
       const value = (await ctx.read('op', ['read', ref], { env: opEnv })).replace(/\n$/, '');
       if (secret) mask(ctx, value);

@@ -13,7 +13,7 @@ import {
   write,
 } from '@plexus-ms/lib';
 import { need, ownerOf } from '../commands/shared.ts';
-import { mask, vaultOf } from './vault.ts';
+import { mask, type Vault, vaultAccess, vaultOf } from './vault.ts';
 
 export const JOBS = ['repo', 'deploy'] as const;
 export type Job = (typeof JOBS)[number];
@@ -61,6 +61,31 @@ function refuseOnPushWithoutEnvironment(env: NodeJS.ProcessEnv): void {
   );
 }
 
+/**
+ * The vault this job reads, or undefined where it reads none: a repo job handed
+ * no credential for it, as the job of a pull request from a fork is, since the
+ * forge gives such a job no secrets. It says so in one line and goes on with
+ * what needs none: the logins are the job's own token's, and without the key
+ * and the cache tokens the verbs run with a key of Next's own making and
+ * without the remote cache. A deploy job cannot deploy without the vault, and
+ * a run of on_push publishes images of the repo's one key (§ 3.8): both fail
+ * here, in a line that names the credentials missing.
+ */
+function vaultFor(ctx: Context, options: SetupOptions, env: NodeJS.ProcessEnv): Vault | undefined {
+  if (vaultAccess(env) || options.job === 'deploy') return vaultOf(ctx, env);
+  if (env.GITHUB_WORKFLOW === 'on_push') {
+    try {
+      vaultOf(ctx, env);
+    } catch (error) {
+      throw new Error(`on_push publishes the repo’s images and cannot run without the vault; ${detailOf(error)}`);
+    }
+  }
+  ctx.say(
+    'no token for the vault: reading nothing from it; the job runs without the server-actions key and without the remote cache',
+  );
+  return undefined;
+}
+
 export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   refuseOnPushWithoutEnvironment(env);
   const repository = need('GITHUB_REPOSITORY', env);
@@ -68,7 +93,7 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
   const repo = repository.split('/')[1] ?? repository;
   const vaultName = `${owner}-ci`;
   const temp = need('RUNNER_TEMP', env);
-  const vault = vaultOf(ctx, env);
+  const vault = vaultFor(ctx, options, env);
   const outputs: Record<string, string> = {};
   const variables: Record<string, string> = {};
   const plan: Plan = [];
@@ -79,11 +104,11 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
     env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     options.overlay === 'netbird' &&
     (options.job === 'deploy' || cacheHost !== undefined);
-  const setupKey = overlay ? await vault.read(`op://${vaultName}/netbird/setup-key`) : undefined;
+  const setupKey = overlay && vault ? await vault.read(`op://${vaultName}/netbird/setup-key`) : undefined;
 
   if (options.job === 'repo') {
-    outputs['server-actions-key'] = await vault.read(`op://${vaultName}/repo_${repo}/server-actions-key`);
-    if (overlay) {
+    if (vault) outputs['server-actions-key'] = await vault.read(`op://${vaultName}/repo_${repo}/server-actions-key`);
+    if (overlay && vault) {
       variables.PLX_TURBO_SHARED_TOKEN = await vault.read(`op://${vaultName}/turbo-cache/shared-token`);
       variables.PLX_TURBO_TRUSTED_TOKEN = await vault.read(`op://${vaultName}/turbo-cache/trusted-token`);
     }
@@ -100,6 +125,7 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
       variables.NPM_CONFIG_USERCONFIG = npmrc;
     }
   } else {
+    if (!vault) throw new Error('a deploy job reads the vault');
     const sshKey = keyLines(ctx, await vault.read(`op://${vaultName}/deploy-ssh/private key?ssh-format=openssh`));
     const clientId = await vault.read(`op://${vaultName}/github-app/client-id`, { secret: false });
     const appKey = keyLines(ctx, await vault.read(`op://${vaultName}/github-app/private-key`));
@@ -121,11 +147,12 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
     variables.SSH_AUTH_SOCK = socket;
   }
 
-  ctx.say(
-    vault.access === 'connect'
-      ? `the vault ${vaultName}, through the runner’s Connect server`
-      : `the vault ${vaultName}, with the service account`,
-  );
+  if (vault)
+    ctx.say(
+      vault.access === 'connect'
+        ? `the vault ${vaultName}, through the runner’s Connect server`
+        : `the vault ${vaultName}, with the service account`,
+    );
   await ctx.apply(plan);
   if (setupKey) {
     try {
