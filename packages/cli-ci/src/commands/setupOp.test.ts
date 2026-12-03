@@ -1,0 +1,144 @@
+// plx-ci setup on a runner that has no `op`: the forge's own runners carry none. A job with a token installs the
+// pinned version from 1Password's download, verified against its signature, into the job's own temporary directory,
+// and reads as before; a runner that has `op` is left as it is (§ 8.4 of the project's decisions). The fakes of
+// testing/job.ts stand in for the download, gpg and `op`.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { OP_SIGNING_KEY, OP_VERSION } from '../core/op.ts';
+import { type Call, runJob } from '../testing/job.ts';
+
+const KEY_REF = 'op://acme-ci/repo_web/server-actions-key';
+const VAULT = { [KEY_REF]: 'a-key' };
+const SERVICE_ACCOUNT = { OP_SERVICE_ACCOUNT_TOKEN: 'ops_service-account' };
+const ARCH = ({ x64: 'amd64', arm64: 'arm64' } as Record<string, string>)[process.arch];
+const ZIP = `https://cache.agilebits.com/dist/1P/op2/pkg/v${OP_VERSION}/op_linux_${ARCH}_v${OP_VERSION}.zip`;
+const KEY = 'https://downloads.1password.com/linux/keys/1password.asc';
+
+const tool = (calls: Call[], name: string) => calls.filter((c) => c.tool === name);
+const downloads = (calls: Call[]) => tool(calls, 'curl').filter((c) => c.args.includes('--output'));
+/** The vault reads and which `op` made them. */
+const reads = (calls: Call[]) => tool(calls, 'op').filter((c) => c.args[0] === 'read');
+
+test('a job with a token on a runner without op downloads the pinned version, and reads the vault with it', () => {
+  const job = runJob(['repo'], { env: SERVICE_ACCOUNT, vault: VAULT, noOp: true });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(
+    downloads(job.calls).map((c) => c.args.at(-1)),
+    [ZIP, KEY],
+  );
+  assert.equal(job.output['server-actions-key'], 'a-key');
+  const [read, ...more] = reads(job.calls);
+  assert.equal(more.length, 0);
+  assert.equal(read?.path, join(job.temp, 'op', 'op'), 'the vault is read by the installed op');
+  assert.deepEqual(read?.seen, { OP_SERVICE_ACCOUNT_TOKEN: 'ops_service-account' });
+  assert.match(job.log, new RegExp(`^installed op ${OP_VERSION.replaceAll('.', '\\.')}`, 'm'));
+});
+
+test('everything of the install is in the job’s own temporary directory, never in the checkout', () => {
+  const job = runJob(['repo'], { env: SERVICE_ACCOUNT, vault: VAULT, noOp: true });
+  assert.equal(job.status, 0, job.log);
+  const paths = [
+    ...downloads(job.calls).map((c) => c.args[c.args.indexOf('--output') + 1] ?? ''),
+    ...tool(job.calls, 'unzip').map((c) => c.args[c.args.indexOf('-d') + 1] ?? ''),
+    ...tool(job.calls, 'gpg').map((c) => c.args[c.args.indexOf('--homedir') + 1] ?? ''),
+  ];
+  assert.equal(paths.length, 5);
+  for (const path of paths) assert.ok(path.startsWith(`${job.temp}/`), path);
+});
+
+test('the download is verified before op is run: the signature against the pinned key, in a keyring of its own', () => {
+  const job = runJob(['repo'], { env: SERVICE_ACCOUNT, vault: VAULT, noOp: true });
+  assert.equal(job.status, 0, job.log);
+  const gpg = tool(job.calls, 'gpg');
+  assert.deepEqual(
+    gpg.map((c) => c.args.find((a) => a === '--import' || a === '--verify')),
+    ['--import', '--verify'],
+  );
+  const homes = new Set(gpg.map((c) => c.args[c.args.indexOf('--homedir') + 1]));
+  assert.equal(homes.size, 1, 'one keyring, the job’s, not the runner’s');
+  const verify = gpg[1]?.args ?? [];
+  assert.deepEqual(verify.slice(-2), [join(job.temp, 'op', 'op.sig'), join(job.temp, 'op', 'op')]);
+  const order = job.calls.map((c) => `${c.tool}${c.args[0] === 'read' ? ' read' : ''}`);
+  assert.ok(order.indexOf('gpg') < order.indexOf('op read'), order.join(', '));
+  assert.ok(
+    job.calls.findIndex((c) => c.tool === 'gpg' && c.args.includes('--verify')) <
+      job.calls.findIndex((c) => c.path.startsWith(job.temp)),
+    'nothing the download holds is run before it is verified',
+  );
+});
+
+test('a signature that does not verify fails the job in one line, and the vault is never read', () => {
+  const job = runJob(['repo'], { env: SERVICE_ACCOUNT, vault: VAULT, noOp: true, gpgSigner: false });
+  assert.equal(job.status, 1, job.log);
+  assert.match(job.log, new RegExp(`op ${OP_VERSION.replaceAll('.', '\\.')} .*not .*signature`));
+  assert.deepEqual(reads(job.calls), []);
+  assert.deepEqual(job.output, {});
+});
+
+test('a signature made by another key than 1Password’s fails the job, whichever key the download offers', () => {
+  const job = runJob(['repo'], {
+    env: SERVICE_ACCOUNT,
+    vault: VAULT,
+    noOp: true,
+    gpgSigner: 'ABCDEF0123456789ABCDEF0123456789ABCDEF01',
+  });
+  assert.equal(job.status, 1, job.log);
+  assert.match(job.log, /ABCDEF0123456789ABCDEF0123456789ABCDEF01/);
+  assert.ok(job.log.includes(OP_SIGNING_KEY), 'it names the key it expected');
+  assert.deepEqual(reads(job.calls), []);
+});
+
+test('an op that is not the version it was downloaded as fails the job', () => {
+  const job = runJob(['repo'], { env: SERVICE_ACCOUNT, vault: VAULT, noOp: true, opVersion: '2.0.1' });
+  assert.equal(job.status, 1, job.log);
+  assert.match(
+    job.log,
+    new RegExp(`2\\.0\\.1.*${OP_VERSION.replaceAll('.', '\\.')}|${OP_VERSION.replaceAll('.', '\\.')}.*2\\.0\\.1`),
+  );
+  assert.deepEqual(reads(job.calls), []);
+});
+
+test('a runner that has op is left as it is: nothing is downloaded, and the vault is read with its op', () => {
+  const job = runJob(['repo'], { env: SERVICE_ACCOUNT, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  for (const name of ['curl', 'unzip', 'gpg']) assert.deepEqual(tool(job.calls, name), [], name);
+  assert.ok(!/installed op/.test(job.log));
+  const [read] = reads(job.calls);
+  assert.equal(dirname(read?.path ?? ''), dirname(tool(job.calls, 'op')[0]?.path ?? ''));
+  assert.ok(!(read?.path ?? '').startsWith(job.temp));
+});
+
+test('a deploy job installs op the same way', () => {
+  const job = runJob(['deploy'], { env: SERVICE_ACCOUNT, vault: {}, noOp: true });
+  assert.equal(job.status, 1, 'the vault holds no deploy key, which is the fake’s to refuse');
+  assert.deepEqual(
+    downloads(job.calls).map((c) => c.args.at(-1)),
+    [ZIP, KEY],
+  );
+  assert.ok(reads(job.calls).every((c) => c.path === join(job.temp, 'op', 'op')));
+});
+
+test('a job without a token installs nothing, whether or not the runner has op', () => {
+  const job = runJob(['repo'], { env: { GITHUB_WORKFLOW: 'on_pr' }, vault: VAULT, noOp: true });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(downloads(job.calls), []);
+  assert.deepEqual(tool(job.calls, 'op'), []);
+});
+
+test('under --dry-run nothing is downloaded or written', () => {
+  const job = runJob(['--dry-run', 'repo'], { env: SERVICE_ACCOUNT, vault: VAULT, noOp: true });
+  assert.deepEqual(downloads(job.calls), []);
+  assert.deepEqual(tool(job.calls, 'unzip'), []);
+  assert.deepEqual(tool(job.calls, 'gpg'), []);
+  assert.match(job.log, /\[dry-run\].*op/);
+});
+
+test('the version is stated once in the code, and the environment image’s pin is the same', () => {
+  const image = readFileSync(
+    join(import.meta.dirname, '../../../../ansible/ci/roles/actions_runners/files/ci-runner/mise.toml'),
+    'utf8',
+  );
+  assert.match(image, new RegExp(`^"aqua:1password/cli" = "${OP_VERSION.replaceAll('.', '\\.')}"$`, 'm'));
+});

@@ -6,10 +6,17 @@
 // vault's and the overlay's variables it saw. Not shipped (excluded in
 // tsconfig).
 //
-//   op        `op read <ref>` answers from `vault`, else fails as op does
+//   op        `op read <ref>` answers from `vault`, else fails as op does; `op --version` answers
+//             `opVersion` (default the pinned one); with `noOp`, the op on the PATH is not found,
+//             as on a runner without it, and only one that was unzipped works
 //   curl      the forge's API, as curl answers with the config's `fail-with-body`
 //             or `write-out`: a repository's installation, and a token for it,
 //             or for every call the status `apiStatus`; any other download, a key
+//             and a download to a file (`--output`), which `fake download of <url>`
+//             fills; `noOp` leaves the runner without the vault's CLI
+//   unzip     puts a working `op` (the fake itself) and its `op.sig` into the `-d` directory
+//   gpg       `--import` succeeds; `--verify` reports the signature valid for the pinned key,
+//             `gpgSigner` for another key, or `gpgBad` fails as gpg does
 //   sudo      runs the rest of its arguments, its own options dropped
 //   netbird   `up` and `down` succeed unless `netbirdFails`; `status` is connected
 //   getent    every name resolves
@@ -27,6 +34,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { OP_SIGNING_KEY, OP_VERSION } from '../core/op.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin.ts');
 
@@ -34,16 +42,24 @@ const BIN = join(import.meta.dirname, '..', 'bin.ts');
 const SEEN = ['OP_CONNECT_HOST', 'OP_CONNECT_TOKEN', 'OP_SERVICE_ACCOUNT_TOKEN', 'NB_SETUP_KEY', 'SSH_AUTH_SOCK'];
 
 const FAKE = `#!/usr/bin/env node
-const { appendFileSync, readFileSync } = require('node:fs');
+const { appendFileSync, chmodSync, copyFileSync, readFileSync, writeFileSync } = require('node:fs');
 const { basename } = require('node:path');
 const tool = basename(process.argv[1]);
 const args = process.argv.slice(2);
-const input = ['ssh-add', 'gpg', 'tee'].includes(tool) || args.includes('-K') ? readFileSync(0, 'utf8') : undefined;
+const input = ['ssh-add', 'tee'].includes(tool) || (tool === 'gpg' && args.includes('--dearmor')) || args.includes('-K') ? readFileSync(0, 'utf8') : undefined;
 const seen = Object.fromEntries(${JSON.stringify(SEEN)}.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]));
-appendFileSync(process.env.FAKE_LOG, JSON.stringify({ tool, args, input, seen }) + '\\n');
+appendFileSync(process.env.FAKE_LOG, JSON.stringify({ tool, args, input, seen, path: process.argv[1] }) + '\\n');
 const fail = (message) => { process.stderr.write(message + '\\n'); process.exit(1); };
 switch (tool) {
   case 'op': {
+    if (process.env.FAKE_NO_OP && require('node:path').dirname(process.argv[1]) === process.env.FAKE_BIN) {
+      process.stderr.write('op: command not found\\n');
+      process.exit(127);
+    }
+    if (args[0] === '--version') {
+      process.stdout.write((process.env.FAKE_OP_VERSION || ${JSON.stringify(OP_VERSION)}) + '\\n');
+      break;
+    }
     const vault = JSON.parse(readFileSync(process.env.FAKE_VAULT, 'utf8'));
     const ref = args[1];
     if (args[0] !== 'read' || !(ref in vault)) fail('[ERROR] could not read secret ' + ref);
@@ -51,6 +67,10 @@ switch (tool) {
     break;
   }
   case 'curl': {
+    if (args.includes('--output')) {
+      writeFileSync(args[args.indexOf('--output') + 1], 'fake download of ' + args.at(-1));
+      break;
+    }
     if (!input) {
       process.stdout.write('-----BEGIN PGP PUBLIC KEY BLOCK-----\\nfake\\n-----END PGP PUBLIC KEY BLOCK-----\\n');
       break;
@@ -82,13 +102,28 @@ switch (tool) {
     if (process.env.FAKE_NETBIRD_FAILS && args[0] === 'up') fail('netbird: the management server refused the setup key');
     if (args[0] === 'status') process.stdout.write('Management: Connected\\nSignal: Connected\\nPeers count: 0/3 Connected\\n');
     break;
+  case 'unzip': {
+    const dir = args[args.indexOf('-d') + 1];
+    copyFileSync(process.argv[1], dir + '/op');
+    chmodSync(dir + '/op', 0o755);
+    writeFileSync(dir + '/op.sig', 'fake signature');
+    break;
+  }
+  case 'gpg': {
+    if (args.includes('--verify')) {
+      if (process.env.FAKE_GPG_BAD) fail('gpg: BAD signature from "Code signing for 1Password"');
+      const key = process.env.FAKE_GPG_SIGNER || ${JSON.stringify(OP_SIGNING_KEY)};
+      process.stdout.write('[GNUPG:] GOODSIG AC2D62742012EA22 Code signing\\n[GNUPG:] VALIDSIG ' + key + ' 2026-11-04 1793825235 0 4 0 1 10 00 ' + key + '\\n');
+    }
+    break;
+  }
   case 'getent':
     process.stdout.write('100.64.0.9      ' + args[1] + '\\n');
     break;
 }
 `;
 
-const TOOLS = ['op', 'curl', 'sudo', 'netbird', 'getent', 'ssh-agent', 'ssh-add', 'gpg', 'tee', 'apt-get'];
+const TOOLS = ['op', 'curl', 'sudo', 'netbird', 'getent', 'ssh-agent', 'ssh-add', 'gpg', 'tee', 'apt-get', 'unzip'];
 
 /** One call a fake recorded. */
 export interface Call {
@@ -96,6 +131,8 @@ export interface Call {
   args: string[];
   input?: string;
   seen: Record<string, string>;
+  /** Where the tool that ran is: the fake on the PATH, or a copy of it that was unzipped. */
+  path: string;
 }
 
 export interface Job {
@@ -132,6 +169,12 @@ export function runJob(
     env?: Record<string, string>;
     vault?: Record<string, string>;
     netbirdFails?: boolean;
+    /** The runner has no vault CLI of its own: the one on its PATH is not found. */
+    noOp?: boolean;
+    /** What the unzipped `op` says its version is. */
+    opVersion?: string;
+    /** What gpg says of the signature: `false` for a bad one, a fingerprint for one of another key. */
+    gpgSigner?: string | false;
     apiStatus?: number;
   } = {},
 ): Job {
@@ -165,6 +208,14 @@ export function runJob(
       RUNNER_TEMP: temp,
       FAKE_LOG: join(dir, 'calls'),
       FAKE_VAULT: vault,
+      FAKE_BIN: bin,
+      ...(options.noOp ? { FAKE_NO_OP: '1' } : {}),
+      ...(options.opVersion ? { FAKE_OP_VERSION: options.opVersion } : {}),
+      ...(options.gpgSigner === false
+        ? { FAKE_GPG_BAD: '1' }
+        : options.gpgSigner
+          ? { FAKE_GPG_SIGNER: options.gpgSigner }
+          : {}),
       ...(options.netbirdFails ? { FAKE_NETBIRD_FAILS: '1' } : {}),
       ...(options.apiStatus ? { FAKE_API_STATUS: String(options.apiStatus) } : {}),
       ...options.env,
