@@ -87,7 +87,7 @@
 //   plx-ci setup deploy --overlay netbird
 import type { Command } from 'commander';
 import { Argument, Option } from 'commander';
-import { JOBS, type Job, OVERLAYS, type Overlay, setup } from '../core/setup.ts';
+import { JOBS, type Job, OVERLAYS, type Overlay, PUBLISHES, type Publishes, setup } from '../core/setup.ts';
 import { contextOf } from '../program.ts';
 
 export function register(program: Command): void {
@@ -109,6 +109,14 @@ export function register(program: Command): void {
         .default('none'),
     )
     .option('--private-packages', 'the repo installs private packages from the forge’s package registry')
+    .addOption(
+      new Option(
+        '--publishes <what>',
+        'repo: what the repo’s publish puts into a registry; images, the apps’ images; npm or github, its packages to npm or to the forge’s package registry; nothing',
+      )
+        .choices(PUBLISHES)
+        .default('images'),
+    )
     .option(
       '--operations-repo <name>',
       'deploy: the tenant’s operations repo, in the owner’s organisation',
@@ -117,7 +125,7 @@ export function register(program: Command): void {
     .action(
       async (
         job: Job,
-        opts: { overlay: Overlay; privatePackages?: boolean; operationsRepo: string },
+        opts: { overlay: Overlay; privatePackages?: boolean; publishes: Publishes; operationsRepo: string },
         command: Command,
       ) => {
         await setup(contextOf(command), { job, ...opts });

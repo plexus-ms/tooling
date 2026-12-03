@@ -32,6 +32,16 @@ const PUSHES: Partial<Record<Job, Record<string, string>>> = {
   update: { contents: 'write', pull_requests: 'write', workflows: 'write' },
 };
 
+/**
+ * What the repo's `publish` puts into a registry, which decides what its job
+ * `repo` needs: `images`, the apps' images (an app repo), which carry the
+ * repo's server-actions key; `npm` or `github`, its packages, to npm or to
+ * the forge's package registry (a package repo); `nothing` (an operations
+ * repo).
+ */
+export const PUBLISHES = ['images', 'npm', 'github', 'nothing'] as const;
+export type Publishes = (typeof PUBLISHES)[number];
+
 /** How a job reaches the tenant's hosts, the repo's answer ci_overlay: `none`, or `netbird`, over the overlay. */
 export const OVERLAYS = ['none', 'netbird'] as const;
 export type Overlay = (typeof OVERLAYS)[number];
@@ -42,6 +52,8 @@ export interface SetupOptions {
   overlay?: Overlay;
   /** The repo installs private packages from the forge's package registry. */
   privatePackages?: boolean;
+  /** What the repo's publish puts into a registry; a repo job's, `images` unless named. */
+  publishes?: Publishes;
   /** The tenant's operations repo, in the owner's organisation, whose inventory a deploy reads. */
   operationsRepo?: string;
 }
@@ -97,6 +109,7 @@ async function vaultFor(
   options: SetupOptions,
   env: NodeJS.ProcessEnv,
   temp: string,
+  images: boolean,
 ): Promise<Vault | undefined> {
   if (vaultAccess(env)) return vaultOf(ctx, env, await opOf(ctx, env, temp));
   if (PUSHES[options.job]) {
@@ -109,7 +122,7 @@ async function vaultFor(
     }
   }
   if (options.job === 'deploy') return vaultOf(ctx, env);
-  if (env.GITHUB_WORKFLOW === 'on_push') {
+  if (images && env.GITHUB_WORKFLOW === 'on_push') {
     try {
       vaultOf(ctx, env);
     } catch (error) {
@@ -119,7 +132,7 @@ async function vaultFor(
   // A slot hands its host's cache servers and their tokens whether or not the job has a credential for the vault.
   const slotCaches = Boolean(env.PLX_TURBO_SHARED_TOKEN || env.PLX_TURBO_TRUSTED_TOKEN);
   ctx.io.stdout.write(
-    `::warning::no token for the vault: reading nothing from it; the job runs without the server-actions key and ${
+    `::warning::no token for the vault: reading nothing from it; the job runs ${images ? 'without the server-actions key and ' : ''}${
       slotCaches
         ? 'with the remote cache only where the cache servers of this runner’s host answer'
         : 'without the remote cache'
@@ -129,7 +142,9 @@ async function vaultFor(
 }
 
 export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  refuseOnPushWithoutEnvironment(env);
+  // The job repo of an app repo, whose publish pushes the apps' images.
+  const images = options.job === 'repo' && (options.publishes ?? 'images') === 'images';
+  if (images || options.job === 'deploy') refuseOnPushWithoutEnvironment(env);
   const repository = need('GITHUB_REPOSITORY', env);
   const owner = ownerOf(repository);
   const repo = repository.split('/')[1] ?? repository;
@@ -137,37 +152,49 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
   const temp = need('RUNNER_TEMP', env);
   const permissions = PUSHES[options.job];
   const forgeApp = permissions && env.GH_CLIENT_ID && env.GH_PRIVATE_KEY ? appOfForge(ctx, env) : undefined;
-  const vault = forgeApp ? undefined : await vaultFor(ctx, options, env, temp);
-  const outputs: Record<string, string> = {};
-  const variables: Record<string, string> = {};
-  /** Directories later steps put first on their PATH. */
-  const paths: string[] = [];
-  const plan: Plan = [];
   // A slot of a runner host shares the host's network, which is on the overlay, and a repo slot carries its host's
   // cache tokens: only a forge runner joins, and only for what it reaches there.
   const cacheHost = cacheHostOf(env);
   const overlay =
     env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     options.overlay === 'netbird' &&
-    (options.job === 'deploy' || cacheHost !== undefined);
+    (options.job === 'deploy' || (options.job === 'repo' && cacheHost !== undefined));
+  // A repo job of a repo that pushes no image reads the vault only to join the overlay.
+  const reads = options.job === 'repo' ? images || overlay : !forgeApp;
+  const vault = reads ? await vaultFor(ctx, options, env, temp, images) : undefined;
+  const outputs: Record<string, string> = {};
+  const variables: Record<string, string> = {};
+  /** Directories later steps put first on their PATH. */
+  const paths: string[] = [];
+  const plan: Plan = [];
   const setupKey = overlay && vault ? await vault.read(`op://${vaultName}/netbird/setup-key`) : undefined;
 
   if (options.job === 'repo') {
-    if (vault) outputs['server-actions-key'] = await vault.read(`op://${vaultName}/repo_${repo}/server-actions-key`);
+    if (images && vault)
+      outputs['server-actions-key'] = await vault.read(`op://${vaultName}/repo_${repo}/server-actions-key`);
     if (overlay && vault) {
       variables.PLX_TURBO_SHARED_TOKEN = await vault.read(`op://${vaultName}/turbo-cache/shared-token`);
       variables.PLX_TURBO_TRUSTED_TOKEN = await vault.read(`op://${vaultName}/turbo-cache/trusted-token`);
     }
     const token = need('GITHUB_TOKEN', env);
-    const docker = join(temp, 'docker');
-    // The forge masks its token, not the token encoded.
-    const auth = Buffer.from(`${need('GITHUB_ACTOR', env)}:${token}`).toString('base64');
-    mask(ctx, auth);
-    plan.push(...login(join(docker, 'config.json'), `${JSON.stringify({ auths: { [IMAGE_REGISTRY]: { auth } } })}\n`));
-    variables.DOCKER_CONFIG = docker;
-    if (options.privatePackages) {
+    if (images) {
+      const docker = join(temp, 'docker');
+      // The forge masks its token, not the token encoded.
+      const auth = Buffer.from(`${need('GITHUB_ACTOR', env)}:${token}`).toString('base64');
+      mask(ctx, auth);
+      plan.push(
+        ...login(join(docker, 'config.json'), `${JSON.stringify({ auths: { [IMAGE_REGISTRY]: { auth } } })}\n`),
+      );
+      variables.DOCKER_CONFIG = docker;
+    }
+    // Before it publishes, `changeset publish` asks the registry of each package's scope which versions exist: a
+    // package repo that publishes to the forge's registry has its scope, the owner's in lower case as that registry
+    // requires, mapped to it, or every version would count as unpublished there and be refused when published again.
+    const scope =
+      options.publishes === 'github' ? `@${owner.toLowerCase()}:registry=https://${PACKAGE_REGISTRY}\n` : '';
+    if (options.privatePackages || scope) {
       const npmrc = join(temp, 'npm', 'npmrc');
-      plan.push(...login(npmrc, `//${PACKAGE_REGISTRY}/:_authToken=${token}\n`));
+      plan.push(...login(npmrc, `//${PACKAGE_REGISTRY}/:_authToken=${token}\n${scope}`));
       variables.NPM_CONFIG_USERCONFIG = npmrc;
     }
   } else if (permissions) {
