@@ -61,8 +61,11 @@
 // returns the report with `apply`, which makes the directory hold the result.
 // Nothing is written before `apply`, so a caller can show the report first; the
 // merge of the command `plx-template merge` is the same plan applied at once.
+// A caller that knows what its files must be gives `planMerge` a check, and each
+// file's merge is then held to it (checked-merge-file.ts); the command gives none.
 import { chmod, lstat, mkdir, readdir, readFile, readlink, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { checkedMergeFile, type MergeCheck } from './checked-merge-file.ts';
 import { InputError, messageOf } from './errors.ts';
 import { gitMergeFile } from './git-merge-file.ts';
 import { readTemplate } from './manifest.ts';
@@ -363,11 +366,16 @@ export interface MergePlan {
 }
 
 /** The merge of `old` and `next` into the directory `target`, as the header says. */
-export async function planMerge(target: string, old: RenderedSide, next: RenderedSide): Promise<MergePlan> {
+export async function planMerge(
+  target: string,
+  old: RenderedSide,
+  next: RenderedSide,
+  check?: MergeCheck,
+): Promise<MergePlan> {
   const current = await readCurrent(target, new Set([...old.tree.keys(), ...next.tree.keys()]));
   const { tree, report } = await merge(
     { old: old.tree, new: next.tree, current, files: { old: old.policies, new: next.policies } },
-    gitMergeFile,
+    check ? checkedMergeFile(gitMergeFile, check) : gitMergeFile,
   );
   const changes = new Map<string, Entry | undefined>();
   for (const { path, outcome } of report) {

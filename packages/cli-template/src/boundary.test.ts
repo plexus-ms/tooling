@@ -132,3 +132,22 @@ test("no source file but the shell's imports the filesystem, processes, the OS o
     [],
   );
 });
+
+/** The entries that hand the shell to a caller: the library's and the command's. */
+const ENTRIES = ['src/index.ts', 'src/bin.ts'];
+
+test('no source file of the core imports the shell, but the entries that hand it on', () => {
+  const files = sources(join(root, 'src')).map((f) => relative(root, f));
+  const core = files.filter(
+    (f) => !f.endsWith('.test.ts') && !f.startsWith('src/testing/') && !SHELL.includes(f) && !ENTRIES.includes(f),
+  );
+  assert.ok(core.includes('src/merge.ts'), 'the scan reaches the core');
+  assert.deepEqual(
+    core.flatMap((f) =>
+      specifiers(readFileSync(join(root, f), 'utf8'))
+        .filter((s) => SHELL.includes(relative(root, resolve(dirname(join(root, f)), s))))
+        .map((s) => `${f}: ${s}`),
+    ),
+    [],
+  );
+});

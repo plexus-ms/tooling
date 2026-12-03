@@ -323,13 +323,23 @@ test('the state and the plans of ci/ stay out of git, whose lock file stays in',
   assert.doesNotMatch(textOf(await render(), '.gitignore'), /tfstate/);
 });
 
-test('Terraform is pinned in mise.toml at the version tooling checks its modules with', async () => {
-  const workspace = readFileSync(join(import.meta.dirname, '..', '..', '..', 'mise.toml'), 'utf8');
-  const wanted = /^terraform = "([^"]+)"/m.exec(workspace)?.[1];
-  assert.ok(wanted);
+test('Terraform is pinned in mise.toml by the major of the version tooling checks its modules with, which every module accepts', async () => {
+  const root = join(import.meta.dirname, '..', '..', '..');
+  const checked = /^terraform = "(\d+)\.\d+\.\d+"/m.exec(readFileSync(join(root, 'mise.toml'), 'utf8'))?.[1];
+  assert.ok(checked, "tooling's own pin is a version");
   assert.ok(toolsOf(textOf(await render({ ci_strategy: 'byom' }), 'mise.toml')).includes('terraform'));
-  assert.match(textOf(await render({ ci_strategy: 'byom' }), 'mise.toml'), new RegExp(`^terraform = "${wanted}"`, 'm'));
+  assert.match(
+    textOf(await render({ ci_strategy: 'byom' }), 'mise.toml'),
+    new RegExp(`^terraform = "${checked}"`, 'm'),
+  );
   assert.ok(!toolsOf(textOf(await render(), 'mise.toml')).includes('terraform'));
+  // The newest release of the major, which mise installs for it, satisfies each module's floor of the same major.
+  for (const module of ['hcloud_ci_runner_host', 'ci_runner_host_user_data']) {
+    const floor = /required_version = ">= (\d+)\.\d+"/.exec(
+      readFileSync(join(root, 'terraform', module, 'terraform.tf'), 'utf8'),
+    )?.[1];
+    assert.equal(floor, checked, module);
+  }
 });
 
 test('the task ci-hosts runs the wrapper, and check holds the root to format and validation', async () => {
