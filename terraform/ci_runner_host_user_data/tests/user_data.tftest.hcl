@@ -98,6 +98,61 @@ run "serves_the_caches_on_the_overlay" {
   }
 }
 
+# A host that leaves the Connect server off is the host that exists today: a
+# changed user-data replaces the machine, so its text is held byte for byte
+# (the hash is of the text as it was before the variable existed).
+run "leaves_the_text_of_a_host_without_connect_as_it_was" {
+  command = plan
+
+  assert {
+    condition     = nonsensitive(sha256(output.user_data)) == "f7d497a15b34bca2e302326db206b044efc5d0abe39fbe90d62657588326e19f"
+    error_message = "The user-data of a host with the Connect server off must not change by a byte, or taking a version replaces it."
+  }
+
+  assert {
+    condition     = !contains(keys(jsondecode([for f in yamldecode(output.user_data).write_files : f.content if f.path == "/etc/plexus-ci/values.yml"][0])), "actions_runners_connect")
+    error_message = "With the Connect server off the values file must leave the role's default alone."
+  }
+}
+
+run "turns_the_connect_server_on_as_a_boolean" {
+  command = plan
+
+  variables {
+    connect_server = true
+  }
+
+  assert {
+    condition     = jsondecode([for f in yamldecode(output.user_data).write_files : f.content if f.path == "/etc/plexus-ci/values.yml"][0]).actions_runners_connect == true
+    error_message = "actions_runners_connect must be the boolean true: the playbook refuses a string."
+  }
+
+  assert {
+    condition     = output.user_data != run.is_cloud_config.user_data
+    error_message = "Turning the Connect server on must reach the user-data."
+  }
+}
+
+# The credentials and the access token are read from the host's vault by the
+# playbook: the user-data carries the one token and nothing of Connect's.
+run "carries_no_credential_of_the_connect_server" {
+  command = plan
+
+  variables {
+    connect_server = true
+  }
+
+  assert {
+    condition     = [for f in yamldecode(output.user_data).write_files : f.path if strcontains(f.content, var.op_service_account_token)] == ["/etc/plexus-ci/token.env"]
+    error_message = "The token must still be in token.env and in no other file."
+  }
+
+  assert {
+    condition     = !strcontains(output.user_data, "op://") && !strcontains(output.user_data, "1password-credentials") && !strcontains(output.user_data, "OP_CONNECT")
+    error_message = "No pointer, credentials file or Connect token belongs in the user-data."
+  }
+}
+
 run "names_the_overlays_management_server_only_when_given" {
   command = plan
 

@@ -15,6 +15,14 @@
 # Empty leaves the host's mail as it is.
 mail_smtp: {}
 
+# Postfix takes the host's own mail from sendmail(1), which mail(1), cron and
+# failure-mail use, and also over SMTP on loopback, port 25, from whatever
+# reaches the host's loopback. False closes that port, for a host whose
+# loopback runs code that is not to mail as the host: a runner host, whose
+# slots share its network. True again opens it, restoring the line that
+# false commented out.
+mail_loopback_smtp: true
+
 # Have unattended-upgrades mail when an upgrade fails (never on success).
 mail_unattended_upgrades: true
 

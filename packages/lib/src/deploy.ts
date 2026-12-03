@@ -79,9 +79,11 @@ import {
   COMMIT_SHA_PLACEHOLDER,
   declaresHealthcheck,
   healthcheckOf,
+  holdsRetiredDisplayVersion,
   IMAGE_PLACEHOLDER,
   type Mapping,
   parseCompose,
+  readComposeFile,
 } from './compose.ts';
 import { Context } from './context.ts';
 import {
@@ -137,13 +139,6 @@ export interface Deploy {
 }
 
 const INCOMING = '.incoming';
-
-/**
- * A variable compose would interpolate that the verb pins no more, in either
- * of compose's forms: `${NAME…}` with a default, an error or none, and `$NAME`;
- * `$$` escapes the dollar.
- */
-const INTERPOLATES_RETIRED = /(?<!\$)\$(\{PLEXUS_DISPLAY_VERSION[}:?+-]|PLEXUS_DISPLAY_VERSION(?![A-Za-z0-9_]))/;
 
 /**
  * Pin the image ref in place of the ${PLEXUS_DEPLOYMENT_IMAGE} placeholder
@@ -368,19 +363,13 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
   const retries = options.retries ?? 30;
 
   // The run shape, from the invoking checkout (§ 2 PLX-App).
-  let compose: string | undefined;
-  let text = '';
-  for (const candidate of [`${source}/docker/compose.yaml`, `${source}/compose.yaml`]) {
-    try {
-      text = await ctx.readFile(join(dir, candidate));
-      compose = candidate;
-      break;
-    } catch {}
-  }
-  if (compose === undefined)
+  const found = await readComposeFile((path) => ctx.readFile(join(dir, path)), source);
+  if (found === undefined)
     throw new UsageError(`no compose.yaml under ${source}; run from the app's source repo (§ 2 PLX-App)`);
-  if (INTERPOLATES_RETIRED.test(text))
-    throw new UsageError(`${compose} uses \${PLEXUS_DISPLAY_VERSION}, which the deploy verb does not pin; remove it`);
+  const { text } = found;
+  const compose = `${source}/${found.path}`;
+  if (holdsRetiredDisplayVersion(text))
+    throw new UsageError(`${compose} uses PLEXUS_DISPLAY_VERSION, which the deploy verb does not pin; remove it`);
   const withImage = renderCompose(text, image, compose);
   const rendered = renderCommitSha(withImage, options.commitSha || undefined, compose);
   const pinned: Shown = rendered === withImage ? {} : { commitSha: options.commitSha };

@@ -20,7 +20,7 @@ const SERVICE_ACCOUNT = { OP_SERVICE_ACCOUNT_TOKEN: 'ops_service-account' };
 /** The vault's credentials each `op` call saw. */
 const credentialsOf = (calls: ReturnType<typeof runJob>['calls']) =>
   calls
-    .filter((c) => c.tool === 'op')
+    .filter((c) => c.tool === 'op' && c.args[0] === 'read')
     .map((c) =>
       Object.keys(c.seen)
         .filter((k) => k.startsWith('OP_'))
@@ -53,8 +53,8 @@ test('a Connect server’s address without its token is no Connect server', () =
   assert.deepEqual(credentialsOf(job.calls), [['OP_SERVICE_ACCOUNT_TOKEN']]);
 });
 
-test('with neither, the job fails in one line that names both, and nothing is read', () => {
-  const job = runJob(['repo'], { vault: VAULT });
+test('with neither, a deploy job fails in one line that names both, and nothing is read', () => {
+  const job = runJob(['deploy'], { vault: VAULT });
   assert.equal(job.status, 1, job.log);
   assert.deepEqual(credentialsOf(job.calls), []);
   assert.match(job.log, /OP_CONNECT_HOST and OP_CONNECT_TOKEN/);
@@ -93,7 +93,11 @@ test('the server-actions key is in no variable of the job', () => {
 test('a repo job is logged in to the forge’s image registry with its own token, in a Docker config of the job’s own', () => {
   const job = runJob(['repo'], { env: CONNECT, vault: VAULT });
   assert.equal(job.status, 0, job.log);
-  assert.deepEqual(Object.keys(job.env), ['DOCKER_CONFIG']);
+  assert.deepEqual(
+    Object.keys(job.env),
+    ['DOCKER_CONFIG', 'PLX_TURBO_TRUSTED'],
+    'and the local cache, as no server is named',
+  );
   assert.equal(job.env.DOCKER_CONFIG, join(job.temp, 'docker'));
   const config = JSON.parse(readFileSync(join(job.temp, 'docker', 'config.json'), 'utf8'));
   const auth = Buffer.from('octocat:ghs_job').toString('base64');
@@ -260,7 +264,8 @@ test('under --dry-run a deploy job reads and masks, and calls nothing: no API, n
   assert.equal(job.status, 0, job.log);
   assert.deepEqual(
     job.calls.map((c) => c.tool),
-    ['op', 'op', 'op'],
+    ['op', 'op', 'op', 'op'],
+    'the probe for op, then the three reads',
   );
   assert.deepEqual([job.output, job.env], [{}, {}]);
 });
@@ -293,6 +298,7 @@ test('on a forge runner, a repo job of a repo with a cache host on netbird joins
   const job = runJob(['repo', '--overlay', 'netbird'], {
     env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER, ...CACHE_HOST },
     vault: { ...VAULT, ...OVERLAY_VAULT },
+    cacheStatus: 200,
   });
   assert.equal(job.status, 0, job.log);
   assert.deepEqual(job.env, {
@@ -337,7 +343,8 @@ test('on a forge runner, a repo job joins nothing where the repo names no cache 
     const job = runJob([...args], { env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER, ...env }, vault: VAULT });
     assert.equal(job.status, 0, job.log);
     assert.ok(!job.calls.some((c) => c.tool === 'netbird'), args.join(' '));
-    assert.deepEqual(Object.keys(job.env), ['DOCKER_CONFIG'], args.join(' '));
+    // And so it reaches no trusted server, and takes the local cache.
+    assert.deepEqual(Object.keys(job.env), ['DOCKER_CONFIG', 'PLX_TURBO_TRUSTED'], args.join(' '));
   }
 });
 
@@ -388,3 +395,173 @@ test('a deploy job waits for the network map, never for the cache host its repo 
   );
   assert.ok(!opReads(job).some((ref) => /turbo-cache/.test(ref ?? '')), 'a deploy job reads no cache token');
 });
+
+/** A repo slot's environment: its host's two servers on loopback, and their tokens. */
+const SLOT_CACHES = {
+  PLX_TURBO_SHARED: 'http://127.0.0.1:8585',
+  PLX_TURBO_SHARED_TOKEN: 'slot-shared-token',
+  PLX_TURBO_TRUSTED: 'http://127.0.0.1:8586',
+  PLX_TURBO_TRUSTED_TOKEN: 'slot-trusted-token',
+};
+/** The requests a job made of a cache server's status. */
+const asked = (job: ReturnType<typeof runJob>) =>
+  job.calls.filter((c) => c.tool === 'curl' && /\/v8\/artifacts\/status"$/m.test(c.input ?? ''));
+
+test('a repo job that names no trusted server hands build, e2e and publish the job’s local cache, and asks nothing', () => {
+  for (const env of [
+    CONNECT,
+    { ...SERVICE_ACCOUNT, ...FORGE_RUNNER },
+    { ...CONNECT, ...SLOT, PLX_TURBO_TRUSTED: '', PLX_TURBO_CACHE_HOST: '' },
+  ]) {
+    const job = runJob(['repo'], { env, vault: VAULT });
+    assert.equal(job.status, 0, job.log);
+    assert.equal(job.env.PLX_TURBO_TRUSTED, 'local', JSON.stringify(env));
+    assert.deepEqual(asked(job), []);
+    assert.match(job.log, /^without a trusted remote cache: the repo names no cache host.*the job’s local cache/m);
+  }
+});
+
+test('a repo job whose trusted server does not answer, or refuses the token, hands the job’s local cache', () => {
+  for (const cacheStatus of [undefined, 401, 500]) {
+    const job = runJob(['repo'], { env: { ...CONNECT, ...SLOT, ...SLOT_CACHES }, vault: VAULT, cacheStatus });
+    assert.equal(job.status, 0, job.log);
+    assert.equal(job.env.PLX_TURBO_TRUSTED, 'local', String(cacheStatus));
+    assert.equal(asked(job).length, 1, String(cacheStatus));
+    assert.match(job.log, /^without a trusted remote cache: the trusted server does not answer/m);
+    assert.ok(!job.log.includes('127.0.0.1:8586'), 'the line names the case, not the server');
+  }
+});
+
+test('with curl itself, a trusted server where nothing listens is one that does not answer', () => {
+  const job = runJob(['repo'], {
+    env: { ...CONNECT, ...SLOT, ...SLOT_CACHES, PLX_TURBO_TRUSTED: 'http://127.0.0.1:1' },
+    vault: VAULT,
+    realCurl: true,
+  });
+  assert.equal(job.status, 0, job.log);
+  assert.equal(job.env.PLX_TURBO_TRUSTED, 'local');
+});
+
+test('a forge runner’s repo job whose join fails hands the job’s local cache', () => {
+  const job = runJob(['repo', '--overlay', 'netbird'], {
+    env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER, ...CACHE_HOST },
+    vault: { ...VAULT, ...OVERLAY_VAULT },
+    netbirdFails: true,
+    cacheStatus: 200,
+  });
+  assert.equal(job.status, 0, job.log);
+  assert.equal(job.env.PLX_TURBO_TRUSTED, 'local');
+  assert.match(job.log, /^without a trusted remote cache: the job is not on the overlay, where the cache host is;/m);
+  assert.ok(!job.log.includes(':8586'), 'the line names the case, not the server');
+});
+
+test('where the trusted server answers, nothing changes: the job is handed no local cache, and the token goes on stdin', () => {
+  for (const [env, server, token] of [
+    [{ ...CONNECT, ...SLOT, ...SLOT_CACHES, ...CACHE_HOST }, 'http://127.0.0.1:8586', 'slot-trusted-token'],
+    [
+      { ...SERVICE_ACCOUNT, ...FORGE_RUNNER, ...CACHE_HOST },
+      'http://cache.acme.internal:8586',
+      'trusted-token-0123456789',
+    ],
+  ] as const) {
+    const job = runJob(['repo', '--overlay', 'netbird'], {
+      env,
+      vault: { ...VAULT, ...OVERLAY_VAULT },
+      cacheStatus: 200,
+    });
+    assert.equal(job.status, 0, job.log);
+    assert.ok(!('PLX_TURBO_TRUSTED' in job.env), server);
+    const [call, ...more] = asked(job);
+    assert.equal(more.length, 0, 'asked once, for the whole job');
+    assert.deepEqual(call?.args, ['-K', '-']);
+    assert.match(call?.input ?? '', new RegExp(`^url = "${server.replaceAll('.', '\\.')}/v8/artifacts/status"$`, 'm'));
+    assert.match(call?.input ?? '', new RegExp(`^header = "Authorization: Bearer ${token}"$`, 'm'));
+  }
+});
+
+test('a trusted server named without its token is asked nothing and handed no local cache: turbow fails the verb', () => {
+  const job = runJob(['repo'], {
+    env: { ...CONNECT, ...SLOT, ...SLOT_CACHES, PLX_TURBO_TRUSTED_TOKEN: '' },
+    vault: VAULT,
+    cacheStatus: 200,
+  });
+  assert.equal(job.status, 0, job.log);
+  assert.ok(!('PLX_TURBO_TRUSTED' in job.env));
+  assert.deepEqual(asked(job), []);
+});
+
+test('a deploy job, and a repo job under --dry-run, ask no cache server', () => {
+  const deploy = runJob(['deploy'], {
+    env: { ...CONNECT, ...SLOT, ...SLOT_CACHES },
+    vault: DEPLOY_VAULT,
+    cacheStatus: 200,
+  });
+  assert.equal(deploy.status, 0, deploy.log);
+  assert.deepEqual(asked(deploy), []);
+  assert.ok(!('PLX_TURBO_TRUSTED' in deploy.env));
+  const dry = runJob(['--dry-run', 'repo'], { env: { ...CONNECT, ...SLOT, ...SLOT_CACHES }, vault: VAULT });
+  assert.equal(dry.status, 0, dry.log);
+  assert.deepEqual(asked(dry), []);
+  assert.deepEqual(dry.env, {});
+});
+
+/** A run of a workflow of the repo as the forge starts it: its name, its event, and the branch or tag it runs on. */
+const RUN = (workflow: string, ref: string, event = 'workflow_dispatch', type = 'branch') => ({
+  GITHUB_WORKFLOW: workflow,
+  GITHUB_EVENT_NAME: event,
+  GITHUB_REF_NAME: ref,
+  GITHUB_REF_TYPE: type,
+});
+
+for (const job of ['repo', 'deploy'] as const) {
+  test(`${job}: a run of on_push on a branch that deploys nowhere fails in one line naming the branch and the branches that deploy, before anything is read`, () => {
+    const run = runJob([job], { env: { ...CONNECT, ...RUN('on_push', 'feature-x') }, vault: VAULT });
+    assert.equal(run.status, 1, run.log);
+    assert.deepEqual(run.calls, []);
+    assert.match(run.log, /on_push.*feature-x.*main.*develop/);
+    assert.equal(run.log.trim().split('\n').length, 1, run.log);
+    assert.deepEqual([run.output, run.env], [{}, {}]);
+  });
+}
+
+test('a branch named like a property of every object deploys nowhere either', () => {
+  const run = runJob(['repo'], { env: { ...CONNECT, ...RUN('on_push', 'constructor') }, vault: VAULT });
+  assert.equal(run.status, 1, run.log);
+  assert.deepEqual(run.calls, []);
+  assert.match(run.log, /on_push on constructor deploys nowhere/);
+});
+
+for (const tag of ['v1', 'main']) {
+  test(`a run of on_push on the tag ${tag} is refused, and the message says tag`, () => {
+    const run = runJob(['repo'], {
+      env: { ...CONNECT, ...RUN('on_push', tag, 'workflow_dispatch', 'tag') },
+      vault: VAULT,
+    });
+    assert.equal(run.status, 1, run.log);
+    assert.deepEqual(run.calls, []);
+    assert.match(run.log, new RegExp(`on_push on tag ${tag} deploys nowhere`));
+    assert.equal(run.log.trim().split('\n').length, 1, run.log);
+  });
+}
+
+for (const [branch, event] of [
+  ['main', 'push'],
+  ['develop', 'push'],
+  ['main', 'workflow_dispatch'],
+  ['develop', 'workflow_dispatch'],
+]) {
+  test(`a run of on_push on ${branch} by ${event} is not refused`, () => {
+    const run = runJob(['repo'], { env: { ...CONNECT, ...RUN('on_push', branch, event) }, vault: VAULT });
+    assert.equal(run.status, 0, run.log);
+  });
+}
+
+for (const [workflow, event] of [
+  ['on_commit', 'push'],
+  ['on_pr', 'pull_request'],
+]) {
+  test(`a run of ${workflow} on a branch that deploys nowhere is not refused`, () => {
+    const run = runJob(['repo'], { env: { ...CONNECT, ...RUN(workflow, 'feature-x', event) }, vault: VAULT });
+    assert.equal(run.status, 0, run.log);
+  });
+}

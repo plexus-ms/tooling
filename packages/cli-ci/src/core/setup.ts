@@ -2,9 +2,19 @@
 import { createSign } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { type Context, detailOf, orAbsent, type Plan, run, write } from '@plexus-ms/lib';
+import {
+  type Context,
+  detailOf,
+  ENVIRONMENT_BRANCHES,
+  environmentOf,
+  orAbsent,
+  type Plan,
+  run,
+  write,
+} from '@plexus-ms/lib';
 import { need, ownerOf } from '../commands/shared.ts';
-import { mask, vaultOf } from './vault.ts';
+import { opOf } from './op.ts';
+import { mask, type Vault, vaultAccess, vaultOf } from './vault.ts';
 
 export const JOBS = ['repo', 'deploy'] as const;
 export type Job = (typeof JOBS)[number];
@@ -36,13 +46,72 @@ const NETBIRD_VERSION = '0.82.0';
  */
 const cacheHostOf = (env: NodeJS.ProcessEnv): string | undefined => env.PLX_TURBO_CACHE_HOST?.trim() || undefined;
 
+/**
+ * A run of the workflow on_push, which a person can start on any branch, on a
+ * branch that deploys nowhere would build and push images and only then fail
+ * in the deploy: it fails here, before anything is read, built or pushed. The
+ * workflow is told by its name, which the forge hands every step.
+ */
+function refuseOnPushWithoutEnvironment(env: NodeJS.ProcessEnv): void {
+  if (env.GITHUB_WORKFLOW !== 'on_push') return;
+  const ref = env.GITHUB_REF_NAME ?? '';
+  const tag = env.GITHUB_REF_TYPE === 'tag';
+  if (!tag && environmentOf(env.GITHUB_EVENT_NAME ?? '', ref)) return;
+  throw new Error(
+    `on_push on ${tag ? 'tag ' : ''}${ref} deploys nowhere: only the branches ${Object.keys(ENVIRONMENT_BRANCHES).join(' and ')} deploy; run on_push there`,
+  );
+}
+
+/**
+ * The vault this job reads, or undefined where it reads none: a repo job handed
+ * no credential for it, as the job of a pull request from a fork is, since the
+ * forge gives such a job no secrets. It says so in one line, a warning of the
+ * run so that a secret unset or misnamed in a pull request of the repo itself
+ * is seen, and goes on with what needs none: the logins are the job's own
+ * token's, and without the key the build runs with a key of Next's own
+ * making. Without the cache tokens it runs without the remote cache, but a
+ * slot hands its host's cache servers and tokens whatever the job has, and the
+ * line says so there. A job with a credential reads with the runner's
+ * `op`, or with one installed for the job where the runner has none
+ * (core/op.ts). A deploy job cannot deploy without the vault, and
+ * a run of on_push publishes images of the repo's one key (§ 3.8): both fail
+ * here, in a line that names the credentials missing.
+ */
+async function vaultFor(
+  ctx: Context,
+  options: SetupOptions,
+  env: NodeJS.ProcessEnv,
+  temp: string,
+): Promise<Vault | undefined> {
+  if (vaultAccess(env)) return vaultOf(ctx, env, await opOf(ctx, env, temp));
+  if (options.job === 'deploy') return vaultOf(ctx, env);
+  if (env.GITHUB_WORKFLOW === 'on_push') {
+    try {
+      vaultOf(ctx, env);
+    } catch (error) {
+      throw new Error(`on_push publishes the repo’s images and cannot run without the vault; ${detailOf(error)}`);
+    }
+  }
+  // A slot hands its host's cache servers and their tokens whether or not the job has a credential for the vault.
+  const slotCaches = Boolean(env.PLX_TURBO_SHARED_TOKEN || env.PLX_TURBO_TRUSTED_TOKEN);
+  ctx.io.stdout.write(
+    `::warning::no token for the vault: reading nothing from it; the job runs without the server-actions key and ${
+      slotCaches
+        ? 'with the remote cache only where the cache servers of this runner’s host answer'
+        : 'without the remote cache'
+    }\n`,
+  );
+  return undefined;
+}
+
 export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  refuseOnPushWithoutEnvironment(env);
   const repository = need('GITHUB_REPOSITORY', env);
   const owner = ownerOf(repository);
   const repo = repository.split('/')[1] ?? repository;
   const vaultName = `${owner}-ci`;
   const temp = need('RUNNER_TEMP', env);
-  const vault = vaultOf(ctx, env);
+  const vault = await vaultFor(ctx, options, env, temp);
   const outputs: Record<string, string> = {};
   const variables: Record<string, string> = {};
   const plan: Plan = [];
@@ -53,11 +122,11 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
     env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     options.overlay === 'netbird' &&
     (options.job === 'deploy' || cacheHost !== undefined);
-  const setupKey = overlay ? await vault.read(`op://${vaultName}/netbird/setup-key`) : undefined;
+  const setupKey = overlay && vault ? await vault.read(`op://${vaultName}/netbird/setup-key`) : undefined;
 
   if (options.job === 'repo') {
-    outputs['server-actions-key'] = await vault.read(`op://${vaultName}/repo_${repo}/server-actions-key`);
-    if (overlay) {
+    if (vault) outputs['server-actions-key'] = await vault.read(`op://${vaultName}/repo_${repo}/server-actions-key`);
+    if (overlay && vault) {
       variables.PLX_TURBO_SHARED_TOKEN = await vault.read(`op://${vaultName}/turbo-cache/shared-token`);
       variables.PLX_TURBO_TRUSTED_TOKEN = await vault.read(`op://${vaultName}/turbo-cache/trusted-token`);
     }
@@ -74,6 +143,7 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
       variables.NPM_CONFIG_USERCONFIG = npmrc;
     }
   } else {
+    if (!vault) throw new Error('a deploy job reads the vault');
     const sshKey = keyLines(ctx, await vault.read(`op://${vaultName}/deploy-ssh/private key?ssh-format=openssh`));
     const clientId = await vault.read(`op://${vaultName}/github-app/client-id`, { secret: false });
     const appKey = keyLines(ctx, await vault.read(`op://${vaultName}/github-app/private-key`));
@@ -95,11 +165,12 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
     variables.SSH_AUTH_SOCK = socket;
   }
 
-  ctx.say(
-    vault.access === 'connect'
-      ? `the vault ${vaultName}, through the runner’s Connect server`
-      : `the vault ${vaultName}, with the service account`,
-  );
+  if (vault)
+    ctx.say(
+      vault.access === 'connect'
+        ? `the vault ${vaultName}, through the runner’s Connect server`
+        : `the vault ${vaultName}, with the service account`,
+    );
   await ctx.apply(plan);
   if (setupKey) {
     try {
@@ -116,6 +187,16 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
       ctx.io.stdout.write(
         `::warning::without the remote cache: the job did not join the overlay (${detailOf(error)})\n`,
       );
+    }
+  }
+  if (options.job === 'repo') {
+    const offOverlay = env.RUNNER_ENVIRONMENT === 'github-hosted' && outputs.joined !== 'true';
+    const without = await withoutTrustedCache(ctx, env, variables.PLX_TURBO_TRUSTED_TOKEN, offOverlay);
+    if (without) {
+      ctx.say(
+        `without a trusted remote cache: ${without}; build, e2e and publish share the job’s local cache, so that each app is built once`,
+      );
+      variables.PLX_TURBO_TRUSTED = 'local';
     }
   }
   hand(ctx, 'the outputs of the step', () => need('GITHUB_OUTPUT', env), outputs);
@@ -159,6 +240,48 @@ async function joinOverlay(
     );
   else await until('the overlay’s network map', 60, async () => /Peers count: \d+\/[1-9]/.test((await status()) ?? ''));
   ctx.say(`joined the overlay as ${hostname}`);
+}
+
+/**
+ * Why the job's build, e2e and publish reach no trusted cache server, or
+ * undefined where they reach one, which turbow then uses as ever. The reason
+ * names the case and never the server's address, since a run's log may be
+ * public. The server
+ * is the one turbow takes, PLX_TURBO_TRUSTED, else the cache host's port 8586,
+ * which a forge runner reaches only where it joined the overlay (`offOverlay`
+ * where it did not). It is asked once here as turbow asks it, with the trusted
+ * token from the environment or from the vault (`vaultToken`): 200 is a
+ * server that answers, and anything else, or no answer within two seconds,
+ * none. Where there is none,
+ * the job is handed PLX_TURBO_TRUSTED=local and every later step keeps that
+ * one answer, so that the step build builds each app once and e2e and publish
+ * replay that build from the job's local cache; a server that turbow found
+ * again between two steps would otherwise have e2e build once more. A server
+ * named without a token is left to turbow, which fails the verb; under
+ * --dry-run a named server is asked nothing.
+ */
+async function withoutTrustedCache(
+  ctx: Context,
+  env: NodeJS.ProcessEnv,
+  vaultToken: string | undefined,
+  offOverlay: boolean,
+): Promise<string | undefined> {
+  const host = cacheHostOf(env);
+  const server = env.PLX_TURBO_TRUSTED || (host ? `http://${host}:8586` : '');
+  const token = env.PLX_TURBO_TRUSTED_TOKEN || vaultToken;
+  if (!server) return 'the repo names no cache host, and the environment no trusted server';
+  if (offOverlay && !env.PLX_TURBO_TRUSTED) return 'the job is not on the overlay, where the cache host is';
+  if (!token || ctx.dryRun) return undefined;
+  const config = [
+    `url = "${server}/v8/artifacts/status"`,
+    'silent',
+    `header = "Authorization: Bearer ${token}"`,
+    'max-time = 2',
+    'output = "/dev/null"',
+    'write-out = "%{http_code}"',
+  ];
+  const status = await ctx.read('curl', ['-K', '-'], { input: `${config.join('\n')}\n` }).catch(() => '');
+  return status.trim() === '200' ? undefined : 'the trusted server does not answer with the trusted token';
 }
 
 /** Ask `ok` once a second, `seconds` times at most; an error naming `what` when it never answers yes. */

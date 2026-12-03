@@ -168,3 +168,31 @@ test('readTemplateDirectory returns the manifest and the tree of a template dire
     s.remove();
   }
 });
+
+test('planMerge holds each merged file to the check it is given: a merge the check refuses is a conflict', async () => {
+  const s = scratch();
+  try {
+    put(s.dir, { 'a.txt': 'x\none\ny\n', 'b.txt': 'x\none\ny\n' });
+    const old = literal({ 'a.txt': 'x\ny\n', 'b.txt': 'x\ny\n' });
+    const next = literal({ 'a.txt': 'x\ny\none\n', 'b.txt': 'x\ny\none\n' });
+    // The one line `one` stands once in a.txt; b.txt is free.
+    const once = (path: string, bytes: Uint8Array) =>
+      path !== 'a.txt' ||
+      Buffer.from(bytes)
+        .toString()
+        .split('\n')
+        .filter((l) => l === 'one').length <= 1;
+    const plan = await planMerge(s.dir, old, next, once);
+    assert.deepEqual(plan.report, [
+      { path: 'a.txt', outcome: 'conflicted' },
+      { path: 'b.txt', outcome: 'clean' },
+    ]);
+    await plan.apply();
+    assert.deepEqual(read(s.dir), {
+      'a.txt': 'x\none\ny\n<<<<<<< current\n=======\none\n>>>>>>> new render\n',
+      'b.txt': 'x\none\ny\none\n',
+    });
+  } finally {
+    s.remove();
+  }
+});

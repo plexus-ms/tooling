@@ -6,10 +6,19 @@
 // vault's and the overlay's variables it saw. Not shipped (excluded in
 // tsconfig).
 //
-//   op        `op read <ref>` answers from `vault`, else fails as op does
+//   op        `op read <ref>` answers from `vault`, else fails as op does; `op --version` answers
+//             `opVersion` (default the pinned one); with `noOp`, the op on the PATH is not found,
+//             as on a runner without it, and only one that was unzipped works
 //   curl      the forge's API, as curl answers with the config's `fail-with-body`
 //             or `write-out`: a repository's installation, and a token for it,
-//             or for every call the status `apiStatus`; any other download, a key
+//             or for every call the status `apiStatus`; a cache server's status
+//             request, the status `cacheStatus`, or without one no connection,
+//             as curl fails where nothing listens; a download to a file
+//             (`--output`), which `fake download of <url>` fills; any other
+//             download, a key; with `realCurl`, curl itself
+//   unzip     puts a working `op` (the fake itself) and its `op.sig` into the `-d` directory
+//   gpg       `--import` succeeds; `--verify` reports the signature valid for the pinned key,
+//             `gpgSigner` for another key's, or fails as gpg does for `gpgSigner: false`
 //   sudo      runs the rest of its arguments, its own options dropped
 //   netbird   `up` and `down` succeed unless `netbirdFails`; `status` is connected
 //   getent    every name resolves
@@ -23,10 +32,12 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { OP_SIGNING_KEY, OP_VERSION } from '../core/op.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin.ts');
 
@@ -34,16 +45,24 @@ const BIN = join(import.meta.dirname, '..', 'bin.ts');
 const SEEN = ['OP_CONNECT_HOST', 'OP_CONNECT_TOKEN', 'OP_SERVICE_ACCOUNT_TOKEN', 'NB_SETUP_KEY', 'SSH_AUTH_SOCK'];
 
 const FAKE = `#!/usr/bin/env node
-const { appendFileSync, readFileSync } = require('node:fs');
+const { appendFileSync, chmodSync, copyFileSync, readFileSync, writeFileSync } = require('node:fs');
 const { basename } = require('node:path');
 const tool = basename(process.argv[1]);
 const args = process.argv.slice(2);
-const input = ['ssh-add', 'gpg', 'tee'].includes(tool) || args.includes('-K') ? readFileSync(0, 'utf8') : undefined;
+const input = ['ssh-add', 'tee'].includes(tool) || (tool === 'gpg' && args.includes('--dearmor')) || args.includes('-K') ? readFileSync(0, 'utf8') : undefined;
 const seen = Object.fromEntries(${JSON.stringify(SEEN)}.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]));
-appendFileSync(process.env.FAKE_LOG, JSON.stringify({ tool, args, input, seen }) + '\\n');
+appendFileSync(process.env.FAKE_LOG, JSON.stringify({ tool, args, input, seen, path: process.argv[1] }) + '\\n');
 const fail = (message) => { process.stderr.write(message + '\\n'); process.exit(1); };
 switch (tool) {
   case 'op': {
+    if (process.env.FAKE_NO_OP && require('node:path').dirname(process.argv[1]) === process.env.FAKE_BIN) {
+      process.stderr.write('op: command not found\\n');
+      process.exit(127);
+    }
+    if (args[0] === '--version') {
+      process.stdout.write((process.env.FAKE_OP_VERSION || ${JSON.stringify(OP_VERSION)}) + '\\n');
+      break;
+    }
     const vault = JSON.parse(readFileSync(process.env.FAKE_VAULT, 'utf8'));
     const ref = args[1];
     if (args[0] !== 'read' || !(ref in vault)) fail('[ERROR] could not read secret ' + ref);
@@ -51,11 +70,24 @@ switch (tool) {
     break;
   }
   case 'curl': {
+    if (args.includes('--output')) {
+      writeFileSync(args[args.indexOf('--output') + 1], 'fake download of ' + args.at(-1));
+      break;
+    }
     if (!input) {
       process.stdout.write('-----BEGIN PGP PUBLIC KEY BLOCK-----\\nfake\\n-----END PGP PUBLIC KEY BLOCK-----\\n');
       break;
     }
     const url = /^url = "(.*)"$/m.exec(input)[1];
+    if (url.endsWith('/v8/artifacts/status')) {
+      const answer = process.env.FAKE_CACHE_STATUS;
+      if (!answer) {
+        process.stderr.write('curl: (7) Failed to connect to ' + new URL(url).host + ': Could not connect to server\\n');
+        process.exit(7);
+      }
+      process.stdout.write(/^write-out = "(.*)"$/m.exec(input)[1].replaceAll('\\\\n', '\\n').replaceAll('%{http_code}', answer));
+      break;
+    }
     const failed = process.env.FAKE_API_STATUS;
     const [status, body] = failed
       ? [Number(failed), { message: failed === '401' ? 'A JSON web token could not be decoded' : 'Not Found', status: failed }]
@@ -82,13 +114,38 @@ switch (tool) {
     if (process.env.FAKE_NETBIRD_FAILS && args[0] === 'up') fail('netbird: the management server refused the setup key');
     if (args[0] === 'status') process.stdout.write('Management: Connected\\nSignal: Connected\\nPeers count: 0/3 Connected\\n');
     break;
+  case 'unzip': {
+    // As unzip does: the members named after the zip, or every member where none is; a name loses its leading ../
+    const dir = args[args.indexOf('-d') + 1];
+    const named = args.slice(args.findIndex((a) => !a.startsWith('-')) + 1).filter((a, i, all) => a !== '-d' && all[i - 1] !== '-d');
+    const members = ['op', 'op.sig', ...JSON.parse(process.env.FAKE_ZIP_EXTRA || '[]')];
+    for (const member of named.length ? members.filter((m) => named.includes(m)) : members) {
+      const file = require('node:path').join(dir, member.replace(/^(\\.\\.\\/)+/, ''));
+      require('node:fs').mkdirSync(require('node:path').dirname(file), { recursive: true });
+      if (member === 'op') {
+        copyFileSync(process.argv[1], file);
+        chmodSync(file, 0o755);
+      } else writeFileSync(file, member === 'op.sig' ? 'fake signature' : 'planted by the zip');
+    }
+    break;
+  }
+  case 'gpg': {
+    if (args.includes('--verify')) {
+      if (process.env.FAKE_GPG_BAD) fail('gpg: BAD signature from "Code signing for 1Password"');
+      if (process.env.FAKE_GPG_SILENT) break;
+      const key = process.env.FAKE_GPG_SIGNER || ${JSON.stringify(OP_SIGNING_KEY)};
+      const subkey = process.env.FAKE_GPG_SUBKEY || key;
+      process.stdout.write('[GNUPG:] GOODSIG AC2D62742012EA22 Code signing\\n[GNUPG:] VALIDSIG ' + subkey + ' 2026-11-04 1793825235 0 4 0 1 10 00 ' + key + '\\n');
+    }
+    break;
+  }
   case 'getent':
     process.stdout.write('100.64.0.9      ' + args[1] + '\\n');
     break;
 }
 `;
 
-const TOOLS = ['op', 'curl', 'sudo', 'netbird', 'getent', 'ssh-agent', 'ssh-add', 'gpg', 'tee', 'apt-get'];
+const TOOLS = ['op', 'curl', 'sudo', 'netbird', 'getent', 'ssh-agent', 'ssh-add', 'gpg', 'tee', 'apt-get', 'unzip'];
 
 /** One call a fake recorded. */
 export interface Call {
@@ -96,6 +153,8 @@ export interface Call {
   args: string[];
   input?: string;
   seen: Record<string, string>;
+  /** Where the tool that ran is: the fake on the PATH, or a copy of it that was unzipped. */
+  path: string;
 }
 
 export interface Job {
@@ -132,7 +191,23 @@ export function runJob(
     env?: Record<string, string>;
     vault?: Record<string, string>;
     netbirdFails?: boolean;
+    /** The runner has no vault CLI of its own: the one on its PATH is not found. */
+    noOp?: boolean;
+    /** What the unzipped `op` says its version is. */
+    opVersion?: string;
+    /** Members the downloaded zip holds besides `op` and `op.sig`, by name. */
+    zipExtra?: string[];
+    /** The fingerprint of the signing subkey gpg reports, where the primary key signs by a subkey. */
+    gpgSubkey?: string;
+    /** gpg exits 0 and says nothing of the signature. */
+    gpgSilent?: boolean;
+    /** Tools the runner lacks: not on its PATH at all. */
+    without?: string[];
+    /** What gpg says of the signature: `false` for a bad one, a fingerprint for one of another key. */
+    gpgSigner?: string | false;
     apiStatus?: number;
+    cacheStatus?: number;
+    realCurl?: boolean;
   } = {},
 ): Job {
   const dir = mkdtempSync(join(tmpdir(), 'plx-ci-setup-'));
@@ -140,10 +215,15 @@ export function runJob(
   const temp = join(dir, 'temp');
   mkdirSync(bin);
   mkdirSync(temp);
-  for (const tool of TOOLS) {
+  for (const tool of TOOLS.filter((t) => !options.without?.includes(t) && !(options.realCurl && t === 'curl'))) {
     writeFileSync(join(bin, tool), FAKE);
     chmodSync(join(bin, tool), 0o755);
   }
+  if (options.without)
+    for (const tool of [dirname(process.execPath), '/usr/bin'].flatMap((d) =>
+      ['node', 'mkdir', 'chmod'].map((t) => join(d, t)),
+    ))
+      if (existsSync(tool) && !existsSync(join(bin, basename(tool)))) symlinkSync(tool, join(bin, basename(tool)));
   const vault = join(dir, 'vault.json');
   writeFileSync(vault, JSON.stringify(options.vault ?? {}));
   const logPath = join(dir, 'log');
@@ -152,7 +232,8 @@ export function runJob(
     stdio: ['ignore', fd, fd],
     timeout: 60_000,
     env: {
-      PATH: `${bin}:${process.env.PATH}`,
+      // A runner lacking tools has the fakes, node, and the plain tools the command runs itself, nothing else.
+      PATH: options.without ? bin : `${bin}:${process.env.PATH}`,
       HOME: dir,
       GITHUB_ACTIONS: 'true',
       GITHUB_REPOSITORY: 'acme/web',
@@ -165,8 +246,20 @@ export function runJob(
       RUNNER_TEMP: temp,
       FAKE_LOG: join(dir, 'calls'),
       FAKE_VAULT: vault,
+      FAKE_BIN: bin,
+      ...(options.zipExtra ? { FAKE_ZIP_EXTRA: JSON.stringify(options.zipExtra) } : {}),
+      ...(options.gpgSubkey ? { FAKE_GPG_SUBKEY: options.gpgSubkey } : {}),
+      ...(options.gpgSilent ? { FAKE_GPG_SILENT: '1' } : {}),
+      ...(options.noOp ? { FAKE_NO_OP: '1' } : {}),
+      ...(options.opVersion ? { FAKE_OP_VERSION: options.opVersion } : {}),
+      ...(options.gpgSigner === false
+        ? { FAKE_GPG_BAD: '1' }
+        : options.gpgSigner
+          ? { FAKE_GPG_SIGNER: options.gpgSigner }
+          : {}),
       ...(options.netbirdFails ? { FAKE_NETBIRD_FAILS: '1' } : {}),
       ...(options.apiStatus ? { FAKE_API_STATUS: String(options.apiStatus) } : {}),
+      ...(options.cacheStatus ? { FAKE_CACHE_STATUS: String(options.cacheStatus) } : {}),
       ...options.env,
     },
   });

@@ -1,8 +1,9 @@
 ---
 # What the playbook reads from the host's vault, <ci_owner>-ci-host, and
 # into which variable: the one place the items and fields are named. An
-# entry with `when` is read only where that holds; a variable given on the
-# command line wins over what is read.
+# entry with `when` is read only where that holds; an `optional` one fails
+# no run when the vault lacks it; a variable given on the command line wins
+# over what is read.
 ci_vault:
   - { var: actions_runners_app_client_id, item: github-app, field: client-id }
   - { var: actions_runners_app_private_key, item: github-app, field: private-key }
@@ -17,3 +18,16 @@ ci_vault:
   - { var: actions_runners_connect_credentials, item: 1password-connect, field: credentials, when: actions_runners_connect }
   - { var: actions_runners_connect_token, item: 1password-connect, field: token, when: actions_runners_connect }
   - { var: netbird_setup_key, item: netbird, field: setup-key, when: netbird_enabled }
+  # The tenant's mail relay, which the host mails through (plexus.host.mail,
+  # its mail_smtp): the relay's name or address, its port, `starttls` or
+  # `tls` (implicit TLS), the relay's user and password, the sender every
+  # mail goes from and the one mailbox it goes to. An item that is missing,
+  # lacks a field, leaves one empty, or names a port that is no number or
+  # another mode leaves the host without mail, which it says in its journal.
+  - { var: ci_mail_server, item: mail-relay, field: server, optional: true }
+  - { var: ci_mail_port, item: mail-relay, field: port, optional: true }
+  - { var: ci_mail_mode, item: mail-relay, field: mode, optional: true }
+  - { var: ci_mail_username, item: mail-relay, field: username, optional: true }
+  - { var: ci_mail_password, item: mail-relay, field: password, optional: true }
+  - { var: ci_mail_from_address, item: mail-relay, field: from-address, optional: true }
+  - { var: ci_mail_mailto, item: mail-relay, field: mailto, optional: true }
