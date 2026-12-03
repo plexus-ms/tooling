@@ -83,6 +83,7 @@ import {
   IMAGE_PLACEHOLDER,
   type Mapping,
   parseCompose,
+  readComposeFile,
 } from './compose.ts';
 import { Context } from './context.ts';
 import {
@@ -362,19 +363,13 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
   const retries = options.retries ?? 30;
 
   // The run shape, from the invoking checkout (§ 2 PLX-App).
-  let compose: string | undefined;
-  let text = '';
-  for (const candidate of [`${source}/docker/compose.yaml`, `${source}/compose.yaml`]) {
-    try {
-      text = await ctx.readFile(join(dir, candidate));
-      compose = candidate;
-      break;
-    } catch {}
-  }
-  if (compose === undefined)
+  const found = await readComposeFile((path) => ctx.readFile(join(dir, path)), source);
+  if (found === undefined)
     throw new UsageError(`no compose.yaml under ${source}; run from the app's source repo (§ 2 PLX-App)`);
+  const { text } = found;
+  const compose = `${source}/${found.path}`;
   if (holdsRetiredDisplayVersion(text))
-    throw new UsageError(`${compose} uses \${PLEXUS_DISPLAY_VERSION}, which the deploy verb does not pin; remove it`);
+    throw new UsageError(`${compose} uses PLEXUS_DISPLAY_VERSION, which the deploy verb does not pin; remove it`);
   const withImage = renderCompose(text, image, compose);
   const rendered = renderCommitSha(withImage, options.commitSha || undefined, compose);
   const pinned: Shown = rendered === withImage ? {} : { commitSha: options.commitSha };
