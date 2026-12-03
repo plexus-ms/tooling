@@ -90,3 +90,16 @@ test('nothing the install of gh starts sees the vault’s credentials or the App
   assert.equal(forge.status, 0, forge.log);
   for (const call of forge.calls.filter((c) => c.tool === 'mise')) assert.deepEqual(call.seen, {}, call.args.join(' '));
 });
+
+test('an update job finds or installs gh before it mints the token, so that a runner without mise fails before any token exists', () => {
+  const failed = runJob(['update'], { env: FORGE_APP, without: ['gh', 'mise'] });
+  assert.equal(failed.status, 1, failed.log);
+  assert.deepEqual(
+    failed.calls.filter((c) => c.tool === 'curl'),
+    [],
+  );
+  const job = runJob(['update'], { env: FORGE_APP, without: ['gh'] });
+  assert.equal(job.status, 0, job.log);
+  const order = job.calls.map((c) => c.tool);
+  assert.ok(order.lastIndexOf('mise') < order.indexOf('curl'), order.join(', '));
+});
