@@ -53,8 +53,8 @@ test('a Connect server’s address without its token is no Connect server', () =
   assert.deepEqual(credentialsOf(job.calls), [['OP_SERVICE_ACCOUNT_TOKEN']]);
 });
 
-test('with neither, the job fails in one line that names both, and nothing is read', () => {
-  const job = runJob(['repo'], { vault: VAULT });
+test('with neither, a deploy job fails in one line that names both, and nothing is read', () => {
+  const job = runJob(['deploy'], { vault: VAULT });
   assert.equal(job.status, 1, job.log);
   assert.deepEqual(credentialsOf(job.calls), []);
   assert.match(job.log, /OP_CONNECT_HOST and OP_CONNECT_TOKEN/);
