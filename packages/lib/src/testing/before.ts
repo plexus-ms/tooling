@@ -1,7 +1,9 @@
 // Templates as an earlier Plexus version bundled them, the old side of the
 // tests that take a repo through `plx update` across a change of the
-// templates (@plexus-ms/dev's ship.integration.test.ts). Not shipped (excluded
-// in tsconfig). Two archives:
+// templates (@plexus-ms/dev's ship.integration.test.ts, sync.test.ts,
+// repoOperations.test.ts) and of the test that holds an app repo's render to
+// an earlier one (packageRepoPipeline.test.ts). Not shipped (excluded in
+// tsconfig). Four archives:
 //
 //   0.132.0  the two repo templates of the last version before the files of
 //            PLX-Updates moved into a template of their own, `updates`
