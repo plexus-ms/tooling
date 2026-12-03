@@ -433,10 +433,10 @@ async function appOf(
 /**
  * A token of the App's installation that may do `permissions` in `repo` and
  * nothing else, masked as soon as it exists; undefined under --dry-run, which
- * calls nothing. The App's key stays in this
- * process: the job is handed the token alone, which expires within the hour.
- * A call GitHub answers with an error fails in one line that names the App by
- * its client ID and the repo, never the JWT.
+ * calls nothing. The App's key stays in this process: the job is handed the
+ * token alone, which expires within the hour. A call GitHub answers with an
+ * error fails in one line that names the App by its client ID and the repo,
+ * never the JWT.
  */
 async function mint(
   ctx: Context,
