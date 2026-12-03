@@ -1,7 +1,7 @@
 # Born from plexus-ms/tooling, templates/repo-operations, and the tenant's: plx update never changes it. The state is the only record of which hosts exist, so a lost one leaves billed machines nobody manages and a second developer sees none of them: keep it somewhere durable and private.
 # It holds a hash of each host's user-data, not the bootstrap token; a saved plan file (plan -out) holds the token in clear, so keep none. Commit .terraform.lock.hcl, which init writes.
 {%- if ci_state_bucket %}
-# It is kept in the bucket named below, an S3-compatible store reached at its own endpoint: the settings that skip what only AWS answers are for such a store. The bucket's keys come from secrets.env, as AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, through terraformw.
+# The bucket's keys come from secrets.env through terraformw. use_lockfile needs a store with conditional writes: remove it where there are none. For a store that wants virtual-hosted URLs set use_path_style = false; for one that refuses checksums add skip_s3_checksum = true and export AWS_REQUEST_CHECKSUM_CALCULATION=when_required and AWS_RESPONSE_CHECKSUM_VALIDATION=when_required.
 terraform {
   backend "s3" {
     bucket = "{{ ci_state_bucket }}"
@@ -15,6 +15,7 @@ terraform {
     skip_region_validation      = true
     skip_requesting_account_id  = true
     skip_metadata_api_check     = true
+    use_lockfile                = true
   }
 }
 {%- else %}
