@@ -621,6 +621,7 @@ describe('a runner host mails its tenant', () => {
 
   test('a minting that hangs until systemd ends it counts in the row', async () => {
     const limit = '/etc/systemd/system/ci-runner@.service.d/stand-in-timeout.conf';
+    await slotRuns();
     await onHost(
       'sh',
       '-c',
