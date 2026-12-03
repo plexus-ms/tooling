@@ -14,7 +14,6 @@ import {
   untargetedError,
 } from './deployTargets.ts';
 import { fakeIo } from './testing/fakeIo.ts';
-import { UsageError } from './version.ts';
 
 const hostA = `---
 plexus_deploy_target: "ssh://deploy@host-a.example:22"

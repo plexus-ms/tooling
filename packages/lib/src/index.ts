@@ -57,6 +57,7 @@ export {
   renderCommitSha,
   renderCompose,
   type Shown,
+  unreadableMarker,
 } from './deploy.ts';
 export {
   DEFAULT_ENVIRONMENT,

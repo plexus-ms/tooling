@@ -74,7 +74,9 @@
 //     names the app and its target, when its deploy ends; so no two apps'
 //     lines meet (-vv, whose subprocess output no buffer holds, is capped at -v)
 //   → the last lines, one per app in the order of the names: `✓` or `✗`, the
-//     app, and the image live or why not; the run fails if any app failed,
+//     app, and the image live or why not (where there is no image to name, a
+//     dry run's or an operations repo's, `as pinned in its compose.yaml`; the
+//     form for one app prints nothing then); the run fails if any app failed,
 //     and an app's failure, a throw among it, stops no other.
 //
 //   plx deploy deploy@1.2.3.4 website --image ghcr.io/org/website:<sha>
@@ -110,7 +112,7 @@ import {
 } from './deployTargets.ts';
 import { run } from './effects.ts';
 import { detailOf, orAbsent } from './io.ts';
-import { MARKER_FILE, parseMarkerConfig } from './marker.ts';
+import { MARKER_FILE, type MarkerConfig, parseMarkerConfig } from './marker.ts';
 import { listsOperations } from './model.ts';
 import { UsageError } from './version.ts';
 
@@ -618,11 +620,14 @@ async function rollback(s: Session, hadPrev: boolean | undefined, retries: numbe
   }
 }
 
-/** What a deploy ended as, in a few words: the image live (where none is to name, as pinned in its file), or that it was rolled back or is not healthy. */
+/** What a deploy ended as, in a few words: the image live, or that it was rolled back or is not healthy. */
 export function describeDeploy(d: Deploy): string {
-  if (d.healthy) return d.live ?? 'as pinned in its compose.yaml';
+  if (d.healthy) return d.live ?? '';
   return d.rolledBack ? `rolled back to ${d.live ?? 'the previous compose.yaml'}` : 'not healthy';
 }
+
+/** What the last line of an app says where no image is named: its compose.yaml pins it. */
+const AS_PINNED = 'as pinned in its compose.yaml';
 
 /** The image the naming rule gives an app at a commit: `<prefix>/<app>:<commit>` (PLX-App). */
 export const imageRef = (prefix: string, app: string, commit: string): string =>
@@ -662,17 +667,34 @@ export interface OperationsEnvironment extends EnvironmentBase {
 
 export type EnvironmentOptions = AppRepoEnvironment | OperationsEnvironment;
 
+/** The root marker of the checkout at `dir`: its configuration, why it cannot be read as one, or nothing where there is none. */
+async function rootMarker(
+  ctx: Context,
+  dir: string,
+): Promise<{ config: MarkerConfig } | { problem: string } | undefined> {
+  const text = await ctx.readFile(join(dir, MARKER_FILE)).catch(() => undefined);
+  if (text === undefined) return undefined;
+  try {
+    return { config: parseMarkerConfig(text) };
+  } catch (error) {
+    return { problem: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 /**
  * Whether the checkout at `dir` is an operations repo: its root marker lists
  * the operations template. A marker that is absent or cannot be read as
  * configuration makes it none, as the overview has it.
  */
 export async function isOperationsRepo(ctx: Context, dir = '.'): Promise<boolean> {
-  try {
-    return listsOperations(parseMarkerConfig(await ctx.readFile(join(dir, MARKER_FILE))));
-  } catch {
-    return false;
-  }
+  const marker = await rootMarker(ctx, dir);
+  return marker !== undefined && 'config' in marker && listsOperations(marker.config);
+}
+
+/** Why the root marker of the checkout at `dir` cannot be read as one; nothing where it can, or there is none. */
+export async function unreadableMarker(ctx: Context, dir = '.'): Promise<string | undefined> {
+  const marker = await rootMarker(ctx, dir);
+  return marker !== undefined && 'problem' in marker ? marker.problem : undefined;
 }
 
 /** How one app of the repo ended: the line it ends the run with, and its deploy where it got as far as one. */
@@ -766,7 +788,7 @@ export async function deployEnvironment(ctx: Context, options: EnvironmentOption
           host,
           image,
           ok: deployed.healthy,
-          line: `${app}: ${describeDeploy(deployed)}`,
+          line: `${app}: ${describeDeploy(deployed) || AS_PINNED}`,
           deploy: deployed,
         };
       } catch (error) {

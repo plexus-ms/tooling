@@ -34,7 +34,9 @@ import {
   environmentOf,
   imagePrefix,
   isOperationsRepo,
+  MARKER_FILE,
   UsageError,
+  unreadableMarker,
 } from '@plexus-ms/lib';
 import type { Command } from 'commander';
 import { contextOf } from '../program.ts';
@@ -114,8 +116,12 @@ export function register(program: Command): void {
             throw new UsageError(
               `deploying every app of the operations repo takes no ${misplaced.map(([, flag]) => flag).join(', ')}: its inventory is its own and each app’s image is pinned in its compose.yaml`,
             );
-        } else if (!opts.inventory)
-          throw new UsageError('deploying every app needs --inventory, the operations repo’s');
+        } else if (!opts.inventory) {
+          const problem = await unreadableMarker(ctx, dir);
+          throw new UsageError(
+            `deploying every app needs --inventory, the operations repo’s${problem ? `; ${MARKER_FILE} here could not be read as a marker: ${problem}` : ''}`,
+          );
+        }
         if (opts.commit && !/^[0-9a-f]{40}$/.test(opts.commit))
           throw new UsageError(`--commit ${opts.commit}: a full commit hash, 40 hex digits in lower case`);
         const env = process.env;
