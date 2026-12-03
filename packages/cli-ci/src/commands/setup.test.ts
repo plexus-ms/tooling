@@ -388,3 +388,35 @@ test('a deploy job waits for the network map, never for the cache host its repo 
   );
   assert.ok(!opReads(job).some((ref) => /turbo-cache/.test(ref ?? '')), 'a deploy job reads no cache token');
 });
+
+/** A manual run of a workflow of the repo, as the forge starts it. */
+const RUN = (workflow: string, branch: string) => ({
+  GITHUB_WORKFLOW: workflow,
+  GITHUB_EVENT_NAME: 'workflow_dispatch',
+  GITHUB_REF_NAME: branch,
+});
+
+for (const job of ['repo', 'deploy'] as const) {
+  test(`${job}: a run of on_push on a branch that deploys nowhere fails in one line naming the branch and the branches that deploy, before anything is read`, () => {
+    const run = runJob([job], { env: { ...CONNECT, ...RUN('on_push', 'feature-x') }, vault: VAULT });
+    assert.equal(run.status, 1, run.log);
+    assert.deepEqual(run.calls, []);
+    assert.match(run.log, /on_push.*feature-x.*main.*develop/);
+    assert.equal(run.log.trim().split('\n').length, 1, run.log);
+    assert.deepEqual([run.output, run.env], [{}, {}]);
+  });
+}
+
+for (const branch of ['main', 'develop']) {
+  test(`a run of on_push on ${branch} is not refused`, () => {
+    const run = runJob(['repo'], { env: { ...CONNECT, ...RUN('on_push', branch) }, vault: VAULT });
+    assert.equal(run.status, 0, run.log);
+  });
+}
+
+for (const workflow of ['on_commit', 'on_pr']) {
+  test(`a run of ${workflow} on a branch that deploys nowhere is not refused`, () => {
+    const run = runJob(['repo'], { env: { ...CONNECT, ...RUN(workflow, 'feature-x') }, vault: VAULT });
+    assert.equal(run.status, 0, run.log);
+  });
+}
