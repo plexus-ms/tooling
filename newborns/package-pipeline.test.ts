@@ -1,25 +1,23 @@
 // A newborn package repo through the job repo of its workflows: the steps as
 // the rendered workflow lists them, read out of the job's own checkout, each
-// run here in its order, as a job of the forge (GITHUB_ACTIONS=true). The
-// workflow itself runs only on the forge; what of a step this file stands in
-// for:
+// run here in its order, as a job of the forge (GITHUB_ACTIONS=true), by the
+// walk of jobs.ts. The workflow itself runs only on the forge; what of a step
+// this file stands in for:
 //
 //   actions/checkout    a fresh clone of the repo's origin at the commit of the run
-//   jdx/mise-action     mise install, and every later command through mise's environment
 //   changesets/action   what the action does with the two scripts it is given (its README and
 //                       source at the pinned version): with pending changesets it runs the version
 //                       script, which a "Version Packages" pull request would carry; without, the
 //                       publish script, handing it CHANGESETS_OUTPUT, the file of what it published,
 //                       from which the action tags and releases
-//   run                 the command, in a shell as the forge runs it: plx-ci setup itself, and the verbs
+//   run                 plx-ci setup itself, and the verbs
 //
 // A step's `if` and the expressions of its environment are the few the
 // workflow may hold (packages/lib/src/packageRepoPipeline.test.ts); any other
-// fails here. What setup hands on, its outputs and the environment of the job,
-// the later steps get as the forge gives them. The machine names no cache
-// server, so build replays nothing; the registry a package repo publishes to is
-// one on loopback that takes publishes (registry.ts), named for the scope in
-// the job's npmrc, as npm is a package repo's by default.
+// fails here. The machine names no cache server, so build replays nothing; the
+// registry a package repo publishes to is one on loopback that takes publishes
+// (registry.ts), named for the scope in the job's npmrc, as npm is a package
+// repo's by default.
 //
 // The repo has two packages: `@acme/my-lib`, and `@acme/my-cli`, which depends
 // on it and whose build and test read its build. A push to main with a pending
@@ -36,20 +34,14 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { parse } from 'yaml';
-import { born, close, git, open, put, relock, sh, tryRun } from './helpers.ts';
+import { born, close, open, put, relock, sh } from './helpers.ts';
+import { type Done, gitOk, handed, of, type Step, walk } from './jobs.ts';
 import { type Registry, startRegistry } from './registry.ts';
 
 let here = '';
 let registry: Registry | undefined;
 /** The npmrc of a job of this machine: the run's own, and the scope of the packages in the registry they publish to. */
 let npmrc = '';
-
-/** `git` that must succeed. */
-async function gitOk(dir: string, ...args: string[]): Promise<string> {
-  const ran = await git(dir, ...args);
-  assert.ok(ran.ok, ran.output);
-  return ran.output.trim();
-}
 
 before(async () => {
   here = await open('package-pipeline');
@@ -104,31 +96,6 @@ async function packageRepo(name: string, answers: Record<string, string> = {}): 
   return origin;
 }
 
-interface Step {
-  id?: string;
-  uses?: string;
-  if?: string;
-  run?: string;
-  with?: Record<string, string | number>;
-  env?: Record<string, string>;
-}
-
-/** What one step did: its conclusion and what it printed. */
-interface Done {
-  step: string;
-  conclusion: 'success' | 'failure' | 'skipped';
-  output: string;
-}
-
-/** The lines `name=value` a step appended to a file of the forge's, as a map. */
-const handed = (file: string): Record<string, string> =>
-  Object.fromEntries(
-    (existsSync(file) ? readFileSync(file, 'utf8') : '')
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
-  );
-
 let jobs = 0;
 
 /**
@@ -146,81 +113,44 @@ async function repoJob(
   const temp = join(here, 'runner', String(jobs++));
   const files = { GITHUB_OUTPUT: join(temp, 'output'), GITHUB_ENV: join(temp, 'env') };
   const published = join(temp, 'changesets-output.ndjson');
-  const inputs = { snapshot: options.snapshot ?? '' };
+  const snapshot = options.snapshot ?? '';
   await gitOk(here, 'clone', '-q', '--branch', ref, origin, job);
   await gitOk(job, 'remote', 'set-url', 'origin', 'https://github.com/acme/my-libs.git');
   mkdirSync(temp, { recursive: true });
-  let jobEnv: Record<string, string> = {
-    GITHUB_ACTIONS: 'true',
-    CI: 'true',
-    GITHUB_REPOSITORY: 'acme/my-libs',
-    GITHUB_ACTOR: 'a-maintainer',
-    GITHUB_WORKFLOW: workflow,
-    GITHUB_EVENT_NAME: workflow === 'on_pr' ? 'pull_request' : options.snapshot ? 'workflow_dispatch' : 'push',
-    GITHUB_REF_NAME: ref,
-    GITHUB_SHA: await gitOk(job, 'rev-parse', 'HEAD'),
-    RUNNER_TEMP: temp,
-    NPM_CONFIG_USERCONFIG: npmrc,
-  };
-  let failed = false;
-  const done: Done[] = [];
-
-  const value = (text: string): string => {
-    const known: Record<string, string> = {
-      '${{ github.token }}': 'a-job-token',
-      '${{ inputs.snapshot }}': inputs.snapshot,
-    };
-    const resolved = known[text];
-    if (resolved === undefined) throw new Error(`an expression this file does not stand in for: ${text}`);
-    return resolved;
-  };
-  const runs = (step: Step): boolean => {
-    if (failed) return false;
-    if (step.if === undefined) return true;
-    if (step.if === "${{ inputs.snapshot == '' }}") return inputs.snapshot === '';
-    if (step.if === "${{ inputs.snapshot != '' }}") return inputs.snapshot !== '';
-    throw new Error(`a condition this file does not stand in for: ${step.if}`);
-  };
-  /** A command as the forge runs it, through mise's environment. */
-  const shell = (command: string, env: Record<string, string> = {}) =>
-    tryRun('mise', ['exec', '--', 'sh', '-e', '-c', command], job, { ...jobEnv, ...files, ...env });
-
   const steps: Step[] = parse(readFileSync(join(job, '.github', 'workflows', `${workflow}.yml`), 'utf8')).jobs.repo
     .steps;
-  assert.match(steps[0]?.uses ?? '', /^actions\/checkout@/);
-  done.push({ step: 'checkout', conclusion: 'success', output: '' });
-  for (const step of steps.slice(1)) {
-    const name = step.id ?? step.run ?? step.uses?.replace(/@.*/, '') ?? '';
-    if (!runs(step)) {
-      done.push({ step: name, conclusion: 'skipped', output: '' });
-      continue;
-    }
-    let ran: { ok: boolean; output: string };
-    if (step.uses?.startsWith('jdx/mise-action@'))
-      ran = await tryRun('sh', ['-c', 'mise trust -q && mise install -q'], job, jobEnv);
-    else if (step.uses?.startsWith('changesets/action@')) {
+  const { done, ok } = await walk(steps, {
+    job,
+    env: {
+      GITHUB_ACTIONS: 'true',
+      CI: 'true',
+      GITHUB_REPOSITORY: 'acme/my-libs',
+      GITHUB_ACTOR: 'a-maintainer',
+      GITHUB_WORKFLOW: workflow,
+      GITHUB_EVENT_NAME: workflow === 'on_pr' ? 'pull_request' : options.snapshot ? 'workflow_dispatch' : 'push',
+      GITHUB_REF_NAME: ref,
+      GITHUB_SHA: await gitOk(job, 'rev-parse', 'HEAD'),
+      RUNNER_TEMP: temp,
+      NPM_CONFIG_USERCONFIG: npmrc,
+    },
+    files,
+    values: { '${{ github.token }}': 'a-job-token', '${{ inputs.snapshot }}': snapshot },
+    conditions: {
+      "${{ inputs.snapshot == '' }}": ({ failed }) => !failed && snapshot === '',
+      "${{ inputs.snapshot != '' }}": ({ failed }) => !failed && snapshot !== '',
+    },
+    action: async (step, shell) => {
+      if (!step.uses?.startsWith('changesets/action@'))
+        throw new Error(`a step this file does not stand in for: ${JSON.stringify(step)}`);
       const pending = readdirSync(join(job, '.changeset')).filter((f) => f.endsWith('.md'));
-      ran = pending.length
-        ? await shell(String(step.with?.['version-script']))
-        : await shell(String(step.with?.['publish-script']), { CHANGESETS_OUTPUT: published });
-    } else if (step.run) {
-      const stepEnv = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, value(v)]));
-      ran = await shell(step.run, stepEnv);
-      if (step.id === 'setup') jobEnv = { ...jobEnv, ...handed(files.GITHUB_ENV) };
-    } else throw new Error(`a step this file does not stand in for: ${JSON.stringify(step)}`);
-    done.push({ step: name, conclusion: ran.ok ? 'success' : 'failure', output: ran.output });
-    if (!ran.ok) failed = true;
-    if (name === options.last) break;
-  }
-  return { job, done, ok: !failed, published: existsSync(published) ? readFileSync(published, 'utf8') : '' };
+      return pending.length
+        ? shell(String(step.with?.['version-script']))
+        : shell(String(step.with?.['publish-script']), { CHANGESETS_OUTPUT: published });
+    },
+    last: options.last,
+  });
+  return { job, done, ok, published: existsSync(published) ? readFileSync(published, 'utf8') : '' };
 }
-
-/** What the step `name` of a job did. */
-const of = (run: { done: Done[] }, name: string): Done => {
-  const found = run.done.find((d) => d.step === name);
-  assert.ok(found, `no step ${name}: ${run.done.map((d) => d.step).join(', ')}`);
-  return found;
-};
 
 const conclusions = (run: { done: Done[] }) => run.done.map((d) => [d.step, d.conclusion]);
 const failure = (run: { done: Done[] }) => {
@@ -228,7 +158,8 @@ const failure = (run: { done: Done[] }) => {
   return `${failed?.step} failed:\n${failed?.output}`;
 };
 
-const SETUP_NPM = 'setup';
+const MISE = 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92';
+const CHANGESETS = 'changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51';
 const SNAPSHOT_STEPS = [
   'pnpm exec changeset version --snapshot "$SNAPSHOT"',
   'pnpm exec changeset publish --tag "$SNAPSHOT" --no-git-tag',
@@ -242,11 +173,11 @@ test('a push to main with a pending changeset runs test and build, my-cli after 
   assert.ok(run.ok, failure(run));
   assert.deepEqual(conclusions(run), [
     ['checkout', 'success'],
-    ['jdx/mise-action', 'success'],
-    [SETUP_NPM, 'success'],
+    [MISE, 'success'],
+    ['setup', 'success'],
     ['mise run test', 'success'],
     ['mise run build', 'success'],
-    ['changesets/action', 'success'],
+    [CHANGESETS, 'success'],
     [SNAPSHOT_STEPS[0], 'skipped'],
     [SNAPSHOT_STEPS[1], 'skipped'],
   ]);
@@ -273,8 +204,8 @@ test('merged, the next push publishes what build built, nothing installed or bui
 
   const run = await repoJob(npmOrigin, 'on_push', 'main');
   assert.ok(run.ok, failure(run));
-  assert.equal(of(run, 'changesets/action').conclusion, 'success');
-  const action = of(run, 'changesets/action').output;
+  assert.equal(of(run, CHANGESETS).conclusion, 'success');
+  const action = of(run, CHANGESETS).output;
   assert.doesNotMatch(
     action,
     /turbo run|> node build\.js|Packages: \+/,
@@ -313,7 +244,7 @@ test('started by hand with a dist-tag on a branch, it publishes the branch’s p
   const run = await repoJob(npmOrigin, 'on_push', 'my-change', { snapshot: 'my-change' });
   assert.ok(run.ok, failure(run));
   assert.deepEqual(conclusions(run).slice(5), [
-    ['changesets/action', 'skipped'],
+    [CHANGESETS, 'skipped'],
     [SNAPSHOT_STEPS[0], 'success'],
     [SNAPSHOT_STEPS[1], 'success'],
   ]);
@@ -330,7 +261,7 @@ test('a repo that publishes to the forge’s registry runs on_pr’s job repo an
   assert.ok(pr.ok, failure(pr));
   assert.deepEqual(conclusions(pr), [
     ['checkout', 'success'],
-    ['jdx/mise-action', 'success'],
+    [MISE, 'success'],
     ['setup', 'success'],
     ['mise run test', 'success'],
   ]);

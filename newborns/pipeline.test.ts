@@ -1,27 +1,25 @@
 // A newborn app repo through the job repo of its on_push.yml: the steps as the
 // rendered workflow lists them, read out of the job's own checkout, each run
 // here in its order, as a job of the forge (GITHUB_ACTIONS=true) on a push to
-// develop. The workflow itself runs only on the forge; what of a step this file
-// stands in for:
+// develop, by the walk of jobs.ts. The workflow itself runs only on the forge;
+// what of a step this file stands in for:
 //
 //   actions/checkout         a fresh clone of the repo's origin at the pushed commit
-//   jdx/mise-action          mise install, and every later command through mise's environment
-//   run                      the command, split on its spaces: plx-ci setup itself, with an `op`
-//                            that says its version, as plx-ci setup asks before it installs one, and
-//                            reads the vault's items from this file, and the verbs
+//   run                      plx-ci setup itself, with an `op` that says its version, as plx-ci
+//                            setup asks before it installs one, and reads the vault's items from
+//                            this file, and the verbs
 //   actions/upload-artifact  the files its path finds in the checkout, as the artifact holds them
 //
-// A step's `if` and the expressions of its environment are the few the
-// workflow may hold (packages/lib/src/pipeline.test.ts); any other fails here.
-// What setup hands on, its outputs and the environment of the job, the later
-// steps get as the forge gives them. The machine is a repo slot of a runner
-// host: it names its host's two cache servers and carries their tokens, as the
-// slot does, and builds through this machine's Docker, without a BuildKit
-// service. The servers are the binaries the role installs, against an S3
-// stand-in with the two buckets (caches.ts); the forge's registry is a registry
-// on loopback. No step of the rendered job installs Playwright's Chromium: the
-// suite's own `e2e` does, into the workspace's shared cache, which stands for
-// the cache a repo slot mounts from its host.
+// A step's `if` and the expressions of its environment are the few the workflow
+// may hold (packages/lib/src/pipeline.test.ts); any other fails here. The
+// machine is a repo slot of a runner host: it names its host's two cache
+// servers and carries their tokens, as the slot does, and builds through this
+// machine's Docker, without a BuildKit service. The servers are the binaries
+// the role installs, against an S3 stand-in with the two buckets (caches.ts);
+// the forge's registry is a registry on loopback. No step of the rendered job
+// installs Playwright's Chromium: the suite's own `e2e` does, into the
+// workspace's shared cache, which stands for the cache a repo slot mounts from
+// its host.
 //
 // The repo has two apps from app-nextjs: `web`, with two E2E suites, and `site`,
 // without one. The first run passes every step and pushes each app's image
@@ -40,7 +38,8 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { parse } from 'yaml';
 import { type Caches, startCaches } from './caches.ts';
-import { born, close, freePort, git, open, put, relock, sh, tryRun } from './helpers.ts';
+import { born, close, freePort, open, put, relock, sh, tryRun } from './helpers.ts';
+import { type Done, gitOk, of, type Step, walk } from './jobs.ts';
 
 const BROWSERS = join(import.meta.dirname, '..', 'node_modules', '.cache', 'ms-playwright');
 /** The app's server-actions key, as the vault holds it: made up. */
@@ -53,13 +52,6 @@ let container = '';
 let caches: Caches | undefined;
 /** What every step of a job gets beyond the world's: the forge's variables, the slot's, and where the images go. */
 let env: Record<string, string> = {};
-
-/** `git` that must succeed. */
-async function gitOk(dir: string, ...args: string[]): Promise<string> {
-  const ran = await git(dir, ...args);
-  assert.ok(ran.ok, ran.output);
-  return ran.output.trim();
-}
 
 before(async () => {
   here = await open('pipeline');
@@ -124,23 +116,6 @@ after(async () => {
   await close();
 });
 
-interface Step {
-  id?: string;
-  uses?: string;
-  if?: string;
-  run?: string;
-  with?: Record<string, string | number>;
-  env?: Record<string, string>;
-}
-
-/** What one step did: its conclusion, what it printed, and for an upload the artifact it would make. */
-interface Done {
-  step: string;
-  conclusion: 'success' | 'failure' | 'skipped';
-  output: string;
-  artifact?: { name: string; files: string[] };
-}
-
 /**
  * The files an upload step's path finds in a job's checkout, as the artifact holds them: below the first wildcard,
  * hidden files and the files in hidden directories left out, as the action leaves them out by default.
@@ -163,15 +138,6 @@ function upload(job: string, path: string): string[] {
   return found.sort();
 }
 
-/** The lines `name=value` a step appended to a file of the forge's, as a map. */
-const handed = (file: string): Record<string, string> =>
-  Object.fromEntries(
-    (existsSync(file) ? readFileSync(file, 'utf8') : '')
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
-  );
-
 let jobs = 0;
 
 /**
@@ -189,35 +155,6 @@ async function repoJob(
   // The runner's own directory, outside the checkout, as the forge's is.
   const temp = join(here, 'runner', String(jobs++));
   const files = { GITHUB_OUTPUT: join(temp, 'output'), GITHUB_ENV: join(temp, 'env') };
-  /** The job's environment: the world's, the forge's, and what setup handed on. */
-  let jobEnv: Record<string, string> = { ...env, ...machine, GITHUB_SHA: sha, RUNNER_TEMP: temp };
-  let outputs: Record<string, string> = {};
-  let failed = false;
-  let withMise = false;
-  const done: Done[] = [];
-  const conclusion = (id: string) => done.find((d) => d.step === id)?.conclusion;
-
-  /** The value of one of the expressions a step's environment may hold. */
-  const value = (text: string): string => {
-    const known: Record<string, string | undefined> = {
-      '${{ github.token }}': 'a-job-token',
-      '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}': 'a-service-account-token',
-    };
-    const output = /^\$\{\{ steps\.setup\.outputs\.([\w-]+) \}\}$/.exec(text)?.[1];
-    if (output) return outputs[output] ?? '';
-    const resolved = known[text];
-    if (resolved === undefined) throw new Error(`an expression this file does not stand in for: ${text}`);
-    return resolved;
-  };
-  /** Whether a step runs: by its condition, of the few a workflow may hold, else only where nothing failed. */
-  const runs = (step: Step): boolean => {
-    if (step.if === undefined) return !failed;
-    if (step.if === "${{ failure() && steps.e2e.conclusion == 'failure' }}")
-      return failed && conclusion('e2e') === 'failure';
-    if (step.if === "${{ always() && steps.setup.outputs.joined == 'true' }}") return outputs.joined === 'true';
-    throw new Error(`a condition this file does not stand in for: ${step.if}`);
-  };
-
   // The first step checks the repo out; the steps are read from that checkout, as the forge reads the workflow.
   await gitOk(here, 'clone', '-q', origin, job);
   await gitOk(job, 'checkout', '-q', sha);
@@ -226,55 +163,33 @@ async function repoJob(
   mkdirSync(temp, { recursive: true });
   const workflow = parse(readFileSync(join(job, '.github', 'workflows', 'on_push.yml'), 'utf8'));
   const steps: Step[] = workflow.jobs.repo.steps;
-  assert.match(steps[0]?.uses ?? '', /^actions\/checkout@/);
-  done.push({ step: 'checkout', conclusion: 'success', output: '' });
-
-  for (const step of steps.slice(1)) {
-    const name = step.id ?? step.run ?? step.uses ?? '';
-    if (!runs(step)) {
-      done.push({ step: name, conclusion: 'skipped', output: '' });
-      continue;
-    }
-    let ok = true;
-    let output = '';
-    let artifact: Done['artifact'];
-    if (step.uses?.startsWith('jdx/mise-action@')) {
-      const ran = await tryRun('sh', ['-c', 'mise trust -q && mise install -q'], job, jobEnv);
-      ({ ok, output } = ran);
-      withMise = true;
-    } else if (step.uses?.startsWith('actions/upload-artifact@')) {
+  const { done, ok } = await walk(steps, {
+    job,
+    env: { ...env, ...machine, GITHUB_SHA: sha, RUNNER_TEMP: temp },
+    files,
+    values: {
+      '${{ github.token }}': 'a-job-token',
+      '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}': 'a-service-account-token',
+    },
+    conditions: {
+      "${{ failure() && steps.e2e.conclusion == 'failure' }}": ({ failed, conclusion }) =>
+        failed && conclusion('e2e') === 'failure',
+      "${{ always() && steps.setup.outputs.joined == 'true' }}": ({ outputs }) => outputs.joined === 'true',
+    },
+    action: async (step) => {
+      if (!step.uses?.startsWith('actions/upload-artifact@'))
+        throw new Error(`a step this file does not stand in for: ${JSON.stringify(step)}`);
       const { name: artifactName = '', path = '' } = step.with ?? {};
-      artifact = {
+      const artifact = {
         name: String(artifactName).replace('${{ github.run_attempt }}', '1'),
         files: upload(job, String(path)),
       };
-    } else if (step.run) {
-      assert.ok(withMise, `${step.run} runs before mise`);
-      const stepEnv = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, value(v)]));
-      const ran = await tryRun('mise', ['exec', '--', ...step.run.split(' ')], job, {
-        ...jobEnv,
-        ...files,
-        ...stepEnv,
-      });
-      ({ ok, output } = ran);
-      if (step.id === 'setup') {
-        outputs = handed(files.GITHUB_OUTPUT);
-        jobEnv = { ...jobEnv, ...handed(files.GITHUB_ENV) };
-      }
-    } else throw new Error(`a step this file does not stand in for: ${JSON.stringify(step)}`);
-    done.push({ step: name, conclusion: ok ? 'success' : 'failure', output, ...(artifact && { artifact }) });
-    after(name, job);
-    if (!ok) failed = true;
-  }
-  return { job, done, ok: !failed };
+      return { ok: true, output: '', artifact };
+    },
+    after,
+  });
+  return { job, done, ok };
 }
-
-/** What the step `name` of a job did. */
-const of = (run: { done: Done[] }, name: string): Done => {
-  const found = run.done.find((d) => d.step === name);
-  assert.ok(found, `no step ${name}: ${run.done.map((d) => d.step).join(', ')}`);
-  return found;
-};
 
 /** Turbo's summary of a run, `<cached> of <total>`, one per turbo run in the output. */
 const summaries = (output: string): [number, number][] =>
