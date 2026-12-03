@@ -30,9 +30,10 @@
 // The case took two minutes cold, with the base image already present, and between 15 seconds and
 // three minutes warm, as fast as node's download.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { parse } from 'yaml';
 import { born, builtVersion, close, git, open, put, type Ran, sh, tryRun } from './helpers.ts';
@@ -367,8 +368,8 @@ test('on a slot the plx-ci the later steps run is the one the workflow names, no
 });
 
 const IMAGE_DIR = join(import.meta.dirname, '..', 'ansible', 'ci', 'roles', 'actions_runners', 'files', 'ci-runner');
-/** The slot's image, kept between runs like the other newborns' images, so that a warm run builds nothing. */
-const SLOT_IMAGE = 'plx-newborn-deploy-job-slot:latest';
+/** The slot's image, tagged by what it is built from (`slot`) and kept between runs, so that a warm run builds nothing. */
+const SLOT_IMAGE = 'plx-newborn-deploy-job-slot';
 /** How long a slot's container lives at most, so that one a killed run leaves goes by itself. */
 const SLOT_LIFETIME = 30 * 60;
 
@@ -379,10 +380,18 @@ const SLOT_LIFETIME = 30 * 60;
  * sudoers line out of the instruction that creates them, the download of mise at its pin into /usr/local/bin, the copy
  * of mise.toml as the system config, the line that installs and shims the system tools as root, USER and WORKDIR. The
  * system config is the image's own [settings] block and its plx-ci line. Left out on purpose: the Actions runner,
- * docker's client, the browsers' libraries, corepack and ci-mise-install, none of which the step runs, and the
- * system config's other tools (the vault's CLI, gh, exo), which the step does not name: plx-ci alone is enough for
- * mise to rebuild the system shims. A line the test takes that the Dockerfile no longer has fails the test.
+ * docker's client, the browsers' libraries, corepack and ci-mise-install, none of which the step runs (`LEFT_OUT`), and
+ * the system config's other tools (the vault's CLI, gh, exo), which the step does not name: plx-ci alone is enough for
+ * mise to rebuild the system shims. A line the test takes that the Dockerfile no longer has fails the test, and so
+ * does a RUN, COPY or ADD of the Dockerfile that it neither takes nor leaves out by name.
  */
+const LEFT_OUT: Record<string, RegExp> = {
+  "docker's client": /^RUN curl [^\n]*docker\.tgz/,
+  "the browsers' libraries": /playwright@[^\n]* install-deps/,
+  corepack: /^RUN corepack enable$/,
+  'ci-mise-install': /^COPY [^\n]*ci-mise-install /,
+};
+
 function slotImage(): { dockerfile: string; config: string } {
   const text = readFileSync(join(IMAGE_DIR, 'Dockerfile'), 'utf8');
   // The instructions, each with its continuation lines, comments and blank lines dropped.
@@ -403,6 +412,7 @@ function slotImage(): { dockerfile: string; config: string } {
   };
   const kept: string[] = [];
   for (const instruction of instructions) {
+    const before = kept.length;
     if (/^(FROM|ENV|USER|WORKDIR) /.test(instruction))
       kept.push(take(instruction.split(' ')[0] as string, instruction));
     else if (/^ARG MISE_(VERSION|SHA256)=/.test(instruction)) kept.push(take('ARG MISE_*', instruction));
@@ -417,6 +427,11 @@ function slotImage(): { dockerfile: string; config: string } {
       const sudoers = /echo '[^']*' >\/etc\/sudoers\.d\/runner/.exec(instruction)?.[0];
       if (user && sudoers) kept.push(take('the user runner and sudoers', `RUN ${user} && ${sudoers}`));
     }
+    if (kept.length === before && /^(RUN|COPY|ADD) /.test(instruction))
+      assert.ok(
+        Object.values(LEFT_OUT).some((pattern) => pattern.test(instruction)),
+        `an instruction of the image's Dockerfile this test neither takes nor leaves out:\n${instruction}`,
+      );
   }
   for (const what of [
     'FROM',
@@ -438,23 +453,16 @@ function slotImage(): { dockerfile: string; config: string } {
   return { dockerfile: `${kept.join('\n')}\n`, config: `[tools]\n${pin}\n\n${settings}` };
 }
 
-/** Whether a process of this pid namespace has the pid. */
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
-  }
-}
-
 /**
  * A delivery slot of a runner host, as ci-runner-slot starts one: a container of the image (`slotImage`) on the host's
- * network, as the user runner, with no capability, so that sudo fails as it does there. Mounted of the host's is only
+ * network, as the user runner, with no capability (which ci-runner-slot must still give), so that sudo fails as it does
+ * there. Mounted of the host's is only
  * what this file must hand a step: the case's own directory, the action's source, the registry's npmrc, and the mise
  * the action downloaded in `before`, which is copied to where the action keeps it, so that the action verifies it and
- * downloads nothing. The container lives `SLOT_LIFETIME` at most, and is named for this process, so that a later run
- * removes one whose run is gone.
+ * downloads no mise, only its signed checksums. The container is named for the run's directory, lives `SLOT_LIFETIME`
+ * at most and is removed by `after`. The image is tagged by a hash of its Dockerfile and config, so that two checkouts
+ * with different Dockerfiles do not test each other's image, and the older tags of its name are removed where no
+ * container uses them.
  */
 async function slot(name: string): Promise<Machine> {
   const root = join(here, 'cases', name);
@@ -463,14 +471,19 @@ async function slot(name: string): Promise<Machine> {
   for (const sub of ['temp', 'tool-cache']) mkdirSync(join(temp, sub), { recursive: true });
   for (const file of ['env', 'path', 'output', 'state']) writeFileSync(join(temp, file), '');
   await sh('chmod', ['-R', 'a+rwX', root], here);
+  assert.match(
+    readFileSync(join(IMAGE_DIR, '..', 'ci-runner-slot'), 'utf8'),
+    /--cap-drop ALL/,
+    'ci-runner-slot starts a slot with no capability, as this test does',
+  );
   const { dockerfile, config } = slotImage();
   put(here, { 'slot-image/Dockerfile': dockerfile, 'slot-image/mise.toml': config });
-  await sh('docker', ['build', '-q', '-t', SLOT_IMAGE, join(here, 'slot-image')], here);
-  const left = await sh('docker', ['ps', '-a', '--filter', 'name=-deploy-job-slot$', '--format', '{{.Names}}'], here);
-  for (const container of left.split('\n')) {
-    const pid = Number(/^plx-newborn-(\d+)-deploy-job-slot$/.exec(container)?.[1]);
-    if (pid && !alive(pid)) await tryRun('docker', ['rm', '-f', container], here);
-  }
+  const tag = createHash('sha256').update(dockerfile).update('\0').update(config).digest('hex').slice(0, 16);
+  const image = `${SLOT_IMAGE}:${tag}`;
+  const tags = await sh('docker', ['images', SLOT_IMAGE, '--format', '{{.Tag}}'], here);
+  for (const old of tags.split('\n').filter((other) => other && other !== tag))
+    await tryRun('docker', ['rmi', `${SLOT_IMAGE}:${old}`], here);
+  await sh('docker', ['build', '-q', '-t', image, join(here, 'slot-image')], here);
   const npmrc = join(here, 'npmrc');
   const seed = join(here, 'mise-data', 'bin');
   const mounts = [
@@ -479,7 +492,7 @@ async function slot(name: string): Promise<Machine> {
     `${seed}:${seed}:ro`,
     ...(existsSync(npmrc) ? [`${npmrc}:${npmrc}:ro`] : []),
   ];
-  slotContainer = `plx-newborn-${process.pid}-deploy-job-slot`;
+  slotContainer = `${basename(here)}-slot`;
   await sh(
     'docker',
     [
@@ -496,7 +509,7 @@ async function slot(name: string): Promise<Machine> {
       '--memory',
       '2g',
       ...mounts.flatMap((mount) => ['-v', mount]),
-      SLOT_IMAGE,
+      image,
       'sleep',
       String(SLOT_LIFETIME),
     ],
