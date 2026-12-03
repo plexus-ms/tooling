@@ -45,7 +45,7 @@
 //      fails the run, which pushes nothing.
 //   2. The two renders are merged into each site by the engine's rules
 //      (sync.ts): a local edit merges, a conflict stays in the file between
-//      `<<<<<<< current` and `>>>>>>> new render`, a clean merge that leaves a
+//      `<<<<<<< current` and `>>>>>>> new render`, a merge that leaves a
 //      TOML file unreadable (a key the template starts to render that the repo
 //      has already, mergeCheck.ts) is such a conflict at the template's line,
 //      a file the version drops and the user edited is kept without markers,

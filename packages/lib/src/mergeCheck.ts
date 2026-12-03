@@ -1,5 +1,5 @@
 // mergeCheck: what plx holds each merged file to (sync.ts), through the
-// engine's check of a clean merge (`checkedMergeFile` of
+// engine's check of a merge (`checkedMergeFile` of
 // @plexus-ms/cli-template). git merges lines, and a template that starts to
 // render a key a repo already has elsewhere in the file merges clean into a
 // file that holds the key twice; mise refuses such a mise.toml, and every task

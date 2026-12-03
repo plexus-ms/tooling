@@ -45,7 +45,7 @@
 // template asks any more, update.ts) are taken out in the same splice
 // (`removeMarkerKeys`), which leaves every other byte as it was.
 //
-// Each site's merge holds its files to `readable` (mergeCheck.ts): a clean merge
+// Each site's merge holds its files to `readable` (mergeCheck.ts): a merge
 // that leaves a TOML file with a key twice is a conflict at the template's line.
 //
 // Performing a plan writes the merges, each site's in turn, then the markers.
