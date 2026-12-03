@@ -24,9 +24,12 @@
 // are bare repositories of the run's scratch directory. Nothing leaves it.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { parse } from 'yaml';
 import { close, git, open, sh, tryRun } from './helpers.ts';
 import { startRegistry } from './registry.ts';
 
@@ -165,9 +168,16 @@ after(async () => {
 let made = 0;
 
 /** A repo of `kind` made by the plx of `version`, committed and pushed to an origin of its own; its directory. */
-async function repoAt(version: string, kind: 'app' | 'operations', answers: string[] = []): Promise<string> {
+async function repoAt(
+  version: string,
+  kind: 'app' | 'package' | 'operations',
+  answers: string[] = [],
+): Promise<string> {
   const [branch, templates] =
-    kind === 'app' ? ['develop', ['repo-turbo', 'updates']] : ['main', ['repo-operations', 'updates']];
+    kind === 'operations'
+      ? ['main', ['repo-operations', 'updates']]
+      : [kind === 'app' ? 'develop' : 'main', ['repo-turbo', 'updates']];
+  if (kind === 'package') answers = ['-a', 'publishes_packages=true', ...answers];
   made += 1;
   const name = `${kind}-${version}-${made}`;
   const dir = join(here, 'repos', name);
@@ -283,4 +293,180 @@ test(`operations: a repo of ${RELEASED} that lists a host in the group ci gets a
   await sh('git', ['clone', '-q', '--branch', `plexus/${FIRST}`, originOf(repo), clone], here, env);
   const doctor = await tryRun('node', [plxOf(FIRST), 'doctor'], clone, env);
   assert.match(doctor.output, /`inventory\/hosts\.yml` holds a conflict marker/);
+});
+
+// The steps of the repo's own plx-update.yml, read out of the job's checkout
+// and run here in their order against the repo's local origin, as the forge
+// runs them: the first checkout is a clone of the origin, mise puts `plx` and
+// `plx-ci` on the path (here the build's, at the version the repo is on, and
+// the workspace's `plx-ci`), `plx-ci setup update` mints the App's token from
+// a stand-in forge on loopback, and the second checkout, which the forge makes
+// with that token, is checked to be handed it. `gh` is the stand-in above,
+// which also says which token it was called with. Whether the forge runs the
+// workflow is not tried here.
+const CI = join(WORKSPACE, 'packages', 'cli-ci', 'dist', 'plx-ci.js');
+const PRIVATE_KEY = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
+  type: 'pkcs8',
+  format: 'pem',
+}) as string;
+const MINTED = 'ghs_minted-for-my-app';
+
+let forge: Server | undefined;
+let forgeUrl = '';
+after(() => forge?.close());
+
+/** The stand-in forge on loopback: the installation of the repo, and a token for it. */
+async function forgeOf(): Promise<string> {
+  if (forge) return forgeUrl;
+  forge = createServer((req, res) => {
+    const answer = (status: number, body: unknown) => res.writeHead(status).end(JSON.stringify(body));
+    if (req.method === 'GET' && req.url === '/repos/acme/my-app/installation') answer(200, { id: 7 });
+    else if (req.method === 'POST' && req.url === '/app/installations/7/access_tokens') answer(201, { token: MINTED });
+    else answer(404, { message: `no ${req.method} ${req.url}` });
+  });
+  await new Promise<void>((done) => forge?.listen(0, '127.0.0.1', done));
+  forgeUrl = `http://127.0.0.1:${(forge.address() as { port: number }).port}`;
+  return forgeUrl;
+}
+
+let jobs = 0;
+
+/**
+ * The job `update` of the workflow of `repo`, born by the plx of `by` and checked out from `branch`, on `event` with
+ * the version `named` in the manual run's input; with the App's credentials on the forge unless `credentials` is
+ * false. What each step did, the arguments `plx` was called with, and the token the second checkout was handed.
+ */
+async function updateJob(
+  by: string,
+  repo: string,
+  branch: string,
+  event: 'schedule' | 'workflow_dispatch',
+  named = '',
+  credentials = true,
+) {
+  const n = jobs++;
+  const job = join(here, 'update-jobs', String(n));
+  const temp = join(here, 'update-runner', String(n));
+  const bin = join(temp, 'bin');
+  mkdirSync(bin, { recursive: true });
+  const calls = join(temp, 'plx.calls');
+  const tokens = join(temp, 'gh.tokens');
+  const script = (name: string, body: string) => {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(bin, name), 0o755);
+  };
+  script('plx', `echo "$*" >> '${calls}'\nexec node '${plxOf(by)}' "$@"`);
+  script('plx-ci', `exec node '${CI}' "$@"`);
+  script('gh', `echo "$GH_TOKEN $*" >> '${tokens}'\nexec '${join(here, 'shims', 'gh')}' "$@"`);
+  await sh('git', ['clone', '-q', '--branch', branch, originOf(repo), job], here, env);
+  const workflow = parse(readFileSync(join(job, '.github', 'workflows', 'plx-update.yml'), 'utf8'));
+  const files = { GITHUB_OUTPUT: join(temp, 'output'), GITHUB_ENV: join(temp, 'env'), GITHUB_PATH: join(temp, 'path') };
+  const jobEnv = {
+    ...env,
+    ...files,
+    PATH: `${bin}:${env.PATH}`,
+    GITHUB_ACTIONS: 'true',
+    GITHUB_REPOSITORY: 'acme/my-app',
+    GITHUB_EVENT_NAME: event,
+    GITHUB_API_URL: await forgeOf(),
+    RUNNER_TEMP: temp,
+    RUNNER_ENVIRONMENT: 'github-hosted',
+  };
+  const expressions: Record<string, string> = {
+    '${{ vars.GH_CLIENT_ID }}': credentials ? 'Iv1.acme' : '',
+    '${{ secrets.GH_PRIVATE_KEY }}': credentials ? PRIVATE_KEY : '',
+    '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}': '',
+    '${{ github.token }}': 'a-job-token',
+    '${{ inputs.version }}': named,
+  };
+  let outputs: Record<string, string> = {};
+  /** An expression of the few the workflow may hold, evaluated; any other fails here. */
+  const value = (text: string): string =>
+    text.replace(/\$\{\{ (.*?) \}\}/g, (whole, inner: string) => {
+      if (inner === 'steps.setup.outputs.app-token') return outputs['app-token'] ?? '';
+      if (inner === "github.event_name == 'workflow_dispatch' && '--now' || ''")
+        return event === 'workflow_dispatch' ? '--now' : '';
+      const known = expressions[whole];
+      if (known === undefined) throw new Error(`an expression this file does not stand in for: ${whole}`);
+      return known;
+    });
+  const done: { step: string; ok: boolean; output: string }[] = [];
+  let checkoutToken: string | undefined;
+  let failed = false;
+  for (const step of workflow.jobs.update.steps as {
+    id?: string;
+    uses?: string;
+    run?: string;
+    with?: Record<string, string>;
+    env?: Record<string, string>;
+  }[]) {
+    if (step.uses?.startsWith('actions/checkout@')) {
+      if (step.with?.token) checkoutToken = value(step.with.token);
+      continue;
+    }
+    if (step.uses?.startsWith('jdx/mise-action@')) continue;
+    if (!step.run) throw new Error(`a step this file does not stand in for: ${JSON.stringify(step)}`);
+    if (failed) continue;
+    const stepEnv = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, value(v)]));
+    const ran = await tryRun('bash', ['-e', '-c', value(step.run)], job, { ...jobEnv, ...stepEnv });
+    done.push({ step: step.id ?? step.run, ...ran });
+    if (step.id === 'setup')
+      outputs = Object.fromEntries(
+        readFileSync(files.GITHUB_OUTPUT, 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]),
+      );
+    if (!ran.ok) failed = true;
+  }
+  const read = (file: string) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : []);
+  return { done, calls: read(calls), tokens: read(tokens), checkoutToken, failed };
+}
+
+for (const [kind, branch] of [
+  ['app', 'develop'],
+  ['package', 'main'],
+] as const) {
+  test(`${kind}: the manual run of the rendered plx-update.yml names a version, mints the App's token, and pushes plexus/${SECOND} and asks for its pull request with that token as plx[bot]`, async () => {
+    const repo = await repoAt(FIRST, kind);
+    const run = await updateJob(FIRST, repo, branch, 'workflow_dispatch', SECOND);
+    const failure = run.done.find((d) => !d.ok);
+    assert.ok(!run.failed, `${failure?.step}:\n${failure?.output}`);
+    assert.deepEqual(run.calls, [`-y update --now --to ${SECOND}`]);
+    assert.equal(run.checkoutToken, MINTED, 'the second checkout is handed the App’s token');
+    const origin = originOf(repo);
+    const tip = (format: string) =>
+      execFileSync('git', ['log', '-1', `--format=${format}`, `plexus/${SECOND}`], {
+        cwd: origin,
+        encoding: 'utf8',
+      }).trim();
+    assert.equal(tip('%an <%ae>'), 'plx[bot] <plx-bot@users.noreply.github.com>');
+    assert.equal(tip('%cn <%ce>'), 'plx[bot] <plx-bot@users.noreply.github.com>');
+    const created = run.tokens.filter((line) => line.includes('pr create'));
+    assert.equal(created.length, 1, run.tokens.join('\n'));
+    assert.match(created[0] ?? '', new RegExp(`^${MINTED} pr create`));
+  });
+}
+
+test('app: the scheduled run asks for nothing but plx -y update, and a manual run without a version for the newest', async () => {
+  const repo = await repoAt(FIRST, 'app');
+  const scheduled = await updateJob(FIRST, repo, 'develop', 'schedule');
+  assert.ok(!scheduled.failed, scheduled.done.map((d) => d.output).join('\n'));
+  assert.deepEqual(scheduled.calls, ['-y update']);
+  const manual = await updateJob(FIRST, repo, 'develop', 'workflow_dispatch');
+  assert.deepEqual(manual.calls, ['-y update --now']);
+});
+
+test('app: a repo with neither the App’s credentials on the forge nor a vault fails the setup in one line that names both ways, and runs no update', async () => {
+  const repo = await repoAt(FIRST, 'app');
+  const run = await updateJob(FIRST, repo, 'develop', 'schedule', '', false);
+  assert.ok(run.failed);
+  assert.deepEqual(
+    run.done.map((d) => d.step),
+    ['setup'],
+  );
+  const lines = run.done[0]?.output.trim().split('\n') ?? [];
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0] ?? '', /GH_CLIENT_ID.*GH_PRIVATE_KEY.*github-app/);
+  assert.deepEqual(run.calls, []);
 });
