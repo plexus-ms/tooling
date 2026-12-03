@@ -176,26 +176,15 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
       variables.PLX_TURBO_SHARED_TOKEN = await vault.read(`op://${vaultName}/turbo-cache/shared-token`);
       variables.PLX_TURBO_TRUSTED_TOKEN = await vault.read(`op://${vaultName}/turbo-cache/trusted-token`);
     }
-    const token = need('GITHUB_TOKEN', env);
     if (images) {
       const docker = join(temp, 'docker');
       // The forge masks its token, not the token encoded.
-      const auth = Buffer.from(`${need('GITHUB_ACTOR', env)}:${token}`).toString('base64');
+      const auth = Buffer.from(`${need('GITHUB_ACTOR', env)}:${need('GITHUB_TOKEN', env)}`).toString('base64');
       mask(ctx, auth);
       plan.push(
         ...login(join(docker, 'config.json'), `${JSON.stringify({ auths: { [IMAGE_REGISTRY]: { auth } } })}\n`),
       );
       variables.DOCKER_CONFIG = docker;
-    }
-    // Before it publishes, `changeset publish` asks the registry of each package's scope which versions exist: a
-    // package repo that publishes to the forge's registry has its scope, the owner's in lower case as that registry
-    // requires, mapped to it, or every version would count as unpublished there and be refused when published again.
-    const scope =
-      options.publishes === 'github' ? `@${owner.toLowerCase()}:registry=https://${PACKAGE_REGISTRY}\n` : '';
-    if (options.privatePackages || scope) {
-      const npmrc = join(temp, 'npm', 'npmrc');
-      plan.push(...login(npmrc, `//${PACKAGE_REGISTRY}/:_authToken=${token}\n${scope}`));
-      variables.NPM_CONFIG_USERCONFIG = npmrc;
     }
   } else if (permissions) {
     const app = forgeApp ?? (await appOf(ctx, vault, vaultName));
@@ -221,6 +210,18 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
       run('ssh-add', ['-'], { input: sshKey, env: { SSH_AUTH_SOCK: socket } }),
     );
     variables.SSH_AUTH_SOCK = socket;
+  }
+  // Before it publishes, `changeset publish` asks the registry of each package's scope which versions exist: a
+  // package repo that publishes to the forge's registry has its scope, the owner's in lower case as that registry
+  // requires, mapped to it, or every version would count as unpublished there and be refused when published again.
+  const scope =
+    options.job === 'repo' && options.publishes === 'github'
+      ? `@${owner.toLowerCase()}:registry=https://${PACKAGE_REGISTRY}\n`
+      : '';
+  if (options.job !== 'deploy' && (options.privatePackages || scope)) {
+    const npmrc = join(temp, 'npm', 'npmrc');
+    plan.push(...login(npmrc, `//${PACKAGE_REGISTRY}/:_authToken=${need('GITHUB_TOKEN', env)}\n${scope}`));
+    variables.NPM_CONFIG_USERCONFIG = npmrc;
   }
 
   if (vault)
