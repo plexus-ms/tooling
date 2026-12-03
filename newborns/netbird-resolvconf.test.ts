@@ -8,10 +8,13 @@
 // nameservers, all of them the provider's, and no overlay name resolves.
 //
 // The role's task file runs on the host as the role runs it, and the role
-// names it. After a run the overlay's resolver is the first nameserver and its
-// domain the first of the search list, whether NetBird registered before the
-// run or registers after it, under the interface the role is told; the rest of
-// interface-order is the package's, and a second run changes nothing. Where
+// runs it before it starts NetBird's daemon. After a run the overlay's
+// resolver is the first nameserver and its domain the first of the search
+// list, whether NetBird registered before the run or registers after it,
+// under the interface the role is told; the rest of interface-order is the
+// package's, and a second run changes nothing. The file is written again
+// within the run, before the play's next task, and no handler another role
+// notified earlier in the play runs for it. Where
 // the package's interface-order comes back, as when a person takes the file of
 // a new version, the next run ranks the overlay's resolver first again. Where
 // /etc/resolv.conf is not resolvconf's, a link to systemd-resolved's stub or a
@@ -40,6 +43,47 @@ const PLAY = `- name: The overlay's resolver
       ansible.builtin.include_role:
         name: plexus.host.netbird
         tasks_from: resolvconf
+`;
+/**
+ * The task file between a task of an earlier role that notifies a handler
+ * and tasks that read what the ranking left: the overlay's resolver leads at
+ * once, and the earlier role's handler has not run.
+ */
+const WITHIN = `- name: The overlay's resolver within one play
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  handlers:
+    - name: Mark that the earlier role's handler ran
+      ansible.builtin.file:
+        path: /root/handler-ran
+        state: touch
+        mode: "0644"
+  tasks:
+    - name: A task of an earlier role that notifies its handler
+      ansible.builtin.command: "true"
+      changed_when: true
+      notify: Mark that the earlier role's handler ran
+    - name: The netbird role's ranking
+      ansible.builtin.include_role:
+        name: plexus.host.netbird
+        tasks_from: resolvconf
+    - name: Read resolv.conf
+      ansible.builtin.command: cat /etc/resolv.conf
+      register: read
+      changed_when: false
+    - name: The overlay's resolver leads already
+      ansible.builtin.assert:
+        that: (read.stdout_lines | select('match', '^nameserver') | first).split()[1] == overlay
+        fail_msg: resolv.conf is not written again within the run
+    - name: Find whether the earlier role's handler ran
+      ansible.builtin.stat:
+        path: /root/handler-ran
+      register: mark
+    - name: The earlier role's handler has not run
+      ansible.builtin.assert:
+        that: not mark.stat.exists
+        fail_msg: a handler of another role ran at the netbird role
 `;
 /** The whole role, to list what it runs. */
 const ROLE = `- name: The netbird role
@@ -110,7 +154,12 @@ async function resolver(): Promise<{ nameservers: string[]; search: string[] }> 
 
 before(async () => {
   here = await open('netbird-resolvconf', { registry: false });
-  put(here, { 'image/Dockerfile': DOCKERFILE, 'play/resolvconf.yml': PLAY, 'play/role.yml': ROLE });
+  put(here, {
+    'image/Dockerfile': DOCKERFILE,
+    'play/resolvconf.yml': PLAY,
+    'play/within.yml': WITHIN,
+    'play/role.yml': ROLE,
+  });
   await sh('docker', ['build', '-q', '-t', IMAGE, join(here, 'image')], here);
   const started = (
     await sh(
@@ -121,8 +170,9 @@ before(async () => {
         '--rm',
         '--name',
         `plx-newborn-${process.pid}-netbird-resolvconf`,
-        // To unmount the resolv.conf Docker mounts, so that resolvconf's package can link its own.
-        '--privileged',
+        // To unmount the resolv.conf Docker mounts, so that resolvconf's package can link its own; nothing else.
+        '--cap-add',
+        'SYS_ADMIN',
         '-v',
         `${join(WORKSPACE, 'ansible')}:/collections/ansible_collections/plexus:ro`,
         '-v',
@@ -162,10 +212,17 @@ describe('the netbird role ranks the overlay’s resolver first where resolvconf
     assert.equal(found.nameservers.includes(OVERLAY), false);
   });
 
-  test('the role runs the ranking', async () => {
+  test('the role runs the ranking, before it starts NetBird’s daemon', async () => {
     const listed = await play('role.yml', {}, ['--list-tasks']);
     assert.equal(listed.ok, true, listed.output.slice(-6000));
-    assert.match(listed.output, /plexus\.host\.netbird : Rank the overlay's resolver first/);
+    const tasks = listed.output.split('\n');
+    const at = (name: string) =>
+      tasks.findIndex((line) => new RegExp(`plexus\\.host\\.netbird : ${name}\\s+TAGS:`).test(line));
+    const ranking = at("Rank the overlay's resolver first");
+    const daemon = at('Enable and start the NetBird daemon');
+    assert.ok(ranking >= 0, `the ranking is not listed:\n${listed.output}`);
+    assert.ok(daemon >= 0, `the daemon's start is not listed:\n${listed.output}`);
+    assert.ok(ranking < daemon, `the ranking is listed after the daemon's start:\n${listed.output}`);
   });
 
   test('a run ranks a record NetBird registered before it first: its resolver and its domain lead, and the rest of interface-order is the package’s', async () => {
@@ -192,6 +249,14 @@ describe('the netbird role ranks the overlay’s resolver first where resolvconf
     const ran = await play('resolvconf.yml');
     assert.equal(ran.ok, true, ran.output.slice(-6000));
     assert.equal(changed(ran.output), 0, ran.output.slice(-3000));
+  });
+
+  test('within the run: the file is written again before the play’s next task, and no handler of another role runs early', async () => {
+    await shellOnHost(`cp ${PACKAGED} ${ORDER} && resolvconf -u && rm -f /root/handler-ran`);
+    assert.equal((await resolver()).nameservers.includes(OVERLAY), false);
+    const ran = await play('within.yml', { overlay: OVERLAY });
+    assert.equal(ran.ok, true, ran.output.slice(-6000));
+    assert.equal((await resolver()).nameservers[0], OVERLAY);
   });
 
   test('a record NetBird registers after the run leads too', async () => {
