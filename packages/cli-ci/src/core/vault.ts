@@ -33,6 +33,25 @@ export function mask(ctx: Context, value: string): void {
   for (const line of value.split('\n').map((l) => l.trim())) if (line) ctx.io.stdout.write(`::add-mask::${line}\n`);
 }
 
+/**
+ * The step's environment without the vault's credentials (OP_*) and the App's
+ * key (GH_PRIVATE_KEY), for what a job downloads, installs or merely asks,
+ * none of which needs them: `clean` for a read, whose environment replaces
+ * the process's, and `blank`, the same names unset, for a plan step, whose
+ * environment is laid over it.
+ */
+export function withoutSecrets(env: NodeJS.ProcessEnv): { clean: NodeJS.ProcessEnv; blank: NodeJS.ProcessEnv } {
+  const secret = (name: string) => name.startsWith('OP_') || name === 'GH_PRIVATE_KEY';
+  return {
+    clean: Object.fromEntries(Object.entries(env).filter(([name]) => !secret(name))),
+    blank: Object.fromEntries(
+      Object.keys(env)
+        .filter(secret)
+        .map((name) => [name, undefined]),
+    ),
+  };
+}
+
 /** How this runner reaches the vault, or undefined where it carries no credential for it, which only a job without secrets does. */
 export function vaultAccess(env: NodeJS.ProcessEnv = process.env): VaultAccess | undefined {
   if (CONNECT.every((name) => env[name])) return 'connect';

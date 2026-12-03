@@ -20,13 +20,14 @@
 // `--no-autostart`, which starts no gpg-agent or dirmngr (neither is needed
 // to import a public key or verify a signature); and none of the four, nor
 // the installed op asked for its version, sees the vault's credentials
-// (OP_*). `op` itself is run only after it verifies.
+// (OP_*) or the App's key. `op` itself is run only after it verifies.
 //
 // The version is stated here and nowhere else in the code. The environment
 // image pins the same version in its mise.toml (aqua:1password/cli); a person
 // moves the two together, and a test holds them equal.
 import { join } from 'node:path';
 import { type Context, run } from '@plexus-ms/lib';
+import { withoutSecrets } from './vault.ts';
 
 export const OP_VERSION = '2.42.0';
 /** 1Password's code-signing key (fingerprint 3FEF 9748 469A DBE1 5DA7 CA80 AC2D 6274 2012 EA22). */
@@ -42,13 +43,7 @@ const ARCHITECTURES: Record<string, string> = { x64: 'amd64', arm64: 'arm64', ar
  */
 export async function opOf(ctx: Context, env: NodeJS.ProcessEnv, temp: string): Promise<string> {
   // Everything below is started without the vault's credentials, which none of it needs.
-  const clean = Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('OP_')));
-  // A plan step's environment is laid over the process's, so there the credentials are blanked; a read's replaces it.
-  const blank = Object.fromEntries(
-    Object.keys(env)
-      .filter((name) => name.startsWith('OP_'))
-      .map((name) => [name, undefined]),
-  );
+  const { clean, blank } = withoutSecrets(env);
   if (
     await ctx.read('op', ['--version'], { env: clean }).then(
       () => true,
