@@ -23,7 +23,17 @@
 // to a package's shipped source, its `src/` minus tests, owes a patch too. On
 // a bot branch nothing else edits source, so the rule stays that narrow.
 //
+// Committed (`commitChangeset`), the file goes onto the checked-out branch in
+// a commit of its own and is pushed to the same branch on origin: authored
+// and committed by CHANGESET_AUTHOR, whom the shared Renovate preset names in
+// `gitIgnoredAuthors`, so that the bot keeps rebasing its branch, dropping the
+// commit, and the next run adds it back. The commit and the push run no hook:
+// a checkout's hooks run the repo's checks, which the job of the pull request
+// runs already. Where the branch's head holds the file as planned, written or
+// absent, nothing is committed or pushed, so a rerun is a no-op there too.
+//
 //   plx changeset                             # on a bot branch, in the repo's root
+//   plx changeset --commit                    # and commit and push it
 //   plx changeset --base origin/main -n .     # what it would write
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
@@ -97,6 +107,9 @@ export interface Changeset {
   content?: string;
   plan: Plan;
 }
+
+/** Who commits a changeset: the author the shared Renovate preset's `gitIgnoredAuthors` names. */
+export const CHANGESET_AUTHOR = { name: 'plx[bot]', email: 'plx-bot@users.noreply.github.com' } as const;
 
 /** The name of the changeset file a branch owns: one per branch, so reruns overwrite. */
 export function changesetPath(branch: string): string {
@@ -231,6 +244,24 @@ export async function readChangeset(ctx: Context, dir: string, base: string, bra
     exists: entries.some((e) => !e.directory && `${CHANGESET_DIR}/${e.name}` === path),
     root: dir,
   });
+}
+
+/**
+ * The steps that commit a planned changeset to the branch checked out in
+ * `dir` and push it to the same branch on origin, past the hooks; none where
+ * the branch's head holds the file as planned, written or absent. Reads only.
+ */
+export async function commitChangeset(ctx: Context, dir: string, changeset: Changeset): Promise<Plan> {
+  const held = await orAbsent(ctx.read('git', ['show', `HEAD:${changeset.path}`], { cwd: dir }));
+  if (held === changeset.content) return [];
+  const git = (args: string[]) => run('git', args, { cwd: dir });
+  const { name, email } = CHANGESET_AUTHOR;
+  const as = ['-c', `user.name=${name}`, '-c', `user.email=${email}`];
+  return [
+    git(['add', '--all', '--', changeset.path]),
+    git([...as, 'commit', '--no-verify', '-q', '-m', 'chore: the changeset the bump owes', '--', changeset.path]),
+    git(['push', '--no-verify', '-q', 'origin', 'HEAD']),
+  ];
 }
 
 function manifest(text: string | undefined): Manifest | undefined {
