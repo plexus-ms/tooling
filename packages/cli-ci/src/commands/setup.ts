@@ -10,7 +10,12 @@
 //              repo; `npm` or `github`, a package repo's packages, to npm or
 //              to the forge's package registry; `nothing`, as an operations
 //              repo's.
-//   deploy     plx deploy, of an app repo or of the operations repo.
+//   deploy     plx deploy, of an app repo or of the operations repo. The
+//              checkout the step runs in (the cwd) is the operations repo
+//              where its root marker lists the operations template, by the
+//              rule plx has for it (isOperationsRepo of @plexus-ms/lib); no
+//              marker, or one that cannot be read, is an app repo. In the
+//              operations repo the step therefore follows the checkout.
 //   changeset  the job that commits the changeset a bump of the update bot
 //              owes, and pushes it to the bot's branch.
 //   update     the job that takes a version (plx update): pushes a branch
@@ -61,11 +66,10 @@
 //                   Publishing no image, only the latter three, and where
 //                   there is no overlay to join nothing at all.
 //        deploy     deploy-ssh/private key (as OpenSSH); except in the
-//                   operations repo itself (the job's repo is
-//                   `--operations-repo`, default `operations`),
-//                   github-app/client-id, which is no secret and is not
-//                   masked, and github-app/private-key; on a forge runner
-//                   with `--overlay netbird`, also netbird/setup-key
+//                   operations repo itself, github-app/client-id, which is
+//                   no secret and is not masked, and github-app/private-key;
+//                   on a forge runner with `--overlay netbird`, also
+//                   netbird/setup-key
 //        changeset  without the App on the forge: github-app/client-id and
 //        update     github-app/private-key
 //      A key pasted into a one-line field gets its lines back, and each of
@@ -74,7 +78,8 @@
 //      permissions the job needs, and nothing else; the App's key never leaves
 //      this process: the calls to the forge's API are handed the JWT on stdin
 //      and run without the App's key and the vault's credentials.
-//        deploy     the operations repo, contents read; none in the operations
+//        deploy     the operations repo (`--operations-repo`, default
+//                   `operations`), contents read; none in the operations
 //                   repo itself, whose checkout holds the inventory
 //        changeset  the job's own repo, contents write
 //        update     the job's own repo, contents, pull requests and workflows
@@ -172,7 +177,7 @@ export function register(program: Command): void {
     )
     .option(
       '--operations-repo <name>',
-      'deploy: the tenant’s operations repo, in the owner’s organisation',
+      'deploy: the tenant’s operations repo, in the owner’s organisation, which an app repo’s deploy reads',
       'operations',
     )
     .action(

@@ -7,6 +7,7 @@ import {
   detailOf,
   ENVIRONMENT_BRANCHES,
   environmentOf,
+  isOperationsRepo,
   orAbsent,
   type Plan,
   run,
@@ -54,7 +55,7 @@ export interface SetupOptions {
   privatePackages?: boolean;
   /** What the repo's publish puts into a registry; a repo job's, `images` unless named. */
   publishes?: Publishes;
-  /** The tenant's operations repo, in the owner's organisation, whose inventory a deploy reads. */
+  /** The tenant's operations repo, in the owner's organisation, whose inventory an app repo's deploy reads. */
   operationsRepo?: string;
 }
 
@@ -199,9 +200,10 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
   } else {
     if (!vault) throw new Error('a deploy job reads the vault');
     const sshKey = keyLines(ctx, await vault.read(`op://${vaultName}/deploy-ssh/private key?ssh-format=openssh`));
-    // The operations repo's own deploy job has the inventory in its checkout; any other reads it with the App's token.
-    const operations = options.operationsRepo || 'operations';
-    if (repo !== operations) {
+    // The operations repo's own deploy job has the inventory in its checkout, told as plx tells an operations repo, by
+    // the root marker of the checkout the step runs in; an app repo's reads it with a token of the App.
+    if (!(await isOperationsRepo(ctx))) {
+      const operations = options.operationsRepo || 'operations';
       const app = await appOf(ctx, vault, vaultName);
       const token = await mint(ctx, env, { owner, repo: operations, permissions: { contents: 'read' }, ...app });
       if (token) outputs['operations-token'] = token;
