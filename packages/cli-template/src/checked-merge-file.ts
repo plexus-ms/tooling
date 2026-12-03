@@ -1,32 +1,47 @@
-// checkedMergeFile: a `MergeFile` whose clean merges are held to a check its
-// caller gives. git merges lines and knows nothing of what they mean: where the
+// checkedMergeFile: a `MergeFile` whose merges are held to a check its caller
+// gives. git merges lines and knows nothing of what they mean: where the
 // template adds a line that the user already added elsewhere in the file, a key
-// that a format allows once for one, the two changes lie apart, the merge is
-// clean, and the file is no longer one its reader takes. The engine knows no
-// format, so what a reader takes is the caller's to say, as a function of the
-// file's path and its merged bytes; `planMerge` applies it to every file it
-// merges where it is given one.
+// that a format allows once for one, the two changes lie apart, git merges them
+// without a conflict, and the file is no longer one its reader takes. The
+// engine knows no format, so what a reader takes is the caller's to say, as a
+// function of the file's path and its merged bytes; `planMerge` applies it to
+// every file it merges where it is given one.
 //
-// A merge that the wrapped `MergeFile` reports conflicted is returned as it is,
-// and the check is not asked. Nor is it where the merge is clean and the check
-// accepts it. A clean merge the check refuses is made a conflict, where the
-// check accepts both the current side and the new render: a file refused before
-// the merge, or a render refused as the template ships it, is not the merge's
-// doing, and the merge is returned as it is.
+// A merge is refused where the check refuses it; one that git conflicts on
+// where the check refuses it with git's conflicts resolved to either side, each
+// conflict to the current side and each to the new render. A merge that is not
+// refused is returned as git made it. A refused merge is returned as git made it
+// too where the check refuses the current side or the new render already: that
+// is not the merge's doing. So is a conflicted merge whose conflicts are not
+// closed as git closes them.
 //
-// The conflict is put at the template's changes as the merge applied them: the
-// hunks of a line diff from the current side to the merge. A hunk whose undoing
-// alone makes the check accept the file is one that the check refuses, and each
-// such hunk goes between the markers `gitMergeFile` writes, the current side's
-// lines first and the merge's after them, so that the rest stays merged. Where
-// no hunk alone does, every hunk goes between markers. A side's last line that
-// lacks a newline gains one before the marker that follows it. The file is then
-// reported conflicted, like any conflict, and its markers tell a later merge
-// that it is (git-merge-file.ts).
+// Otherwise the template's changes that the check refuses are put between
+// conflict markers. They are the hunks of a line diff from the current side to
+// the merge, in which each of git's conflicts stands as one line of its own, so
+// that it falls into a hunk and never matches a line of the current side. A
+// hunk whose undoing alone makes the check accept the merge, git's conflicts
+// resolved to the current side, is one the check refuses; where no hunk alone
+// does, every hunk is. Each such hunk goes between the markers `gitMergeFile`
+// writes, the current side's lines first and the merge's after them, with any of
+// git's conflicts inside it taken at its new render's side; every other hunk
+// stays merged, and git's conflicts outside them stay as git wrote them. The
+// markers end in the line ending of the current side's first line; a side's last
+// line that lacks one gains it before the marker that follows. The file is then
+// reported conflicted, like any conflict, and its markers tell a later merge that
+// it is (git-merge-file.ts).
 //
 // The diff is the longest common subsequence of the lines between the two
-// sides' common head and tail; bytes are taken as latin1, one character each,
-// so that any bytes split into lines and come back as they were.
+// sides' common head and tail, which costs memory as the product of their
+// lengths and a check per hunk. Above DIFF_LIMIT lines between head and tail,
+// nothing is diffed and no hunk is tried: all of them go between one pair of
+// markers. Bytes are taken as latin1, one character each, so that any bytes
+// split into lines and come back as they were.
+//
+// What is not caught: a conflicted merge that the check takes with git's
+// conflicts resolved to one side, though not to the other, is returned as git
+// made it; the person who resolves it to the refused side meets the refusal.
+// And where two changes each refuse the merge, no one of them alone undoes the
+// refusal, so every hunk goes between markers, innocent ones included.
 import { LABELS } from './labels.ts';
 import type { MergeFile } from './types.ts';
 
@@ -41,50 +56,101 @@ interface Hunk {
   readonly bEnd: number;
 }
 
-/** `mergeFile`, its clean merges held to `check` as the header says. */
+/** Above this many lines between the two sides' common head and tail, nothing is diffed (header). */
+export const DIFF_LIMIT = 2000;
+
+/** Stands for one of git's conflicts among the merge's lines: a character no latin1 text holds, and its index. */
+const token = (k: number): string => `\u0100${k}\n`;
+
+/** One of git's conflicts in the merge: its two sides, and its lines as git wrote them, markers included. */
+interface Conflict {
+  readonly current: string;
+  readonly new: string;
+  readonly raw: string;
+}
+
+/** `mergeFile`, its merges held to `check` as the header says. */
 export function checkedMergeFile(mergeFile: MergeFile, check: MergeCheck): MergeFile {
   return async (sides) => {
+    const accepts = (text: string) => check(sides.path, bytes(text));
     const merged = await mergeFile(sides);
-    if (merged.conflicted || check(sides.path, merged.bytes)) return merged;
+    const result = lines(merged.bytes);
+    const parsed = merged.conflicted ? conflicts(result) : { units: result, conflicts: [] };
+    if (parsed === undefined) return merged;
+    const { units, conflicts: found } = parsed;
+    const resolve = (text: string, side: 'current' | 'new' | 'raw') =>
+      text.replace(/\u0100(\d+)\n/g, (_, k: string) => found[Number(k)]?.[side] ?? '');
+    const whole = units.join('');
+    if (
+      merged.conflicted
+        ? accepts(resolve(whole, 'current')) || accepts(resolve(whole, 'new'))
+        : check(sides.path, merged.bytes)
+    )
+      return merged;
     if (!check(sides.path, sides.current) || !check(sides.path, sides.new)) return merged;
     const current = lines(sides.current);
-    const result = lines(merged.bytes);
-    const all = hunks(current, result);
-    const refused = all.filter((h) => check(sides.path, bytes(assemble(current, result, all, new Set([h]), false))));
+    const eol = current.find((line) => line.endsWith('\n'))?.endsWith('\r\n') ? '\r\n' : '\n';
+    const { hunks: all, bounded } = diff(current, units);
+    const refused = bounded ? [] : all.filter((h) => accepts(resolve(undo(current, units, h), 'current')));
     const marked = new Set(refused.length > 0 ? refused : all);
-    return { bytes: bytes(assemble(current, result, all, marked, true)), conflicted: true };
+    let text = '';
+    let at = 0;
+    for (const h of all) {
+      text += resolve(units.slice(at, h.b).join(''), 'raw');
+      const theirs = units.slice(h.b, h.bEnd).join('');
+      if (!marked.has(h)) text += resolve(theirs, 'raw');
+      else
+        text +=
+          `<<<<<<< ${LABELS.current}${eol}${closed(current.slice(h.a, h.aEnd).join(''), eol)}=======${eol}` +
+          `${closed(resolve(theirs, 'new'), eol)}>>>>>>> ${LABELS.new}${eol}`;
+      at = h.bEnd;
+    }
+    text += resolve(units.slice(at).join(''), 'raw');
+    return { bytes: bytes(text), conflicted: true };
   };
 }
 
-/** The merge's lines with each hunk of `chosen` undone, or put between markers where `mark`. */
-function assemble(
-  current: readonly string[],
-  result: readonly string[],
-  all: readonly Hunk[],
-  chosen: ReadonlySet<Hunk>,
-  mark: boolean,
-): string {
-  let text = '';
-  let at = 0;
-  for (const h of all) {
-    text += result.slice(at, h.b).join('');
-    const ours = current.slice(h.a, h.aEnd).join('');
-    const theirs = result.slice(h.b, h.bEnd).join('');
-    if (!chosen.has(h)) text += theirs;
-    else if (!mark) text += ours;
-    else text += `<<<<<<< ${LABELS.current}\n${closed(ours)}=======\n${closed(theirs)}>>>>>>> ${LABELS.new}\n`;
-    at = h.bEnd;
-  }
-  return text + result.slice(at).join('');
+/** The merge's lines with one hunk undone, its conflicts left as tokens. */
+function undo(current: readonly string[], units: readonly string[], h: Hunk): string {
+  return [...units.slice(0, h.b), ...current.slice(h.a, h.aEnd), ...units.slice(h.bEnd)].join('');
 }
 
-/** The hunks of a line diff from `a` to `b`, in order. */
-function hunks(a: readonly string[], b: readonly string[]): Hunk[] {
+/**
+ * The merge's lines with each of git's conflicts as one token, and the
+ * conflicts; nothing where a conflict is not closed as git closes it.
+ */
+function conflicts(result: readonly string[]): { units: string[]; conflicts: Conflict[] } | undefined {
+  const units: string[] = [];
+  const found: Conflict[] = [];
+  const bare = (line: string) => line.replace(/\r?\n$/, '');
+  for (let i = 0; i < result.length; i++) {
+    const line = result[i] ?? '';
+    if (bare(line) !== `<<<<<<< ${LABELS.current}`) {
+      units.push(line);
+      continue;
+    }
+    const separator = result.findIndex((l, j) => j > i && bare(l) === '=======');
+    const end = result.findIndex((l, j) => j > separator && bare(l) === `>>>>>>> ${LABELS.new}`);
+    if (separator < 0 || end < 0) return undefined;
+    found.push({
+      current: result.slice(i + 1, separator).join(''),
+      new: result.slice(separator + 1, end).join(''),
+      raw: result.slice(i, end + 1).join(''),
+    });
+    units.push(token(found.length - 1));
+    i = end;
+  }
+  return { units, conflicts: found };
+}
+
+/** The hunks of a line diff from `a` to `b`, in order; one hunk over the whole middle where it exceeds DIFF_LIMIT. */
+function diff(a: readonly string[], b: readonly string[]): { hunks: Hunk[]; bounded: boolean } {
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head++;
   let [aEnd, bEnd] = [a.length, b.length];
   while (aEnd > head && bEnd > head && a[aEnd - 1] === b[bEnd - 1]) [aEnd, bEnd] = [aEnd - 1, bEnd - 1];
   const [n, m] = [aEnd - head, bEnd - head];
+  if (n + m > DIFF_LIMIT) return { hunks: [{ a: head, aEnd, b: head, bEnd }], bounded: true };
   // The length of the longest common subsequence of the two middles from their lines i and j on.
   const common = new Uint32Array((n + 1) * (m + 1));
   const lcs = (i: number, j: number) => common[i * (m + 1) + j] ?? 0;
@@ -110,7 +176,7 @@ function hunks(a: readonly string[], b: readonly string[]): Hunk[] {
     else i++;
   }
   close();
-  return found;
+  return { hunks: found, bounded: false };
 }
 
 /** The lines of `bytes`, each with its newline, the last one without where the file ends without. */
@@ -124,5 +190,5 @@ function lines(bytes: Uint8Array): string[] {
 
 const bytes = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, 'latin1'));
 
-/** `text` with a newline after its last line where that lacks one. */
-const closed = (text: string): string => (text === '' || text.endsWith('\n') ? text : `${text}\n`);
+/** `text` with a line ending after its last line where that lacks one. */
+const closed = (text: string, eol: string): string => (text === '' || text.endsWith('\n') ? text : `${text}${eol}`);
