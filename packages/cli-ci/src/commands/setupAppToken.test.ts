@@ -71,3 +71,115 @@ for (const [job, permissions] of [
     assert.match(run.log, /GH_CLIENT_ID and the secret GH_PRIVATE_KEY/);
   });
 }
+
+const CONNECT = { OP_CONNECT_HOST: 'http://localhost:8080', OP_CONNECT_TOKEN: 'connect-token' };
+const SERVICE_ACCOUNT = { OP_SERVICE_ACCOUNT_TOKEN: 'ops_service-account' };
+/** What the vault acme-ci holds of the App. */
+const VAULT = {
+  'op://acme-ci/github-app/client-id': CLIENT_ID,
+  'op://acme-ci/github-app/private-key': APP.privateKey.trim(),
+};
+const reads = (job: ReturnType<typeof runJob>) => job.calls.filter((c) => c.tool === 'op' && c.args[0] === 'read');
+
+for (const [how, env, credentials, says] of [
+  [
+    'through the runner’s Connect server',
+    CONNECT,
+    ['OP_CONNECT_HOST', 'OP_CONNECT_TOKEN'],
+    /through the runner’s Connect server/,
+  ],
+  ['with the service account', SERVICE_ACCOUNT, ['OP_SERVICE_ACCOUNT_TOKEN'], /with the service account/],
+  [
+    'through the Connect server alone where the step has both',
+    { ...CONNECT, ...SERVICE_ACCOUNT },
+    ['OP_CONNECT_HOST', 'OP_CONNECT_TOKEN'],
+    /through the runner’s Connect server/,
+  ],
+] as const) {
+  test(`without the forge’s credentials, the App’s are read from the vault, ${how}`, () => {
+    const job = runJob(['update'], { env, vault: VAULT });
+    assert.equal(job.status, 0, job.log);
+    assert.deepEqual(
+      reads(job).map((c) => c.args[1]),
+      ['op://acme-ci/github-app/client-id', 'op://acme-ci/github-app/private-key'],
+    );
+    for (const read of reads(job))
+      assert.deepEqual(
+        Object.keys(read.seen)
+          .filter((k) => k.startsWith('OP_'))
+          .sort(),
+        [...credentials],
+      );
+    assert.deepEqual(job.output, { 'app-token': 'ghs_web' });
+    assert.match(job.log, says);
+    assert.ok(!job.log.includes(`::add-mask::${CLIENT_ID}\n`), 'the client ID is no secret');
+  });
+}
+
+test('a client ID on the forge without its key is no credential: the App’s are read from the vault', () => {
+  const job = runJob(['changeset'], { env: { GH_CLIENT_ID: 'Iv23other', ...SERVICE_ACCOUNT }, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.equal(reads(job).length, 2);
+  assert.equal(
+    JSON.parse(Buffer.from(apiCalls(job)[0]?.jwt.split('.')[1] ?? '', 'base64url').toString()).iss,
+    CLIENT_ID,
+  );
+});
+
+test('with the forge’s credentials and the vault’s token, the vault is not read', () => {
+  const job = runJob(['update'], { env: { ...FORGE_APP, ...SERVICE_ACCOUNT }, vault: VAULT, noOp: true });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(
+    job.calls.filter((c) => c.tool === 'op' || c.args.includes('--output')),
+    [],
+    'nor op installed for it',
+  );
+});
+
+test('a job on a runner without op installs it to read the App’s credentials from the vault', () => {
+  const job = runJob(['changeset'], { env: SERVICE_ACCOUNT, vault: VAULT, noOp: true });
+  assert.equal(job.status, 0, job.log);
+  assert.ok(
+    reads(job).every((c) => c.path === `${job.temp}/op/bin/op`),
+    'read by the op installed into the job’s temporary directory',
+  );
+});
+
+for (const job of ['changeset', 'update'] as const)
+  test(`${job}: a job with neither the forge’s credentials nor the vault’s fails in one line that names both ways, and reads nothing`, () => {
+    const run = runJob([job], { vault: VAULT });
+    assert.equal(run.status, 1, run.log);
+    assert.deepEqual(run.calls, []);
+    const lines = run.log.trim().split('\n');
+    assert.equal(lines.length, 1, run.log);
+    for (const name of ['GH_CLIENT_ID', 'GH_PRIVATE_KEY', 'github-app', 'OP_SERVICE_ACCOUNT_TOKEN', 'OP_CONNECT_HOST'])
+      assert.ok(lines[0]?.includes(name), name);
+    assert.deepEqual(run.output, {});
+  });
+
+/** The lines of a job's log that are no mask and name every one of `texts`. */
+const linesNaming = (log: string, ...texts: string[]) =>
+  log.split('\n').filter((l) => !l.startsWith('::add-mask::') && texts.every((t) => l.includes(t)));
+
+for (const [apiStatus, says] of [
+  [404, /not installed/],
+  [401, /refused/],
+] as const)
+  test(`an App GitHub answers ${apiStatus} fails the job in one line that names the App and the job’s repo`, () => {
+    const job = runJob(['update'], { env: FORGE_APP, apiStatus });
+    assert.equal(job.status, 1, job.log);
+    const [line, ...more] = linesNaming(job.log, CLIENT_ID, 'acme/web');
+    assert.deepEqual(more, [], job.log);
+    assert.match(line ?? '', says);
+    assert.deepEqual(linesNaming(job.log, apiCalls(job)[0]?.jwt ?? ''), [], 'the JWT is in no line but its mask');
+    assert.deepEqual(job.output, {});
+  });
+
+test('under --dry-run the App’s credentials are read and masked, and no API is called', () => {
+  const job = runJob(['--dry-run', 'update'], { env: CONNECT, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.equal(reads(job).length, 2);
+  assert.deepEqual(apiCalls(job), []);
+  assert.deepEqual(job.output, {});
+  assert.match(job.log, /\[dry-run\] a token of the tenant’s App for acme\/web/);
+});
