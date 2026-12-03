@@ -28,10 +28,11 @@
 // check, test, build and e2e from the caches and only tags each image with the
 // new commit. A run on a machine that names no cache server builds each app
 // once, in the step build: e2e and publish replay that build from the job's
-// local cache, and the image is made from it. Where a suite fails, the step after e2e finds in the checkout, at
-// the path it names, the failed suite's results under the suite's directory
-// name and nothing of the suite that passed, and publish does not run. Needs
-// Docker and the network, as the newborns do.
+// local cache, and the image holds the very directory e2e ran against. Where
+// a suite fails, the step after e2e finds in the checkout, at the path it
+// names, the failed suite's results under the suite's directory name and
+// nothing of the suite that passed, and publish does not run. Needs Docker and
+// the network, as the newborns do.
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -174,11 +175,14 @@ let jobs = 0;
 
 /**
  * The job repo of on_push.yml on a push of `sha`, on a machine whose environment is `env` and `machine` over it: its
- * steps as the job's checkout lists them, in their order, each as the forge would run it. A failed step skips the steps after it, except those whose condition holds.
+ * steps as the job's checkout lists them, in their order, each as the forge would run it. A failed step skips the
+ * steps after it, except those whose condition holds. `after` is called with each step's name and the job's checkout
+ * once the step is done.
  */
 async function repoJob(
   sha: string,
   machine: Record<string, string> = {},
+  after: (step: string, job: string) => void = () => {},
 ): Promise<{ job: string; done: Done[]; ok: boolean }> {
   const job = join(here, 'jobs', String(jobs));
   // The runner's own directory, outside the checkout, as the forge's is.
@@ -258,6 +262,7 @@ async function repoJob(
       }
     } else throw new Error(`a step this file does not stand in for: ${JSON.stringify(step)}`);
     done.push({ step: name, conclusion: ok ? 'success' : 'failure', output, ...(artifact && { artifact }) });
+    after(name, job);
     if (!ok) failed = true;
   }
   return { job, done, ok: !failed };
@@ -363,12 +368,22 @@ test('on a machine that names no cache server, the step build builds each app on
   const sha = await push('push-uncached', (dir) => {
     put(dir, { 'apps/web/src/uncached.ts': "export const uncached = 'a job without a cache server';\n" });
   });
-  const run = await repoJob(sha, {
-    PLX_TURBO_SHARED: '',
-    PLX_TURBO_SHARED_TOKEN: '',
-    PLX_TURBO_TRUSTED: '',
-    PLX_TURBO_TRUSTED_TOKEN: '',
-  });
+  // A file planted in web's build output after the step build: a build of Next empties its output directory first,
+  // and a replay restores the cached files over it, so the file is still there where nothing built web again. Neither
+  // BUILD_ID, the hash, nor Next's preview keys, which a build in one checkout reuses, would tell two builds apart.
+  const outputDir = join('apps', 'web', '.next', 'standalone', 'apps', 'web');
+  const planted = `planted after the step build of ${sha}`;
+  const kept: Record<string, boolean> = {};
+  const run = await repoJob(
+    sha,
+    { PLX_TURBO_SHARED: '', PLX_TURBO_SHARED_TOKEN: '', PLX_TURBO_TRUSTED: '', PLX_TURBO_TRUSTED_TOKEN: '' },
+    (step, job) => {
+      const file = join(job, outputDir, 'planted.txt');
+      if (step === 'mise run build') writeFileSync(file, planted);
+      if (step === 'e2e' || step === 'mise run publish')
+        kept[step] = existsSync(file) && readFileSync(file, 'utf8') === planted;
+    },
+  );
   const failure = run.done.find((d) => d.conclusion === 'failure');
   assert.ok(run.ok, `${failure?.step} failed:\n${failure?.output}`);
   const build = of(run, 'mise run build').output;
@@ -384,6 +399,10 @@ test('on a machine that names no cache server, the step build builds each app on
   const publish = of(run, 'mise run publish').output;
   assert.match(publish, new RegExp(`${registry}/acme/web:build-${web[0]} is missing, building it`), publish);
   assert.match(publish, new RegExp(`${registry}/acme/site:build-${hashes.site} is there already, tagging it ${sha}`));
+  // The directory e2e ran against is the one the step build made, and the image holds that directory.
+  assert.deepEqual(kept, { e2e: true, 'mise run publish': true });
+  const cat = ['run', '--rm', '-q', '--network', 'none', '--entrypoint', 'cat', `${registry}/acme/web:${sha}`];
+  assert.equal(await sh('docker', [...cat, '/repo/apps/web/planted.txt'], here), planted);
 });
 
 test('where a suite fails, the step after e2e keeps that suite’s results alone, and publish does not run', async () => {
