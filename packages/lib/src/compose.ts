@@ -70,6 +70,36 @@ export const IMAGE_PLACEHOLDER = /\$\{PLEXUS_DEPLOYMENT_IMAGE(:[^}]*)?\}/g;
  */
 export const COMMIT_SHA_PLACEHOLDER = /\$\{PLEXUS_COMMIT_SHA(:[^}]*)?\}/g;
 
+/**
+ * Whether a compose text interpolates the display-version variable the deploy
+ * verb pins no more, in either of compose's forms: `${NAME…}` with a default,
+ * an error or none, and `$NAME`; `$$` escapes the dollar. The one definition:
+ * the deploy verb refuses such a file, and `plx doctor` reports it first.
+ * The text is read as text, so a comment that spells the form counts.
+ */
+export const holdsRetiredDisplayVersion = (text: string): boolean =>
+  /(?<!\$)\$(\{PLEXUS_DISPLAY_VERSION[}:?+-]|PLEXUS_DISPLAY_VERSION(?![A-Za-z0-9_]))/.test(text);
+
+/** Where an app's run shape is, in the order the deploy verb reads, relative to the app's source directory. */
+export const COMPOSE_FILES = ['docker/compose.yaml', 'compose.yaml'] as const;
+
+/**
+ * The first of COMPOSE_FILES that can be read under `source`, with its path
+ * relative to `source`; none where neither can. The one choice of file: the
+ * deploy verb deploys it, and `plx doctor` reports the placeholder in it.
+ */
+export async function readComposeFile(
+  read: (path: string) => Promise<string>,
+  source: string,
+): Promise<{ path: string; text: string } | undefined> {
+  for (const path of COMPOSE_FILES) {
+    try {
+      return { path, text: await read(`${source}/${path}`) };
+    } catch {}
+  }
+  return undefined;
+}
+
 /** An image as the deploy verb will run it: every spelling of the placeholder as one. */
 export const normalImage = (image: string): string => image.replace(IMAGE_PLACEHOLDER, '${PLEXUS_DEPLOYMENT_IMAGE}');
 
