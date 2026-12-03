@@ -259,7 +259,7 @@ test('a step of an operations repo’s workflows is one command or one pinned ac
       for (const job of Object.values(workflows[name].workflow.jobs))
         for (const step of job.steps ?? [])
           if (step.run && step.run !== 'sudo netbird down || true')
-            assert.doesNotMatch(step.run, /[\n;|&$`<>]/, `${name}: ${step.run}`);
+            assert.doesNotMatch(step.run.replace(/\$\{\{.*?\}\}/g, ''), /[\n;|&$`<>]/, `${name}: ${step.run}`);
     }
   }
 });

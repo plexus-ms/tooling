@@ -8,6 +8,11 @@ on:
     branches: [main]
     paths: ['apps/**']
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Print every line the deploys would run, and change no host
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,5 +47,8 @@ jobs:
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
         run: plx-ci setup deploy --overlay {% endraw %}{{ ci_overlay }}{% raw %}
-      - run: plx deploy --environment production
-{% endraw %}
+      - run: plx ${{ inputs.dry_run && '-n' || '' }} deploy --environment production{% endraw %}
+{%- if ci_overlay == 'netbird' %}{% raw %}
+      - if: ${{ always() && steps.setup.outputs.joined == 'true' }}
+        run: sudo netbird down || true{% endraw %}
+{%- endif %}
