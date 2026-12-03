@@ -14,7 +14,7 @@ const ON_PUSH = { GITHUB_WORKFLOW: 'on_push', GITHUB_REF_NAME: 'main', GITHUB_EV
 const FORK = { ...FORGE_RUNNER, ...CACHE_HOST, GITHUB_WORKFLOW: 'on_pr', GITHUB_EVENT_NAME: 'pull_request' };
 
 /** The one line the step says about it. */
-const SAYS = /^no token for the vault: /m;
+const SAYS = /^::warning::no token for the vault: /m;
 
 test('a repo job with no token reads nothing, and says so in one line', () => {
   const job = runJob(['repo', '--overlay', 'netbird'], { env: FORK, vault: VAULT });
@@ -68,5 +68,49 @@ test('a job with a token reads as before and says nothing of the kind', () => {
   const job = runJob(['repo'], { env: { OP_SERVICE_ACCOUNT_TOKEN: 'ops_x', GITHUB_WORKFLOW: 'on_pr' }, vault: VAULT });
   assert.equal(job.status, 0, job.log);
   assert.ok(!SAYS.test(job.log), job.log);
+  assert.equal(job.output['server-actions-key'], 'a-key');
+});
+
+/** A slot of a runner host: its host's cache servers on loopback and their tokens, which no workflow hands it. */
+const SLOT_CACHES = {
+  RUNNER_ENVIRONMENT: 'self-hosted',
+  PLX_TURBO_SHARED: 'http://127.0.0.1:8585',
+  PLX_TURBO_SHARED_TOKEN: 'slot-shared-token',
+  PLX_TURBO_TRUSTED: 'http://127.0.0.1:8586',
+  PLX_TURBO_TRUSTED_TOKEN: 'slot-trusted-token',
+};
+
+test('on a forge runner the line says the job has no key and no remote cache, as annotation of the run', () => {
+  const job = runJob(['repo'], { env: FORK, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.match(
+    job.log,
+    /^::warning::no token for the vault: reading nothing from it; .*without the server-actions key and without the remote cache$/m,
+  );
+});
+
+test('on a slot without a Connect server the line claims no lack of cache: the slot hands its host’s cache tokens', () => {
+  const job = runJob(['repo'], { env: { ...SLOT_CACHES, GITHUB_WORKFLOW: 'on_pr' }, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.match(job.log, SAYS);
+  assert.match(job.log, /without the server-actions key/);
+  assert.ok(!/without the remote cache/.test(job.log), 'the slot’s cache servers stay with the job');
+  assert.match(job.log, /the cache servers of this runner’s host/);
+  assert.deepEqual(job.output, {});
+});
+
+test('on a slot with a Connect server the job has a credential: it reads the key, and says nothing of having no token', () => {
+  const job = runJob(['repo'], {
+    env: {
+      ...SLOT_CACHES,
+      OP_CONNECT_HOST: 'http://localhost:8080',
+      OP_CONNECT_TOKEN: 'connect-token',
+      GITHUB_WORKFLOW: 'on_pr',
+    },
+    vault: VAULT,
+  });
+  assert.equal(job.status, 0, job.log);
+  assert.ok(!SAYS.test(job.log), job.log);
+  assert.match(job.log, /through the runner’s Connect server/);
   assert.equal(job.output['server-actions-key'], 'a-key');
 });

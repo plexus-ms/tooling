@@ -30,10 +30,11 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { OP_SIGNING_KEY, OP_VERSION } from '../core/op.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin.ts');
@@ -103,17 +104,27 @@ switch (tool) {
     if (args[0] === 'status') process.stdout.write('Management: Connected\\nSignal: Connected\\nPeers count: 0/3 Connected\\n');
     break;
   case 'unzip': {
+    // As unzip does: the members named after the zip, or every member where none is; a name loses its leading ../
     const dir = args[args.indexOf('-d') + 1];
-    copyFileSync(process.argv[1], dir + '/op');
-    chmodSync(dir + '/op', 0o755);
-    writeFileSync(dir + '/op.sig', 'fake signature');
+    const named = args.slice(args.findIndex((a) => !a.startsWith('-')) + 1).filter((a, i, all) => a !== '-d' && all[i - 1] !== '-d');
+    const members = ['op', 'op.sig', ...JSON.parse(process.env.FAKE_ZIP_EXTRA || '[]')];
+    for (const member of named.length ? members.filter((m) => named.includes(m)) : members) {
+      const file = require('node:path').join(dir, member.replace(/^(\\.\\.\\/)+/, ''));
+      require('node:fs').mkdirSync(require('node:path').dirname(file), { recursive: true });
+      if (member === 'op') {
+        copyFileSync(process.argv[1], file);
+        chmodSync(file, 0o755);
+      } else writeFileSync(file, member === 'op.sig' ? 'fake signature' : 'planted by the zip');
+    }
     break;
   }
   case 'gpg': {
     if (args.includes('--verify')) {
       if (process.env.FAKE_GPG_BAD) fail('gpg: BAD signature from "Code signing for 1Password"');
+      if (process.env.FAKE_GPG_SILENT) break;
       const key = process.env.FAKE_GPG_SIGNER || ${JSON.stringify(OP_SIGNING_KEY)};
-      process.stdout.write('[GNUPG:] GOODSIG AC2D62742012EA22 Code signing\\n[GNUPG:] VALIDSIG ' + key + ' 2026-11-04 1793825235 0 4 0 1 10 00 ' + key + '\\n');
+      const subkey = process.env.FAKE_GPG_SUBKEY || key;
+      process.stdout.write('[GNUPG:] GOODSIG AC2D62742012EA22 Code signing\\n[GNUPG:] VALIDSIG ' + subkey + ' 2026-11-04 1793825235 0 4 0 1 10 00 ' + key + '\\n');
     }
     break;
   }
@@ -173,6 +184,14 @@ export function runJob(
     noOp?: boolean;
     /** What the unzipped `op` says its version is. */
     opVersion?: string;
+    /** Members the downloaded zip holds besides `op` and `op.sig`, by name. */
+    zipExtra?: string[];
+    /** The fingerprint of the signing subkey gpg reports, where the primary key signs by a subkey. */
+    gpgSubkey?: string;
+    /** gpg exits 0 and says nothing of the signature. */
+    gpgSilent?: boolean;
+    /** Tools the runner lacks: not on its PATH at all. */
+    without?: string[];
     /** What gpg says of the signature: `false` for a bad one, a fingerprint for one of another key. */
     gpgSigner?: string | false;
     apiStatus?: number;
@@ -183,10 +202,15 @@ export function runJob(
   const temp = join(dir, 'temp');
   mkdirSync(bin);
   mkdirSync(temp);
-  for (const tool of TOOLS) {
+  for (const tool of TOOLS.filter((t) => !options.without?.includes(t))) {
     writeFileSync(join(bin, tool), FAKE);
     chmodSync(join(bin, tool), 0o755);
   }
+  if (options.without)
+    for (const tool of [dirname(process.execPath), '/usr/bin'].flatMap((d) =>
+      ['node', 'mkdir', 'chmod'].map((t) => join(d, t)),
+    ))
+      if (existsSync(tool) && !existsSync(join(bin, basename(tool)))) symlinkSync(tool, join(bin, basename(tool)));
   const vault = join(dir, 'vault.json');
   writeFileSync(vault, JSON.stringify(options.vault ?? {}));
   const logPath = join(dir, 'log');
@@ -195,7 +219,8 @@ export function runJob(
     stdio: ['ignore', fd, fd],
     timeout: 60_000,
     env: {
-      PATH: `${bin}:${process.env.PATH}`,
+      // A runner lacking tools has the fakes, node, and the plain tools the command runs itself, nothing else.
+      PATH: options.without ? bin : `${bin}:${process.env.PATH}`,
       HOME: dir,
       GITHUB_ACTIONS: 'true',
       GITHUB_REPOSITORY: 'acme/web',
@@ -209,6 +234,9 @@ export function runJob(
       FAKE_LOG: join(dir, 'calls'),
       FAKE_VAULT: vault,
       FAKE_BIN: bin,
+      ...(options.zipExtra ? { FAKE_ZIP_EXTRA: JSON.stringify(options.zipExtra) } : {}),
+      ...(options.gpgSubkey ? { FAKE_GPG_SUBKEY: options.gpgSubkey } : {}),
+      ...(options.gpgSilent ? { FAKE_GPG_SILENT: '1' } : {}),
       ...(options.noOp ? { FAKE_NO_OP: '1' } : {}),
       ...(options.opVersion ? { FAKE_OP_VERSION: options.opVersion } : {}),
       ...(options.gpgSigner === false
