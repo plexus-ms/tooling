@@ -30,6 +30,16 @@ const SHAPES: [string, Record<string, string>][] = [
   ['github', {}],
   ['infrastructure', { infrastructure: 'true', ci_strategy: 'byom', pr_reviewers: 'reviewer-a,reviewer-b' }],
   ['byom', { ci_strategy: 'byom', ci_overlay: 'netbird' }],
+  // The state in a bucket of an S3-compatible store: `check` sets the root up with `init -backend=false`, which reaches none.
+  [
+    'byom-bucket',
+    {
+      ci_strategy: 'byom',
+      ci_state_bucket: 'acme-state',
+      ci_state_endpoint: 'https://s3.storage.example.test',
+      ci_state_region: 'eu-one',
+    },
+  ],
 ];
 
 /**
