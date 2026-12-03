@@ -195,3 +195,23 @@ for (const job of ['changeset', 'update'] as const)
       '//npm.pkg.github.com/:_authToken=ghs_job\n',
     );
   });
+
+test('the calls to the forge’s API see neither the App’s key nor the vault’s credentials', () => {
+  const deployVault = {
+    ...VAULT,
+    'op://acme-ci/deploy-ssh/private key?ssh-format=openssh':
+      '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----',
+  };
+  for (const [args, env, vault] of [
+    [['changeset'], { ...FORGE_APP, ...CONNECT, ...SERVICE_ACCOUNT }, {}],
+    [['update'], { ...CONNECT, ...SERVICE_ACCOUNT }, VAULT],
+    [['update'], { GH_PRIVATE_KEY: APP.privateKey, ...SERVICE_ACCOUNT }, VAULT],
+    [['deploy'], { ...CONNECT, ...SERVICE_ACCOUNT }, deployVault],
+  ] as const) {
+    const job = runJob([...args], { env, vault });
+    assert.equal(job.status, 0, job.log);
+    const api = job.calls.filter((c) => c.tool === 'curl');
+    assert.equal(api.length, 2, args[0]);
+    for (const call of api) assert.deepEqual(call.seen, {}, `${args[0]} ${JSON.stringify(Object.keys(env))}`);
+  }
+});
