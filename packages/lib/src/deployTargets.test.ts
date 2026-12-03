@@ -184,3 +184,8 @@ test('the branches that deploy are the ones environmentOf maps to an environment
     assert.equal(environmentOf('push', branch), environment);
   assert.deepEqual(Object.keys(ENVIRONMENT_BRANCHES), ['main', 'develop']);
 });
+
+test('a branch named like a property of every object deploys nowhere', () => {
+  for (const ref of ['constructor', 'toString', '__proto__', 'hasOwnProperty'])
+    assert.equal(environmentOf('push', ref), '', ref);
+});
