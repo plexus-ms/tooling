@@ -72,7 +72,8 @@
 //      them is masked as it is restored.
 //   5. Mint a token of the tenant's GitHub App, masked, for one repo with the
 //      permissions the job needs, and nothing else; the App's key never leaves
-//      this process.
+//      this process: the calls to the forge's API are handed the JWT on stdin
+//      and run without the App's key and the vault's credentials.
 //        deploy     the operations repo, contents read; none in the operations
 //                   repo itself, whose checkout holds the inventory
 //        changeset  the job's own repo, contents write

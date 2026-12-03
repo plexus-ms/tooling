@@ -15,7 +15,7 @@ import {
 import { need, ownerOf } from '../commands/shared.ts';
 import { ghOf } from './gh.ts';
 import { opOf } from './op.ts';
-import { mask, type Vault, vaultAccess, vaultOf } from './vault.ts';
+import { mask, type Vault, vaultAccess, vaultOf, withoutSecrets } from './vault.ts';
 
 export const JOBS = ['repo', 'deploy', 'changeset', 'update'] as const;
 export type Job = (typeof JOBS)[number];
@@ -453,9 +453,14 @@ async function mint(
   const api = env.GITHUB_API_URL || 'https://api.github.com';
   const jwt = jwtOf(clientId, key);
   mask(ctx, jwt);
+  // curl is handed the JWT on stdin, and nothing of the step's secrets in its environment.
+  const { clean } = withoutSecrets(env);
   const app = `the tenant’s GitHub App (client ID ${clientId})`;
   const call = async (method: string, path: string, body?: unknown) => {
-    const out = await ctx.read('curl', ['-K', '-'], { input: curlConfig(method, `${api}${path}`, jwt, body) });
+    const out = await ctx.read('curl', ['-K', '-'], {
+      input: curlConfig(method, `${api}${path}`, jwt, body),
+      env: clean,
+    });
     const status = Number(out.slice(out.lastIndexOf('\n') + 1));
     const answer = parsed(out.slice(0, out.lastIndexOf('\n'))) as { id?: number; token?: string; message?: string };
     if (status >= 200 && status < 300) return answer;
