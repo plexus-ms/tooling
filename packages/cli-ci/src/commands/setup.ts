@@ -42,7 +42,18 @@
 //      key reaches the app hosts and not the cache host). A repo job that
 //      cannot join goes on without the remote cache and warns on the run; a
 //      deploy job fails.
-//   6. Hand later steps what they need. As outputs of the step:
+//   6. repo: find the trusted cache server turbow would use for build, e2e and
+//      publish (PLX_TURBO_TRUSTED, else port 8586 of the cache host, which a
+//      forge runner reaches only where it joined) and ask it once, with the
+//      trusted token, as turbow does. Where none is named, the forge runner
+//      did not join, or the server does not answer 200 within two seconds,
+//      the job gets the variable PLX_TURBO_TRUSTED=local, and turbow gives the
+//      three verbs the local cache of the job's checkout: the step build
+//      builds each app once, and e2e and publish replay that build, which the
+//      image is made from. Asked once, so that every step keeps one answer.
+//      Where the server answers, or is named without a token (which turbow
+//      fails the verb for), nothing is handed and turbow works as ever.
+//   7. Hand later steps what they need. As outputs of the step:
 //        repo     server-actions-key, for the build and publish steps alone
 //        deploy   operations-token, for the checkout of the operations repo
 //        both     joined=true, where the job joined the overlay

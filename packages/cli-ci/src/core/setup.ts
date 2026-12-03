@@ -118,6 +118,16 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
       );
     }
   }
+  if (options.job === 'repo') {
+    const offOverlay = env.RUNNER_ENVIRONMENT === 'github-hosted' && outputs.joined !== 'true';
+    const without = await withoutTrustedCache(ctx, env, variables.PLX_TURBO_TRUSTED_TOKEN, offOverlay);
+    if (without) {
+      ctx.say(
+        `without a trusted remote cache: ${without}; build, e2e and publish share the job’s local cache, so that each app is built once`,
+      );
+      variables.PLX_TURBO_TRUSTED = 'local';
+    }
+  }
   hand(ctx, 'the outputs of the step', () => need('GITHUB_OUTPUT', env), outputs);
   hand(ctx, 'the environment of the job', () => need('GITHUB_ENV', env), variables);
 }
@@ -159,6 +169,46 @@ async function joinOverlay(
     );
   else await until('the overlay’s network map', 60, async () => /Peers count: \d+\/[1-9]/.test((await status()) ?? ''));
   ctx.say(`joined the overlay as ${hostname}`);
+}
+
+/**
+ * Why the job's build, e2e and publish reach no trusted cache server, or
+ * undefined where they reach one, which turbow then uses as ever. The server
+ * is the one turbow takes, PLX_TURBO_TRUSTED, else the cache host's port 8586,
+ * which a forge runner reaches only where it joined the overlay (`offOverlay`
+ * where it did not). It is asked once here as turbow asks it, with the trusted
+ * token from the environment or from the vault (`vaultToken`): 200 is a
+ * server that answers, and anything else, or no answer within two seconds,
+ * none. Where there is none,
+ * the job is handed PLX_TURBO_TRUSTED=local and every later step keeps that
+ * one answer, so that the step build builds each app once and e2e and publish
+ * replay that build from the job's local cache; a server that turbow found
+ * again between two steps would otherwise have e2e build once more. A server
+ * named without a token is left to turbow, which fails the verb; under
+ * --dry-run a named server is asked nothing.
+ */
+async function withoutTrustedCache(
+  ctx: Context,
+  env: NodeJS.ProcessEnv,
+  vaultToken: string | undefined,
+  offOverlay: boolean,
+): Promise<string | undefined> {
+  const host = cacheHostOf(env);
+  const server = env.PLX_TURBO_TRUSTED || (host ? `http://${host}:8586` : '');
+  const token = env.PLX_TURBO_TRUSTED_TOKEN || vaultToken;
+  if (!server) return 'the repo names no cache host, and the environment no trusted server';
+  if (offOverlay && !env.PLX_TURBO_TRUSTED) return `the job is not on the overlay, where ${server} is`;
+  if (!token || ctx.dryRun) return undefined;
+  const config = [
+    `url = "${server}/v8/artifacts/status"`,
+    'silent',
+    `header = "Authorization: Bearer ${token}"`,
+    'max-time = 2',
+    'output = "/dev/null"',
+    'write-out = "%{http_code}"',
+  ];
+  const status = await ctx.read('curl', ['-K', '-'], { input: `${config.join('\n')}\n` }).catch(() => '');
+  return status.trim() === '200' ? undefined : `nothing answers at ${server} with the trusted token`;
 }
 
 /** Ask `ok` once a second, `seconds` times at most; an error naming `what` when it never answers yes. */

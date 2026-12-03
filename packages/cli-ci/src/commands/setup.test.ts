@@ -416,7 +416,7 @@ test('a repo job that names no trusted server hands build, e2e and publish the j
     assert.equal(job.status, 0, job.log);
     assert.equal(job.env.PLX_TURBO_TRUSTED, 'local', JSON.stringify(env));
     assert.deepEqual(asked(job), []);
-    assert.match(job.log, /no trusted remote cache .*the job’s local cache/);
+    assert.match(job.log, /^without a trusted remote cache: the repo names no cache host.*the job’s local cache/m);
   }
 });
 
@@ -426,7 +426,7 @@ test('a repo job whose trusted server does not answer, or refuses the token, han
     assert.equal(job.status, 0, job.log);
     assert.equal(job.env.PLX_TURBO_TRUSTED, 'local', String(cacheStatus));
     assert.equal(asked(job).length, 1, String(cacheStatus));
-    assert.match(job.log, /no trusted remote cache answers at http:\/\/127\.0\.0\.1:8586/);
+    assert.match(job.log, /^without a trusted remote cache: nothing answers at http:\/\/127\.0\.0\.1:8586 /m);
   }
 });
 
