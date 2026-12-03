@@ -6,7 +6,10 @@
 // to an app or a package by name with what it depends on, `e2e` with what
 // depends on it, and each refuses an unknown name; `publish` runs an app's
 // publish script after its own build and no other verb. Editing a test file
-// moves the hash of `test` and leaves the hash of `build`; the answer's major
+// moves the hash of `test` and leaves the hash of `build`. In an app repo, a
+// change to a workspace package runs `check` and `test` again of every project
+// that imports it, directly or through another package, and replays those of
+// the others and those after a change to a README; neither runs a build. The answer's major
 // moves `test` and `e2e` and nothing else. The pre-commit hook fixes a format
 // error and accepts the commit, and refuses it without `depends = "lint"`.
 // `mise e2e` works first in a fresh clone. A package repo also has what a
@@ -172,6 +175,66 @@ test('in a repo with one app, editing a test file moves the hash of test and lea
   put(dir, { 'apps/hashed/src/index.ts': 'export const answer = 43;\n' });
   const edited = await hashes(dir, 'hashed', ['build', 'test']);
   assert.notEqual(edited['hashed#build'], after['hashed#build'], 'a source file still moves the build');
+});
+
+/**
+ * What a run did with each task it printed, by Turbo's id of the task (`my-app:check`): `ran` for a miss, `replayed`
+ * for a hit. Turbo names the task as the prefix of its lines on a terminal, and as the heading of its group in a job of
+ * the forge.
+ */
+function outcomes(output: string): Record<string, 'ran' | 'replayed'> {
+  const found: Record<string, 'ran' | 'replayed'> = {};
+  for (const [, task, status] of output.matchAll(/(?:^|::group::)([\w@/.-]+:\w+)(?:: |\n)cache (hit|miss)/gm))
+    found[task as string] = status === 'miss' ? 'ran' : 'replayed';
+  return found;
+}
+
+test('in an app repo, a change to a workspace package runs check and test again of what depends on it, also through another package, and of nothing else', async () => {
+  const dir = await newborn('imports');
+  // my-app imports my-lib, which imports my-base; my-other imports nothing. The packages export their source and build
+  // nothing, as an app repo's do; the app has a build, which neither check nor test may run.
+  projects(dir, {
+    'my-base': { verbs: ['check', 'test'] },
+    'my-lib': { verbs: ['check', 'test'], needs: ['my-base'] },
+    'my-app': { verbs: ['build', 'check', 'test'], needs: ['my-lib'] },
+    'my-other': { verbs: ['check', 'test'] },
+  });
+  const ALL = ['my-base', 'my-lib', 'my-app', 'my-other'];
+  for (const name of ALL) put(dir, { [`packages/${name}/src/index.ts`]: 'export const answer = 42;\n' });
+  await relock(dir);
+  // Committed, as a repo is: before its first commit Turbo hashes the logs it writes under .turbo, which git ignores.
+  await git(dir, 'add', '-A');
+  const committed = await git(dir, 'commit', '--no-verify', '-q', '-m', 'born');
+  assert.ok(committed.ok, committed.output);
+  /** `mise run test`, which runs check first: what it did with the check and the test of each project. */
+  const tested = async () => {
+    const ran = await mise(dir, 'test');
+    assert.ok(ran.ok, ran.output);
+    assert.doesNotMatch(ran.output, /build-ran/, 'neither check nor test runs a build');
+    return outcomes(ran.output);
+  };
+  const every = (outcome: 'ran' | 'replayed', names: string[]) =>
+    Object.fromEntries(names.flatMap((name) => ['check', 'test'].map((verb) => [`${name}:${verb}`, outcome])));
+
+  assert.deepEqual(await tested(), every('ran', ALL), 'a first run runs every task');
+  assert.deepEqual(await tested(), every('replayed', ALL), 'a second replays every task');
+
+  put(dir, { 'packages/my-base/src/index.ts': 'export const answer = 43;\n' });
+  assert.deepEqual(
+    await tested(),
+    { ...every('ran', ['my-base', 'my-lib', 'my-app']), ...every('replayed', ['my-other']) },
+    'a change to my-base runs its own tasks again and those of what imports it, directly or through my-lib',
+  );
+
+  put(dir, { 'packages/my-other/src/index.ts': 'export const answer = 43;\n' });
+  assert.deepEqual(
+    await tested(),
+    { ...every('replayed', ['my-base', 'my-lib', 'my-app']), ...every('ran', ['my-other']) },
+    'a change to my-other runs its own tasks again and no other',
+  );
+
+  put(dir, { 'packages/my-base/README.md': 'What my-base is.\n' });
+  assert.deepEqual(await tested(), every('replayed', ALL), "a package's README is no input of a check or a test");
 });
 
 test('mise e2e works first in a fresh clone: it installs what it needs', async () => {
