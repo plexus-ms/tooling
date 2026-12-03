@@ -139,13 +139,18 @@
 //
 // Under --dry-run it reads and masks, calls no API, and writes, installs and
 // starts nothing. Exit code 1 where the refusal, a missing credential,
-// a read, the token, the install of op or gh, or a deploy job's join fails.
+// a read, the token, the install of op or gh, or a deploy job's join fails;
+// 2 for a mistake in the arguments, among them an option of another kind of
+// job, before anything is read: `--private-packages` belongs to repo,
+// changeset and update, `--publishes` to repo, `--operations-repo` to deploy.
 //
 //   plx-ci setup repo --overlay netbird --private-packages
 //   plx-ci setup repo --publishes github
 //   plx-ci setup deploy --overlay netbird
 //   plx-ci setup changeset
 //   plx-ci setup update --private-packages
+
+import { UsageError } from '@plexus-ms/lib';
 import type { Command } from 'commander';
 import { Argument, Option } from 'commander';
 import { JOBS, type Job, OVERLAYS, type Overlay, PUBLISHES, type Publishes, setup } from '../core/setup.ts';
@@ -189,7 +194,20 @@ export function register(program: Command): void {
         opts: { overlay: Overlay; privatePackages?: boolean; publishes: Publishes; operationsRepo: string },
         command: Command,
       ) => {
+        for (const [option, key, kinds] of OWN) {
+          if (command.getOptionValueSource(key) !== 'cli' || kinds.includes(job)) continue;
+          const named =
+            kinds.length > 1 ? `jobs ${kinds.slice(0, -1).join(', ')} and ${kinds.at(-1)}` : `job ${kinds[0]}`;
+          throw new UsageError(`${option} is an option of the ${named}, not of ${job}`);
+        }
         await setup(contextOf(command), { job, ...opts });
       },
     );
 }
+
+/** The options of some kinds of job alone, by the key commander gives them: named for another kind, a mistake. */
+const OWN: [string, string, Job[]][] = [
+  ['--private-packages', 'privatePackages', ['repo', 'changeset', 'update']],
+  ['--publishes', 'publishes', ['repo']],
+  ['--operations-repo', 'operationsRepo', ['deploy']],
+];
