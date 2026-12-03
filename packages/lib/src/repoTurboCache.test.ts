@@ -457,7 +457,7 @@ test('in a job where plx-ci setup found no trusted server that answers, build, e
       assert.deepEqual(ran.turbo?.env, uncached('local:rw'), label);
       assert.deepEqual(ran.turbo?.args, ARGS);
       assert.equal(ran.said.length, 1, ran.said.join('\n'));
-      assert.match(ran.said[0] ?? '', /^turbow: without a remote cache: plx-ci setup .*the job’s local cache/, label);
+      assert.match(ran.said[0] ?? '', /^turbow: without a remote cache: plx-ci setup .*the job's local cache/, label);
     }
 });
 
