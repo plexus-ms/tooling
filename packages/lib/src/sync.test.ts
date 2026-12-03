@@ -198,6 +198,46 @@ test('planSync names the paths a version drops that the user edited, which are k
   assert.deepEqual(plan.dropped, { '.': ['old.txt'] }, 'the edited file the version drops, not the text conflict');
 });
 
+/** A template whose next version starts to pin a tool, at the end of its tools. */
+const TOOLS = (tools: string) => ({
+  manifest: 'name: tools\n',
+  files: { 'mise.toml': `[tools]\nnode = "24"\nhk = "latest"\n${tools}\n[tasks.check]\nrun = "true"\n` },
+});
+
+test('planSync conflicts where the merge would leave a TOML file with a key that a repo already has twice', async () => {
+  const old = templatesAt(scratch.fresh('v1'), { tools: TOOLS('') });
+  const next = templatesAt(scratch.fresh('v2'), { tools: TOOLS('terraform = "1"\n') });
+  const repo = repoWith(scratch.fresh('repo'), {
+    'PLEXUS.md': marker('version: 0.1.0\ntemplates: [tools]\n'),
+    'mise.toml': '[tools]\nnode = "24"\nterraform = "1.9.0" # ours\nhk = "latest"\n\n[tasks.check]\nrun = "true"\n',
+  });
+  const tools: Source = { templates: ['tools'], answers: {} };
+  const plan = await planSync(quietContext(), repo, { old: { root: old }, new: { root: next } }, [
+    { dir: '.', old: tools, new: tools },
+  ]);
+  await plan.perform();
+  assert.deepEqual(plan.sites[0]?.report, [{ path: 'mise.toml', outcome: 'conflicted' }], text(repo, 'mise.toml'));
+  assert.equal(plan.conflicted, 1);
+  assert.equal(
+    text(repo, 'mise.toml'),
+    [
+      '[tools]',
+      'node = "24"',
+      'terraform = "1.9.0" # ours',
+      'hk = "latest"',
+      '<<<<<<< current',
+      '=======',
+      'terraform = "1"',
+      '>>>>>>> new render',
+      '',
+      '[tasks.check]',
+      'run = "true"',
+      '',
+    ].join('\n'),
+    "the template's line between markers, the repo's own where it was",
+  );
+});
+
 test('planSync renders each side with the variables its templates carry, in this process', async () => {
   const stamped = {
     manifest: ['name: basket', 'questions:', '  fruit:', '    type: str', ''].join('\n'),
