@@ -151,7 +151,7 @@ test('the user-data module’s header states once the rule for a setting added l
   const header = main.slice(0, main.indexOf('locals {'));
   assert.match(
     header.replace(/\n# /g, ' '),
-    /a setting added after the module first shipped is written only where it differs from the role's default, so that taking it replaces no host; the values from the start are always written/i,
+    /a setting added after the module first shipped is written only where it differs from the role's default, so that taking it replaces no host.*the values from the start are always written/i,
   );
   assert.match(header.replace(/\n# /g, ' '), /credentials and the token/);
 });

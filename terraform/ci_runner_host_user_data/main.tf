@@ -18,9 +18,10 @@
 # and the token of a Connect server (connect_server). The user-data states the
 # host and holds no logic.
 #
-# A value is written only where it differs from the role's default, so that a
-# new setting replaces no host: connect_server and the overlay's management
-# server are in the values file when set and absent otherwise.
+# A setting added after the module first shipped is written only where it
+# differs from the role's default, so that taking it replaces no host: the
+# overlay's management server and connect_server are in the values file when
+# set and absent otherwise. The values from the start are always written.
 #
 # The output carries the one secret, so it is sensitive, and so is the state
 # or plan file of a caller that keeps it. The text is a function of the
