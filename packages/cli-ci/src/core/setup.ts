@@ -475,7 +475,10 @@ async function mint(
       throw new Error(
         `GitHub refused ${app} for ${owner}/${repo}: its private key and client ID do not belong together, or the runner’s clock is off (${says})`,
       );
-    if (status === 404) throw new Error(`${app} is not installed on ${owner}/${repo}, or may not read it (${says})`);
+    if (status === 404)
+      throw new Error(
+        `${app} is not installed on ${owner}/${repo}, or may not ${Object.values(permissions).includes('write') ? 'write to' : 'read'} it (${says})`,
+      );
     throw new Error(`${method} ${path} for ${app} on ${owner}/${repo} failed (${says})`);
   };
   const { id } = await call('GET', `/repos/${owner}/${repo}/installation`);
