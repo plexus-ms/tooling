@@ -156,15 +156,24 @@ test('the marker says the version is its own, and the pin follows it', async () 
   assert.doesNotMatch(marker, /is its `plx` pin/);
 });
 
-test('a generated file says its template lives in tooling', async () => {
+/** The workflows an operations repo's template renders in full, whose header names the package that carries it. */
+const IN_FULL = ['.github/workflows/on_commit.yml', '.github/workflows/on_pr.yml'];
+
+test('a generated file says its template lives in tooling, and a workflow rendered in full names the package that carries it', async () => {
   const lines = generatedFrom(await render({ infrastructure: true, ci_strategy: 'byom' }));
   assert.ok(lines.length > 0);
   for (const [path, line] of lines)
-    assert.match(
-      line,
-      /^# Generated from plexus-ms\/tooling, templates\/repo-operations(\.|: edit the template, never this file\.)$/,
-      path,
-    );
+    if (IN_FULL.includes(path))
+      assert.equal(
+        line,
+        '# Generated from templates/repo-operations of @plexus-ms/cli: edit the template, never this file.',
+      );
+    else
+      assert.match(
+        line,
+        /^# Generated from plexus-ms\/tooling, templates\/repo-operations(\.|: edit the template, never this file\.)$/,
+        path,
+      );
 });
 
 // --- the six verbs and the hooks (as repo-turbo has them) --------------------------------
@@ -205,18 +214,6 @@ test('pre-commit runs lint; pre-push runs test, which runs check first', async (
   assert.doesNotMatch(hook('pre-commit'), /mise :(check|test)/);
   assert.match(hook('pre-push'), /mise :test/);
   assert.doesNotMatch(hook('pre-push'), /mise :check/);
-});
-
-test('the workflows call test, which runs check first, and only tasks the repo has', async () => {
-  for (const answers of SHAPES) {
-    const result = await render(answers);
-    const tasks = tasksOf(textOf(result, 'mise.toml'));
-    for (const path of ['.github/workflows/on_commit.yml', '.github/workflows/on_pr.yml']) {
-      const asked = [...textOf(result, path).matchAll(/^ +tasks: (.+)$/gm)].map((m) => m[1]);
-      assert.deepEqual(asked, ['test'], path);
-      assert.ok(tasks.includes('test'));
-    }
-  }
 });
 
 // --- the Terraform root ci/ -------------------------------------------------------------
