@@ -13,13 +13,14 @@
 // option of the tool node and of plx, node and plx as `path:` versions, an asdf plugin for node, the
 // settings that send node's download elsewhere, a .miserc.toml that undoes the job's ignoring of the
 // repo's config, and a tool option of a nested project; and, with a system config as a runner image has it, the
-// plx-ci the later steps run and the file tasks of the checkout. The step of the job repo, run the same way, is
-// the control: it runs the hook, exports the variable and installs the other tool, which is what shows
-// that a probe can fire.
+// plx-ci the later steps run and the file tasks of the checkout; and the steps as a delivery slot runs
+// them, in a container of the environment image (`slotImage`), whose mise system directory is root's.
+// The step of the job repo, run the same way, is the control: it runs the hook, exports the variable
+// and installs the other tool, which is what shows that a probe can fire.
 //
-// Every case has data, state and system directories of its own, and a home: nothing of what the
-// machine's own mise holds is in the way, and what the case installs is installed into it alone; mise
-// itself is the one download, made once and linked in. What this does not stand in for: the runner's own
+// Every case but the slot's has data, state and system directories of its own, and a home: nothing of
+// what the machine's own mise holds is in the way, and what the case installs is installed into it
+// alone; mise itself is the one download, made once and linked in; the slot's container downloads its own. What this does not stand in for: the runner's own
 // program (it passes the inputs, orders the path and masks values), and a runner of the forge. It needs
 // the network: the action's source from the forge, mise from its releases, node, and the registry.
 import assert from 'node:assert/strict';
