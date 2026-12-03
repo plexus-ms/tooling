@@ -194,7 +194,7 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
       ctx.say(`[dry-run] a token of the tenant’s App for ${repository}: ${Object.keys(permissions).join(', ')} write`);
     if (forgeApp) ctx.say('the tenant’s GitHub App, from the variable GH_CLIENT_ID and the secret GH_PRIVATE_KEY');
     // plx update asks the forge for the versions and opens its pull request with gh.
-    const gh = options.job === 'update' ? await ghOf(ctx, temp) : undefined;
+    const gh = options.job === 'update' ? await ghOf(ctx, env, temp) : undefined;
     if (gh) paths.push(gh);
   } else {
     if (!vault) throw new Error('a deploy job reads the vault');
