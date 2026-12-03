@@ -4,10 +4,10 @@
 // newborns/repo-operations.test.ts runs the steps of a newborn operations repo.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { type Answers } from '@plexus-ms/cli-template';
+import type { Answers } from '@plexus-ms/cli-template';
 import { parse } from 'yaml';
 import { CURRENT } from './testing/before.ts';
-import { renderBundled, textOf } from './testing/bundled.ts';
+import { pathsOf, renderBundled, textOf } from './testing/bundled.ts';
 
 interface Step {
   id?: string;
@@ -149,4 +149,66 @@ test('setup of the job deploy follows the checkout, runs in its root, and alone 
     false,
     'the test job reads no vault',
   );
+});
+
+test('the job deploy is the checkout, mise without an install, the install of plx and plx-ci, setup, and the verb', async () => {
+  for (const answers of SHAPES) {
+    const result = await renderBundled(['repo-operations'], { tenant: 'acme', ...answers }, VERSION);
+    const deploy = (parse(textOf(result, '.github/workflows/deploy.yml')) as Workflow).jobs.deploy;
+    const tool = (name: string) => `'npm:@plexus-ms/${name}[allow_low_downloads=true]@${VERSION}'`;
+    assert.deepEqual(
+      stepsOf(deploy),
+      [
+        'actions/checkout',
+        'jdx/mise-action',
+        `mise use -g node@24 ${tool('cli')} ${tool('cli-ci')}`,
+        `plx-ci setup deploy --overlay ${answers.ci_overlay}`,
+        'plx deploy --environment production',
+      ],
+      JSON.stringify(answers),
+    );
+    assert.equal(deploy?.steps?.[3]?.id, 'setup');
+  }
+});
+
+test('the job deploy reads no mise.toml of the repo and installs plx outside the checkout, as the job deploy of an app repo does', async () => {
+  const result = await renderBundled(['repo-operations'], { tenant: 'acme' }, VERSION);
+  const deploy = (parse(textOf(result, '.github/workflows/deploy.yml')) as Workflow).jobs.deploy;
+  assert.deepEqual(deploy?.env, { MISE_IGNORED_CONFIG_PATHS: '${{ github.workspace }}' });
+  assert.equal(deploy?.steps?.[1]?.uses, 'jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92');
+  assert.deepEqual(deploy?.steps?.[1]?.with, { install: false, cache: false, export_path: false });
+  assert.equal(deploy?.steps?.[2]?.['working-directory'], '${{ runner.temp }}');
+  assert.deepEqual(deploy?.steps?.[2]?.env, { MISE_SYSTEM_SHIMS_DIR: '${{ runner.temp }}/mise-system-shims' });
+  // The node of the repo's own mise.toml, which is where the plx install gets its npm from.
+  const node = /^node = "([^"]+)"$/m.exec(textOf(result, 'mise.toml'))?.[1];
+  assert.match(deploy?.steps?.[2]?.run ?? '', new RegExp(`^mise use -g node@${node} `));
+});
+
+test('the deploy is never cancelled and is queued: one run at a time, the newest waiting', async () => {
+  const { workflow } = (await operations()).deploy;
+  assert.equal(workflow.concurrency, undefined);
+  assert.deepEqual(workflow.jobs.deploy?.concurrency, { group: 'deploy-production', 'cancel-in-progress': false });
+});
+
+test('no workflow of an operations repo but the housekeeping’s names plexus-ms/tooling or calls a reusable workflow, and only deploy.yml names a Plexus version', async () => {
+  for (const answers of SHAPES)
+    for (const housekeeping of [false, true]) {
+      const result = await renderBundled(['repo-operations'], { tenant: 'acme', ...answers, housekeeping }, VERSION);
+      const workflows = pathsOf(result).filter((path) => path.startsWith('.github/workflows/'));
+      assert.deepEqual(
+        workflows,
+        [
+          '.github/workflows/deploy.yml',
+          ...(housekeeping ? ['.github/workflows/housekeeping.yml'] : []),
+          '.github/workflows/on_commit.yml',
+          '.github/workflows/on_pr.yml',
+        ],
+        JSON.stringify(answers),
+      );
+      for (const path of workflows) {
+        const text = textOf(result, path);
+        if (!path.endsWith('housekeeping.yml')) assert.doesNotMatch(text, /plexus-ms\/tooling/, path);
+        assert.equal(text.includes(VERSION), path.endsWith('deploy.yml'), path);
+      }
+    }
 });
