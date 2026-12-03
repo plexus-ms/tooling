@@ -1,7 +1,7 @@
 {% raw %}name: deploy
 
 # Generated from templates/repo-operations of @plexus-ms/cli: edit the template, never this file.
-# On a push to main that changes apps/: the job deploy deploys every third-party app of the repo into production.
+# On a push to main that changes apps/, or started by hand, where it can be run dry: the job deploy deploys every third-party app of the repo into production.
 
 on:
   push:
@@ -47,7 +47,9 @@ jobs:
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
         run: plx-ci setup deploy --overlay {% endraw %}{{ ci_overlay }}{% raw %}
-      - run: plx ${{ inputs.dry_run && '-n' || '' }} deploy --environment production{% endraw %}
+      - env:
+          PLX_DRY_RUN: ${{ inputs.dry_run }}
+        run: plx deploy --environment production{% endraw %}
 {%- if ci_overlay == 'netbird' %}{% raw %}
       - if: ${{ always() && steps.setup.outputs.joined == 'true' }}
         run: sudo netbird down || true{% endraw %}
