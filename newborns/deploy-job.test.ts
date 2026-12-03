@@ -20,9 +20,15 @@
 //
 // Every case but the slot's has data, state and system directories of its own, and a home: nothing of
 // what the machine's own mise holds is in the way, and what the case installs is installed into it
-// alone; mise itself is the one download, made once and linked in; the slot's container downloads its own. What this does not stand in for: the runner's own
-// program (it passes the inputs, orders the path and masks values), and a runner of the forge. It needs
-// the network: the action's source from the forge, mise from its releases, node, and the registry.
+// alone; mise itself is the one download, made once and linked in, and copied into the slot's
+// container. What this does not stand in for: the runner's own program (it passes the inputs, orders
+// the path and masks values), and a runner of the forge. It needs the network: the action's source
+// from the forge, mise from its releases, node, and the registry. The slot's case also needs Docker,
+// and builds its image as the image's own build does, from Docker Hub (the base), Debian's mirror,
+// mise's releases (the image's pin) and npm (the image's plx-ci), registries the other newborns use
+// as well; the image is kept, so a warm run builds from Docker's cache and downloads only node.
+// The case took two minutes cold, with the base image already present, and one to three minutes
+// warm, as fast as node's download.
 import assert from 'node:assert/strict';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -56,9 +62,8 @@ let control: Step;
 let requests = 0;
 let mirror: Server | undefined;
 let mirrorUrl = '';
-/** The delivery slot's container and its image (`slot`), which `after` removes. */
+/** The delivery slot's container (`slot`), which `after` removes. */
 let slotContainer = '';
-let slotImageTag = '';
 
 before(async () => {
   here = await open('deploy-job');
@@ -96,7 +101,6 @@ before(async () => {
 
 after(async () => {
   if (slotContainer) await tryRun('docker', ['rm', '-f', slotContainer], here);
-  if (slotImageTag) await tryRun('docker', ['rmi', slotImageTag], here);
   await new Promise((resolve) => (mirror ? mirror.close(resolve) : resolve(undefined)));
   await close();
 });
@@ -363,43 +367,94 @@ test('on a slot the plx-ci the later steps run is the one the workflow names, no
 });
 
 const IMAGE_DIR = join(import.meta.dirname, '..', 'ansible', 'ci', 'roles', 'actions_runners', 'files', 'ci-runner');
+/** The slot's image, kept between runs like the other newborns' images, so that a warm run builds nothing. */
+const SLOT_IMAGE = 'plx-newborn-deploy-job-slot:latest';
+/** How long a slot's container lives at most, so that one a killed run leaves goes by itself. */
+const SLOT_LIFETIME = 30 * 60;
 
 /**
- * The environment image as far as the step that installs plx meets it, built from the image's own files: its base, its
- * mise at the Dockerfile's pin and in its place, its system config with plx-ci at the version the image's mise.toml
- * pins, installed and shimmed by the Dockerfile's own line, as root, into mise's system directory, which only root can
- * write; the user runner, whom sudo would let do anything; and the image's PATH and mise variables. Left out is what the
- * step does not touch: the runner, docker's client, the browsers' libraries and the image's other tools.
+ * The environment image as far as the step that installs plx meets it, built from the image's own Dockerfile and
+ * mise.toml (`slotImage`). Taken over word for word, in their order, the Dockerfile's instructions that make what the
+ * step meets: its base, every ENV, the apt-get install that brings sudo, curl and zstd, the user runner and the
+ * sudoers line out of the instruction that creates them, the download of mise at its pin into /usr/local/bin, the copy
+ * of mise.toml as the system config, the line that installs and shims the system tools as root, USER and WORKDIR. The
+ * system config is the image's own [settings] block and its plx-ci line. Left out on purpose: the Actions runner,
+ * docker's client, the browsers' libraries, corepack and ci-mise-install, none of which the step runs, and the
+ * system config's other tools (the vault's CLI, gh, exo), which the step does not name: plx-ci alone is enough for
+ * mise to rebuild the system shims. A line the test takes that the Dockerfile no longer has fails the test.
  */
-function slotImage(): string {
-  const dockerfile = readFileSync(join(IMAGE_DIR, 'Dockerfile'), 'utf8');
-  const line = (pattern: RegExp) => {
-    const found = pattern.exec(dockerfile)?.[0];
-    assert.ok(found, `the image's Dockerfile has no line ${pattern}`);
-    return found;
+function slotImage(): { dockerfile: string; config: string } {
+  const text = readFileSync(join(IMAGE_DIR, 'Dockerfile'), 'utf8');
+  // The instructions, each with its continuation lines, comments and blank lines dropped.
+  const instructions: string[] = [];
+  let current = '';
+  for (const line of text.split('\n')) {
+    if (!current && (/^\s*#/.test(line) || !line.trim())) continue;
+    current += current ? `\n${line}` : line;
+    if (!line.endsWith('\\')) {
+      instructions.push(current);
+      current = '';
+    }
+  }
+  const taken = new Map<string, number>();
+  const take = (what: string, instruction: string) => {
+    taken.set(what, (taken.get(what) ?? 0) + 1);
+    return instruction;
   };
-  const arg = (name: string) => line(new RegExp(`^ARG ${name}=.*$`, 'm')).split('=')[1];
-  const version = arg('MISE_VERSION');
-  const pin = /^"npm:@plexus-ms\/cli-ci" = .*$/m.exec(readFileSync(join(IMAGE_DIR, 'mise.toml'), 'utf8'))?.[0];
-  assert.ok(pin, "the image's mise.toml pins plx-ci");
-  return [
-    line(/^FROM .*$/m),
-    'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl sudo zstd && rm -rf /var/lib/apt/lists/*',
-    "RUN useradd --create-home --uid 1001 --shell /bin/bash runner && echo 'runner ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/runner",
-    `ADD --chmod=0755 --checksum=sha256:${arg('MISE_SHA256')} https://github.com/jdx/mise/releases/download/${version}/mise-${version}-linux-x64 /usr/local/bin/mise`,
-    `RUN mkdir -p /etc/mise && printf '%s\\n' '[tools]' '${pin}' '[settings]' 'paranoid = ["config"]' >/etc/mise/config.toml`,
-    line(/^RUN mise install --system.*$/m),
-    line(/^ENV PATH=.*\\\n.*$/m),
-    'USER runner',
-    'WORKDIR /home/runner',
-    '',
-  ].join('\n');
+  const kept: string[] = [];
+  for (const instruction of instructions) {
+    if (/^(FROM|ENV|USER|WORKDIR) /.test(instruction))
+      kept.push(take(instruction.split(' ')[0] as string, instruction));
+    else if (/^ARG MISE_(VERSION|SHA256)=/.test(instruction)) kept.push(take('ARG MISE_*', instruction));
+    else if (/^RUN apt-get update[\s\S]*apt-get install[\s\S]*\bsudo\b/.test(instruction))
+      kept.push(take('the apt-get install of sudo', instruction));
+    else if (/^RUN .*\/usr\/local\/bin\/mise "https:/.test(instruction))
+      kept.push(take('the download of mise', instruction));
+    else if (instruction === 'COPY mise.toml /etc/mise/config.toml') kept.push(take('the system config', instruction));
+    else if (/^RUN mise install --system/.test(instruction)) kept.push(take('the system install', instruction));
+    else if (/useradd .* runner\b/.test(instruction)) {
+      const user = /useradd [^&;]*runner/.exec(instruction)?.[0];
+      const sudoers = /echo '[^']*' >\/etc\/sudoers\.d\/runner/.exec(instruction)?.[0];
+      if (user && sudoers) kept.push(take('the user runner and sudoers', `RUN ${user} && ${sudoers}`));
+    }
+  }
+  for (const what of [
+    'FROM',
+    'ENV',
+    'USER',
+    'WORKDIR',
+    'ARG MISE_*',
+    'the apt-get install of sudo',
+    'the download of mise',
+    'the system config',
+    'the system install',
+    'the user runner and sudoers',
+  ])
+    assert.ok(taken.has(what), `the image's Dockerfile no longer has ${what} as this test takes it`);
+  const toml = readFileSync(join(IMAGE_DIR, 'mise.toml'), 'utf8');
+  const settings = /^\[settings\]\n(?:(?!\[)[^\n]*\n?)*/m.exec(toml)?.[0];
+  const pin = /^"npm:@plexus-ms\/cli-ci" = .*$/m.exec(toml)?.[0];
+  assert.ok(settings && pin, "the image's mise.toml has a [settings] block and pins plx-ci");
+  return { dockerfile: `${kept.join('\n')}\n`, config: `[tools]\n${pin}\n\n${settings}` };
+}
+
+/** Whether a process of this pid namespace has the pid. */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
 }
 
 /**
  * A delivery slot of a runner host, as ci-runner-slot starts one: a container of the image (`slotImage`) on the host's
- * network, as the user runner, with no capability, so that sudo fails as it does there, and nothing mounted of the
- * host's but what this file must hand a step: the case's own directory, the action's source and the registry's npmrc.
+ * network, as the user runner, with no capability, so that sudo fails as it does there. Mounted of the host's is only
+ * what this file must hand a step: the case's own directory, the action's source, the registry's npmrc, and the mise
+ * the action downloaded in `before`, which is copied to where the action keeps it, so that the action verifies it and
+ * downloads nothing. The container lives `SLOT_LIFETIME` at most, and is named for this process, so that a later run
+ * removes one whose run is gone.
  */
 async function slot(name: string): Promise<Machine> {
   const root = join(here, 'cases', name);
@@ -408,20 +463,32 @@ async function slot(name: string): Promise<Machine> {
   for (const sub of ['temp', 'tool-cache']) mkdirSync(join(temp, sub), { recursive: true });
   for (const file of ['env', 'path', 'output', 'state']) writeFileSync(join(temp, file), '');
   await sh('chmod', ['-R', 'a+rwX', root], here);
-  const image = join(here, 'slot-image');
-  mkdirSync(image, { recursive: true });
-  writeFileSync(join(image, 'Dockerfile'), slotImage());
-  slotImageTag = `plx-newborn-deploy-job-slot:${here.split('-').pop()?.toLowerCase()}`;
-  await sh('docker', ['build', '-q', '-t', slotImageTag, image], here);
+  const { dockerfile, config } = slotImage();
+  put(here, { 'slot-image/Dockerfile': dockerfile, 'slot-image/mise.toml': config });
+  await sh('docker', ['build', '-q', '-t', SLOT_IMAGE, join(here, 'slot-image')], here);
+  const left = await sh('docker', ['ps', '-a', '--filter', 'name=-deploy-job-slot$', '--format', '{{.Names}}'], here);
+  for (const container of left.split('\n')) {
+    const pid = Number(/^plx-newborn-(\d+)-deploy-job-slot$/.exec(container)?.[1]);
+    if (pid && !alive(pid)) await tryRun('docker', ['rm', '-f', container], here);
+  }
   const npmrc = join(here, 'npmrc');
-  const mounts = [`${root}:${root}`, `${action}:${action}:ro`, ...(existsSync(npmrc) ? [`${npmrc}:${npmrc}:ro`] : [])];
-  const started = await sh(
+  const seed = join(here, 'mise-data', 'bin');
+  const mounts = [
+    `${root}:${root}`,
+    `${action}:${action}:ro`,
+    `${seed}:${seed}:ro`,
+    ...(existsSync(npmrc) ? [`${npmrc}:${npmrc}:ro`] : []),
+  ];
+  slotContainer = `plx-newborn-${process.pid}-deploy-job-slot`;
+  await sh(
     'docker',
     [
       'run',
       '-d',
       '--rm',
       '--init',
+      '--name',
+      slotContainer,
       '--network',
       'host',
       '--cap-drop',
@@ -429,14 +496,17 @@ async function slot(name: string): Promise<Machine> {
       '--memory',
       '2g',
       ...mounts.flatMap((mount) => ['-v', mount]),
-      slotImageTag,
+      SLOT_IMAGE,
       'sleep',
-      'infinity',
+      String(SLOT_LIFETIME),
     ],
     here,
   );
-  slotContainer = /^[0-9a-f]{64}$/m.exec(started)?.[0] ?? '';
-  assert.ok(slotContainer, `docker run printed no container id:\n${started}`);
+  await sh(
+    'docker',
+    ['exec', slotContainer, 'sh', '-c', `mkdir -p ~/.local/share/mise/bin && cp -a ${seed}/. ~/.local/share/mise/bin/`],
+    here,
+  );
   const path = (await sh('docker', ['exec', slotContainer, 'printenv', 'PATH'], here)).trim();
   return {
     env: existsSync(npmrc) ? { NPM_CONFIG_USERCONFIG: npmrc } : {},
@@ -461,6 +531,9 @@ async function slot(name: string): Promise<Machine> {
 // The step as a delivery slot runs it: the image's plx-ci is the version the workflow names, since a version stamps both,
 // so mise finds it installed in the system directory and rebuilds the system shims, which point at the image's mise and
 // not at the one the action downloads; only root can write them, and sudo fails in a container without capabilities.
+// It downloads, cold: the image's base and Debian's packages, mise at the image's pin from its releases, and the
+// image's plx-ci with its dependencies from npm, as the image's own build does; in the container node from its
+// project. Warm, the image is built from Docker's cache and node is the one download.
 test('on a delivery slot, in a container of the environment image, the job deploy installs plx at the version the workflow names', async () => {
   const name = 'delivery-slot';
   const pin = /^"npm:@plexus-ms\/cli-ci" = \{ version = "([^"]+)"/m.exec(
