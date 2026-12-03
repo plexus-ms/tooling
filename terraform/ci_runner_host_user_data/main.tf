@@ -14,8 +14,9 @@
 #   - installs the collections, then runs plexus.ci.playbook on the host.
 #
 # The role is the implementation: the playbook installs the vault's CLI and
-# reads every other secret from the vault itself. The user-data states the
-# host and holds no logic.
+# reads every other secret from the vault itself, the tenant's mail relay
+# among them, the item mail-relay, without which the host sends no mail and
+# says so in its journal. The user-data states the host and holds no logic.
 #
 # The output carries the one secret, so it is sensitive, and so is the state
 # or plan file of a caller that keeps it. The text is a function of the

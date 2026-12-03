@@ -34,8 +34,32 @@ name="$HOST-$instance"
 out=/run/ci-runner/$instance.env
 
 # A failure waits before it fails, so that a forge outage costs one attempt
-# per slot every half minute rather than every restart interval.
-trap 'echo "ci-runner-jit: minting the config of $name failed" >&2; sleep 30' ERR
+# per slot every half minute rather than every restart interval. It also
+# keeps the time of the first of the failed attempts in a row, in $failing,
+# and says, as it fails, for how long the slot has failed: the host's mail
+# on a failed unit (plexus.host.mail) holds back a slot's while the minting
+# has failed for less than a few minutes (ci-runner-mail-hold), and the
+# mail, which carries the slot's journal, then says for how long. A minting
+# that succeeds ends the row.
+failing=/run/ci-runner/$instance.failing
+minting_failed() {
+  local since took
+  echo "ci-runner-jit: minting the config of $name failed" >&2
+  mkdir -p /run/ci-runner
+  [ -s "$failing" ] || date +%s >"$failing"
+  sleep 30
+  since=$(cat "$failing")
+  took=$(($(date +%s) - since))
+  if [ "$took" -ge 3600 ]; then
+    took="$((took / 3600)) h $((took % 3600 / 60)) min"
+  elif [ "$took" -ge 60 ]; then
+    took="$((took / 60)) min $((took % 60)) s"
+  else
+    took="$took s"
+  fi
+  echo "ci-runner-jit: $name has failed to mint its config at every attempt for $took, since $(date -u -d "@$since" '+%Y-%m-%d %H:%M:%S UTC')" >&2
+}
+trap minting_failed ERR
 
 forge_login
 
@@ -92,4 +116,5 @@ done
 umask 077
 mkdir -p /run/ci-runner
 printf 'ACTIONS_RUNNER_INPUT_JITCONFIG=%s\n' "$jit" >"$out"
+rm -f "$failing"
 echo "$name: registered on $base with $labels"

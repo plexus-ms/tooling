@@ -14,6 +14,14 @@
 # does too, and the state keeps a hash of it: the module marks it sensitive,
 # which keeps it out of the plan's text, not out of the files.
 #
+# The vault's item mail-relay (server, port, mode, username, password,
+# from-address, mailto) is the tenant's mail relay, through which the host
+# mails the tenant when a unit of its own fails, its disk passes the
+# housekeeping's threshold, or a slot cannot register for minutes. A vault
+# without it gives a host that is set up all the same, sends no mail, and
+# says so in its journal; a host takes a new item only when it is replaced.
+# The playbook's vars/vault.yml names every item it reads.
+#
 # What the module creates: the machine, and a firewall attached to it at
 # creation. A runner host needs nothing inbound at the provider: the slots
 # poll the forge, and the cache servers listen on loopback and, with

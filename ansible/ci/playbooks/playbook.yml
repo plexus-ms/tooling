@@ -54,9 +54,12 @@
 # The host mails the tenant through the tenant's relay, as an app host does
 # (plexus.host.mail): what it needs, the relay, its credentials, the sender
 # and the recipient, is the vault's item mail-relay. It mails once a day at
-# most per unit, when a unit fails: BuildKit, a cache server, a slot, the
-# housekeeping, which fails on a disk fuller than
-# actions_runners_disk_alert_percent. The host takes no mail over SMTP, since its slots share its loopback. A vault
+# most per unit: when a unit fails (BuildKit, a cache server, a slot's
+# container, the housekeeping, which fails on a disk fuller than
+# actions_runners_disk_alert_percent), and when a slot has failed to mint its
+# runner config for longer than actions_runners_slot_alert_after, saying for
+# how long; one failed minting mails nobody (plexus.ci.actions_runners). The
+# host takes no mail over SMTP, since its slots share its loopback. A vault
 # without the whole item fails no run: the host is set up, sends no mail, and
 # says so in its journal. A relay that refuses fails no run either; Postfix
 # says so in the journal at each try.

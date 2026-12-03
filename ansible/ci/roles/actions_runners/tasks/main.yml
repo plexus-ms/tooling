@@ -107,7 +107,7 @@
     owner: root
     group: root
     mode: "0755"
-  loop: [ci-runner-jit, ci-runner-unregister, ci-runner-slot, ci-connect-refresh, ci-runner-housekeeping]
+  loop: [ci-runner-jit, ci-runner-unregister, ci-runner-slot, ci-connect-refresh, ci-runner-housekeeping, ci-runner-mail-hold]
 
 - name: Create the shared caches
   ansible.builtin.file:
@@ -259,6 +259,9 @@
       ExecStart=/usr/local/sbin/ci-runner-slot %i
       ExecStopPost=-/usr/bin/docker rm --force --volumes ci-runner-%i
       ExecStopPost=-/usr/bin/rm -f /run/ci-runner/%i.env
+      # A slot stopped in a failed minting's wait ends the row of failures
+      # (ci-runner-jit, ci-runner-mail-hold); a failed end keeps it.
+      ExecStopPost=-/bin/sh -c '[ "$$SERVICE_RESULT" != success ] || rm -f /run/ci-runner/%i.failing'
       TimeoutStartSec=5min
       TimeoutStopSec=1min
       SuccessExitStatus=143
@@ -271,6 +274,30 @@
       [Install]
       WantedBy=multi-user.target
   notify: [Reload systemd, Restart the slots]
+
+# The host's mail on a failed unit (plexus.host.mail, where the playbook sets
+# it up) waits on a slot whose minting has failed until it has for
+# actions_runners_slot_alert_after (files/ci-runner-mail-hold). A drop-in of
+# the unit that sends it, harmless on a host without it.
+- name: Create the drop-in directory of the failure mail
+  ansible.builtin.file:
+    path: /etc/systemd/system/failure-mail@.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Hold back the mail on a slot that has not failed to mint for long
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/failure-mail@.service.d/20-ci-runner.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Service]
+      Environment=ALERT_AFTER={{ actions_runners_slot_alert_after }}
+      ExecCondition=/usr/local/sbin/ci-runner-mail-hold %i
+  notify: Reload systemd
 
 - name: Install the housekeeping service
   ansible.builtin.copy:
