@@ -13,13 +13,14 @@
 
 export { type Applied, type ApplyOptions, apply, CROSSOVER_RUNBOOK } from './apply.ts';
 export { BASELINE_FILE, type Compared, compareBaseline, parseBaseline, renderBaseline } from './baseline.ts';
-export { bumpWorkflowRefs, WORKFLOW_REF } from './bookkeeping.ts';
+export { bumpHousekeepingRef, HOUSEKEEPING_REF } from './bookkeeping.ts';
 export { loadTemplate, templateDirectory } from './bundled.ts';
 export {
   CHANGESET_DIR,
   type Changeset,
   type ChangesetInput,
   changesetPath,
+  commitChangeset,
   type DependencyChange,
   type Manifest,
   parseCatalogs,
@@ -40,6 +41,7 @@ export { type Consumer, expectedBranch, findRepos } from './consumers.ts';
 export { Context, type Options } from './context.ts';
 export {
   type AppOutcome,
+  type AppRepoEnvironment,
   type Deploy,
   type DeployOptions,
   defaultAppDir,
@@ -50,10 +52,13 @@ export {
   type EnvironmentOptions,
   imagePrefix,
   imageRef,
+  isOperationsRepo,
+  type OperationsEnvironment,
   q as shellQuote,
   renderCommitSha,
   renderCompose,
   type Shown,
+  unreadableMarker,
 } from './deploy.ts';
 export {
   DEFAULT_ENVIRONMENT,
@@ -67,7 +72,6 @@ export {
   environmentOf,
   type InventoryFile,
   parseInventoryFile,
-  readDeployTargets,
   readInventory,
   recordsWithoutTarget,
   selectDeployTargets,
@@ -91,6 +95,7 @@ export {
   type UnitReport,
 } from './doctor.ts';
 export { body, describe, type Plan, run, type Step, write } from './effects.ts';
+export { envFlag } from './envFlag.ts';
 export { frontmatterField, setFrontmatterField } from './frontmatter.ts';
 export {
   type DirEntry,

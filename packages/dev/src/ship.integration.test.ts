@@ -500,6 +500,14 @@ function fixture(name: string, kind: 'engine' | 'uncrossed' = 'engine'): void {
     put(join(tplat, 'mise.toml'), miseToml('0.1.0'));
   }
   put(join(tplat, '.github/workflows/apps.yml'), `jobs:\n  apps:\n    uses: ${TOOLING_REF}deploy.yml@0.1.0\n`);
+  put(
+    join(tplat, '.github/workflows/housekeeping.yml'),
+    `jobs:\n  housekeeping:\n    uses: ${TOOLING_REF}_housekeeping.yml@0.1.0\n`,
+  );
+  put(
+    join(tplat, '.github/workflows/sweep.yaml'),
+    `jobs:\n  sweep:\n    uses: ${TOOLING_REF}_housekeeping.yml@0.1.0\n`,
+  );
   put(join(tplat, 'template-owned.txt'), 'generated\n');
   commit(tplat, 'initial');
   withOrigin(tplat, 'acme-platform');
@@ -682,7 +690,9 @@ test('dry run previews both phases and the consumers in scratch clones, and chan
     'the unreleased templates render at the version being cut: the pin moves',
   );
   assert.ok(has(out, '[dry-run] clean apps/site/template-owned.txt'), "and the app's");
-  assert.ok(has(out, 'acme/platform: apps.yml workflow refs → @0.2.0'), 'preview lists the ref bumps');
+  assert.ok(has(out, 'acme/platform: housekeeping.yml workflow refs → @0.2.0'), 'preview lists the sweep’s ref bump');
+  assert.ok(!has(out, 'apps.yml workflow refs') && !has(out, 'ci.yml workflow refs'), 'and no other ref');
+  assert.ok(!has(out, 'tooling: .github/workflows'), 'cutting a version writes no workflow ref of tooling');
   assert.ok(has(out, '(preview) acme/web: would commit, push plexus/0.2.0 and open a pull request against develop'));
   assert.ok(has(out, '(preview) acme/platform: would commit, push plexus/0.2.0 and open a pull request against main'));
   assert.ok(!fakeLog().some((l) => has(l, 'pr create')), 'no pull request opened');
@@ -716,7 +726,7 @@ test('happy path: tooling first, the npm wait, the rest, and no pull request in 
   for (const p of ['cli', 'cli-ci', 'cli-template', 'lib'])
     assert.match(read(join(prim, `packages/${p}/package.json`)), /"version": "0\.2\.0"/, `${p} at the Plexus version`);
   assert.match(read(join(prim, 'package.json')), /"@plexus-ms\/config": "\^0\.0\.1"/, 'the config range left alone');
-  assert.match(read(join(prim, '.github/workflows/pipeline.yml')), /ci\.yml@0\.2\.0/);
+  assert.match(read(join(prim, '.github/workflows/pipeline.yml')), /ci\.yml@0\.1\.0/, 'no workflow ref is bookkeeping');
   assert.deepEqual(
     JSON.parse(read(join(prim, 'packages/lib/src/standard-index.json'))),
     // Put together, not written out: this repo's own citation check reads this file.
@@ -838,9 +848,19 @@ test('update --recursive: every repo under the directory takes the version in a 
     marker('version: 0.2.0\ntemplates: [repo-operations]\n').trimEnd(),
   );
   const ci = onVersion('acme-web', '0.2.0', '.github/workflows/ci.yml');
-  assert.match(ci, /changes\.yml@0\.2\.0/);
-  assert.match(ci, /pipeline\.yml@0\.2\.0/);
-  assert.match(onVersion('acme-platform', '0.2.0', '.github/workflows/apps.yml'), /deploy\.yml@0\.2\.0/);
+  assert.match(ci, /changes\.yml@0\.1\.0/, 'a ref of any other workflow stays');
+  assert.match(ci, /pipeline\.yml@0\.1\.0/);
+  assert.match(onVersion('acme-platform', '0.2.0', '.github/workflows/apps.yml'), /deploy\.yml@0\.1\.0/);
+  assert.match(
+    onVersion('acme-platform', '0.2.0', '.github/workflows/housekeeping.yml'),
+    /_housekeeping\.yml@0\.2\.0/,
+    'the sweep’s ref moves',
+  );
+  assert.match(
+    onVersion('acme-platform', '0.2.0', '.github/workflows/sweep.yaml'),
+    /_housekeeping\.yml@0\.2\.0/,
+    'in a file ending .yaml as in one ending .yml',
+  );
   assert.equal(git(remote('acme-web'), 'log', '-1', '--format=%s', 'plexus/0.2.0'), 'chore: Plexus 0.2.0');
   assert.equal(
     git(remote('acme-web'), 'rev-list', '--count', 'develop..plexus/0.2.0'),
@@ -1192,7 +1212,7 @@ test('disagreeing latest tags refuse a derived version; a hand-made tag refuses 
     assert.match(second.error ?? '', /^ {2}tooling: ansible\/host\/galaxy\.yml: plexus\.host version → 0\.2\.0$/m);
     assert.doesNotMatch(second.error ?? '', /templates\//, 'no template is bookkeeping');
     assert.match(second.error ?? '', /^ {2}tooling: packages\/lib\/package\.json: @plexus-ms\/lib → 0\.2\.0$/m);
-    assert.match(second.error ?? '', /^ {2}tooling: \.github\/workflows\/pipeline\.yml: workflow refs → @0\.2\.0$/m);
+    assert.doesNotMatch(second.error ?? '', /workflow refs/, 'no workflow ref is bookkeeping');
     assert.match(second.error ?? '', /^tooling: 0\.2\.0 has no GitHub release$/m, 'which tag a release locks, said');
     assert.ok(has(second.error ?? '', `git -C ${up('tooling')} tag -d 0.2.0\n`), 'the commands that delete it');
     assert.ok(has(second.error ?? '', `git -C ${up('tooling')} push origin :refs/tags/0.2.0`), second.error);
@@ -1222,8 +1242,8 @@ test('a release that cannot be read is no evidence: the after-tag refusal and th
   const full = await run({ yes: true });
   assert.equal(full.error, undefined, full.out);
   const prim = up('tooling');
-  put(join(prim, '.github/workflows/extra.yml'), `jobs:\n  ci:\n    uses: ${TOOLING_REF}ci.yml@0.1.0\n`);
-  commit(prim, 'a workflow with the old ref');
+  put(join(prim, 'extra.toml'), miseToml('0.1.0'));
+  commit(prim, 'a pin of the old version');
   git(prim, 'push', '--quiet', 'origin', 'main');
   process.env.FAKE_GH_RELEASE_VIEW_FAIL = '1';
   const after = await run({ yes: true }, { to: '0.2.0' });
@@ -1238,22 +1258,22 @@ test('a release that cannot be read is no evidence: the after-tag refusal and th
   assert.ok(noneTagged('0.3.0'));
 });
 
-test('a commit with an old ref on main after the tag refuses the re-run; matching it by hand lets the re-run finish', async () => {
+test('a commit with an old pin on main after the tag refuses the re-run; matching it by hand lets the re-run finish', async () => {
   fixture('after-tag');
   process.env.FAKE_NPM_NEVER = '1';
   const first = await run({ yes: true });
   delete process.env.FAKE_NPM_NEVER;
   assert.match(first.error ?? '', /re-run with --to 0\.2\.0/);
   const prim = up('tooling');
-  put(join(prim, '.github/workflows/extra.yml'), `jobs:\n  ci:\n    uses: ${TOOLING_REF}ci.yml@0.1.0\n`);
-  commit(prim, 'a workflow with the old ref');
+  put(join(prim, 'extra.toml'), miseToml('0.1.0'));
+  commit(prim, 'a pin of the old version');
   git(prim, 'push', '--quiet', 'origin', 'main');
   const head = git(prim, 'rev-parse', 'main');
 
   for (const options of [{ yes: true }, { dryRun: true }]) {
     const refused = await run(options, { to: '0.2.0' });
     assert.match(refused.error ?? '', /^tooling is tagged 0\.2\.0 already, and the bookkeeping would still write:$/m);
-    assert.match(refused.error ?? '', /^ {2}tooling: \.github\/workflows\/extra\.yml: workflow refs → @0\.2\.0$/m);
+    assert.match(refused.error ?? '', /^ {2}tooling: extra\.toml: plx pin → 0\.2\.0$/m);
     assert.match(refused.error ?? '', /^tooling: 0\.2\.0 has a GitHub release$/m);
     assert.match(refused.error ?? '', /re-run with --to 0\.2\.0, or cut a new version \(--to 0\.3\.0\)/);
     assert.doesNotMatch(refused.error ?? '', /delete the tag/, 'a released tag stays');
@@ -1263,8 +1283,8 @@ test('a commit with an old ref on main after the tag refuses the re-run; matchin
   }
 
   // Made to match by hand, the re-run has nothing to write to tooling and finishes the version.
-  put(join(prim, '.github/workflows/extra.yml'), `jobs:\n  ci:\n    uses: ${TOOLING_REF}ci.yml@0.2.0\n`);
-  commit(prim, 'the workflow at the version');
+  put(join(prim, 'extra.toml'), miseToml('0.2.0'));
+  commit(prim, 'the pin at the version');
   git(prim, 'push', '--quiet', 'origin', 'main');
   const finished = await run({ yes: true }, { to: '0.2.0' });
   assert.equal(finished.error, undefined, finished.out);
@@ -1455,7 +1475,7 @@ test('update --recursive: a named version is validated, and asks every repo for 
   assert.ok(has(out, '• acme/web: takes 0.2.0 — asked for (--to 0.2.0)'), out);
   assert.ok(!fakeLog().some((l) => has(l, '/releases')), 'the forge is not asked for the versions');
   assert.match(onVersion('acme-web', '0.2.0', 'template-owned.txt'), /updated from 0\.2\.0/);
-  assert.match(onVersion('acme-web', '0.2.0', '.github/workflows/ci.yml'), /changes\.yml@0\.2\.0/);
+  assert.match(onVersion('acme-web', '0.2.0', '.github/workflows/ci.yml'), /changes\.yml@0\.1\.0/, 'refs left');
   assert.equal(result?.version, '0.2.0');
   assert.equal(result?.pulls.length, 2);
 });
@@ -2280,11 +2300,10 @@ for (const [template, answers, edits] of [
       ),
       executable: false,
     };
-    const workflow = start[MOVED[0] ?? ''];
-    expected[MOVED[0] ?? ''] = {
-      executable: false,
-      text: (workflow?.text ?? '').replace(`templates/${template}: edit`, 'templates/updates: edit'),
-    };
+    // The workflow is what the template renders for the repo's answers: the update deleted it, and `plx apply` made it again.
+    const fresh = await renderBundled([template, 'updates'], { tenant: 'acme', pr_reviewers: 'alice', ...answers });
+    assert.deepEqual(fresh.errors, []);
+    expected[MOVED[0] ?? ''] = { executable: false, text: textOf(fresh, MOVED[0] ?? '') };
     // Both templates have changed since the move (their verbs, their hooks, questions more in repo-turbo), so what the
     // update took in of them is no longer the repo as it was: the marker, with those questions added, and the files the
     // move concerns are compared.
@@ -2582,7 +2601,7 @@ test('update: a repo takes the newest version itself, in a worktree, and leaves 
   assert.match(onVersion('acme-web', '0.2.0', 'template-owned.txt'), /updated from 0\.2\.0/);
   assert.match(onVersion('acme-web', '0.2.0', 'apps/site/template-owned.txt'), /updated from 0\.2\.0/);
   assert.match(onVersion('acme-web', '0.2.0', 'PLEXUS.md'), /^version: 0\.2\.0$/m, 'the version moves with the files');
-  assert.match(onVersion('acme-web', '0.2.0', '.github/workflows/ci.yml'), /pipeline\.yml@0\.2\.0/, 'refs bumped');
+  assert.match(onVersion('acme-web', '0.2.0', '.github/workflows/ci.yml'), /pipeline\.yml@0\.1\.0/, 'refs left');
   assert.equal(git(remote('acme-web'), 'rev-list', '--count', 'develop..plexus/0.2.0'), '1', 'one commit');
   assert.equal(pull('acme-web', '0.2.0', '.base'), 'develop');
   assert.match(

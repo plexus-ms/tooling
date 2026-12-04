@@ -181,12 +181,12 @@ test('the marker says the version is its own, and the pin follows it', async () 
   assert.doesNotMatch(marker, /is its `plx` pin/);
 });
 
-test('a generated file says its template lives in tooling, and an app repo’s workflow names the package that carries it', async () => {
+test('a generated file says its template lives in tooling, and a workflow names the package that carries it', async () => {
   for (const publishes_packages of [false, true]) {
     const lines = generatedFrom(await render({ ci_strategy: 'byom', publishes_packages }));
     assert.ok(lines.length > 0);
     for (const [path, line] of lines)
-      if (!publishes_packages && path.startsWith('.github/workflows/'))
+      if (path.startsWith('.github/workflows/'))
         assert.equal(
           line,
           '# Generated from templates/repo-turbo of @plexus-ms/cli: edit the template, never this file.',
@@ -240,8 +240,8 @@ test('check is lint, then plx doctor, then the check of Turbo', async () => {
     const run = runOf(textOf(await render(answers), 'mise.toml'), 'check');
     const at = (needle: RegExp) => run.search(needle);
     assert.ok(at(/mise run lint/) >= 0 && at(/plx doctor/) > at(/mise run lint/), 'doctor after lint');
-    assert.ok(at(/turbow \w+ run check/) > at(/plx doctor/), 'turbo after doctor');
-    assert.doesNotMatch(run, /turbow \w+ run (test|build|e2e)/);
+    assert.ok(at(/turbow [\w+]+ run check/) > at(/plx doctor/), 'turbo after doctor');
+    assert.doesNotMatch(run, /turbow [\w+]+ run (test|build|e2e)/);
   }
 });
 
@@ -249,18 +249,18 @@ test('test runs check, then the test of Turbo, in a run of its own', async () =>
   for (const answers of SHAPES) {
     const run = runOf(textOf(await render(answers), 'mise.toml'), 'test');
     assert.ok(
-      run.search(/mise run check/) >= 0 && run.search(/turbow \w+ run test/) > run.search(/mise run check/),
+      run.search(/mise run check/) >= 0 && run.search(/turbow [\w+]+ run test/) > run.search(/mise run check/),
       run,
     );
-    assert.doesNotMatch(run, /turbow \w+ run (check|build|e2e)/);
+    assert.doesNotMatch(run, /turbow [\w+]+ run (check|build|e2e)/);
   }
 });
 
 test('e2e runs the e2e of Turbo alone: it neither tests nor checks', async () => {
   for (const answers of SHAPES) {
     const run = runOf(textOf(await render(answers), 'mise.toml'), 'e2e');
-    assert.match(run, /turbow \w+ run e2e/);
-    assert.doesNotMatch(run, /mise run (test|check)|turbow \w+ run (check|test|build)/);
+    assert.match(run, /turbow [\w+]+ run e2e/);
+    assert.doesNotMatch(run, /mise run (test|check)|turbow [\w+]+ run (check|test|build)/);
   }
 });
 
@@ -271,7 +271,7 @@ test('publish runs the publish of Turbo in an app repo, and changeset publish in
   assert.match(packages, /changeset publish/);
   assert.doesNotMatch(packages, /turbow/);
   for (const run of [app, packages])
-    assert.doesNotMatch(run, /mise run|turbow \w+ run (check|test|build|e2e)/, 'publish runs no other verb');
+    assert.doesNotMatch(run, /mise run|turbow [\w+]+ run (check|test|build|e2e)/, 'publish runs no other verb');
 });
 
 test('the dependsOn of the graph hold data dependencies only', async () => {
@@ -426,14 +426,12 @@ test('pre-commit fixes lint on the staged files, then checks; pre-push tests', a
   assert.doesNotMatch(push, /mise :check/);
 });
 
-test('a workflow runs and asks _check.yml only for tasks the repo has', async () => {
+test('a workflow runs only tasks the repo has', async () => {
   for (const answers of SHAPES) {
     const result = await render(answers);
     const tasks = tasksOf(textOf(result, 'mise.toml'));
     for (const path of pathsOf(result).filter((p) => p.startsWith('.github/workflows/'))) {
       const text = textOf(result, path);
-      for (const [, asked] of text.matchAll(/^ +tasks: (.+)$/gm))
-        for (const task of (asked ?? '').split(' ')) assert.ok(tasks.includes(task), `${path} asks for ${task}`);
       for (const [, task = ''] of text.matchAll(/run: mise run ([\w-]+)$/gm))
         assert.ok(tasks.includes(task), `${path} runs ${task}`);
     }

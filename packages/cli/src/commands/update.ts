@@ -3,7 +3,7 @@
 // version the repo is on and of the one it takes, rendered and merged at every
 // site, the version in the root marker, the answers no template asks any more
 // out of the markers, each named in the run and the pull request, the
-// lockfile, the workflow refs; how, is lib's update.ts. A patch (a hotfix) is
+// lockfile, the sweep's workflow ref; how, is lib's update.ts. A patch (a hotfix) is
 // taken at once, a minor (routine) once the oldest version not taken is as old
 // as the repo's interval, a major (a changed contract) only when asked (--now,
 // or --to);
@@ -23,11 +23,14 @@
 //   plx update --now                # the newest version, whatever its step
 //   plx -n update --now             # preview in a worktree, push nothing
 //   plx -y update --to 0.102.0      # unattended (CI)
+//   PLX_UPDATE_TO=0.102.0 plx -y update   # the same, from the environment of a workflow's `env:`
+//   PLX_UPDATE_NOW=true plx -y update     # the newest version, whatever its step
 //   plx update -r ~/dev             # every repo under ~/dev, the version its schedule takes
 //   plx -y update -r ~/dev --now    # every repo, the newest version, unattended
 //   plx update --reviewer alice,bob # these two review it, whatever the answers say
 import { resolve } from 'node:path';
 import {
+  envFlag,
   isClean,
   parseMaxAge,
   parseReviewers,
@@ -47,16 +50,33 @@ interface Opts {
   reviewer?: string[];
 }
 
+/**
+ * What is asked of the run: the version to take and whether to take the newest whatever its step. The flags win; where
+ * a flag is not given the variables PLX_UPDATE_TO (empty names none) and PLX_UPDATE_NOW (true or 1) say, which is how
+ * a workflow hands its inputs through `env:`. `--to ''` stays a usage error of the update itself.
+ */
+export function askedOf(
+  opts: Pick<Opts, 'to' | 'now'>,
+  env: NodeJS.ProcessEnv = process.env,
+): Pick<Opts, 'to' | 'now'> {
+  const now = envFlag('PLX_UPDATE_NOW', env);
+  const to = opts.to ?? (env.PLX_UPDATE_TO || undefined);
+  return { ...(to !== undefined && { to }), now: opts.now === true || now };
+}
+
 export function register(program: Command): void {
   program
     .command('update')
     .description(
-      'take a version as a pull request on plexus/<version> (the templates merged at every site, the version in the root marker, the answers no template asks any more out of the markers, the lockfile, the workflow refs): a patch at once, a minor at the next scheduled pull (--max-age), a major only when asked; -r in every repo generated from the templates under a directory',
+      'take a version as a pull request on plexus/<version> (the templates merged at every site, the version in the root marker, the answers no template asks any more out of the markers, the lockfile, the sweep’s workflow ref where a workflow of the repo’s own calls it): a patch at once, a minor at the next scheduled pull (--max-age), a major only when asked; -r in every repo generated from the templates under a directory',
     )
     .argument('[dir]', 'a repo whose root PLEXUS.md names its version; with -r, a directory the repos sit under', '.')
     .option('-r, --recursive', 'run in every repo generated from the templates under the directory, at any depth')
-    .option('--to <version>', 'take this version, whatever its step: asking')
-    .option('--now', 'take the newest version, whatever its step: asking')
+    .option(
+      '--to <version>',
+      'take this version, whatever its step: asking (else the variable PLX_UPDATE_TO, if not empty)',
+    )
+    .option('--now', 'take the newest version, whatever its step: asking (else the variable PLX_UPDATE_NOW, true or 1)')
     .option(
       '--max-age <days>',
       "the interval: a minor version is taken once the oldest one not taken is this many days old (default: the root marker's answer update_max_age, else 7; 0 takes every version)",
@@ -69,15 +89,16 @@ export function register(program: Command): void {
     )
     .action(async (dir: string, opts: Opts, command: Command) => {
       const ctx = contextOf(command);
-      const { recursive, reviewer, ...asked } = opts;
+      const { recursive, reviewer, ...rest } = opts;
+      const asked = { ...rest, ...askedOf(opts) };
       const options = { ...asked, plxVersion: version, ...(reviewer ? { reviewers: [...new Set(reviewer)] } : {}) };
       const outcomes = recursive
         ? await updateRecursive(ctx, { dir: resolve(dir), ...options })
         : [await update(ctx, { repo: resolve(dir), ...options })];
-      const result = summarize(outcomes, ctx.dryRun, opts.to);
+      const result = summarize(outcomes, ctx.dryRun, asked.to);
       // The real run of a clean preview: the one version taken, or, over many repos, what was asked of each.
       const flags = recursive
-        ? ['-r', opts.to ? `--to ${opts.to}` : '', opts.now ? '--now' : '']
+        ? ['-r', asked.to ? `--to ${asked.to}` : '', asked.now ? '--now' : '']
         : [`--to ${result.version}`];
       if (reviewer) flags.push(`--reviewer '${[...new Set(reviewer)].join(',')}'`);
       const real = `plx -y update ${flags.filter(Boolean).join(' ')} ${dir}`;

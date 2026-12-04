@@ -1,17 +1,19 @@
 // A job of the forge for the tests of `plx-ci setup`, run as a process: plx-ci
 // from source, with the files the forge gives a step (GITHUB_OUTPUT,
-// GITHUB_ENV, RUNNER_TEMP) in a directory of the test's own, and fakes first
-// on the PATH for every tool the command may start. Each fake records its call
-// as one JSON line: the tool, its arguments, what it was fed, and which of the
-// vault's and the overlay's variables it saw. Not shipped (excluded in
-// tsconfig).
+// GITHUB_ENV, GITHUB_PATH, RUNNER_TEMP) in a directory of the test's own, and
+// fakes first on the PATH for every tool the command may start. Each fake
+// records its call as one JSON line: the tool, its arguments, what it was fed,
+// which of the vault's and the overlay's variables it saw, and where it ran.
+// Not shipped (excluded in tsconfig).
 //
 //   op        `op read <ref>` answers from `vault`, else fails as op does; `op --version` answers
 //             `opVersion` (default the pinned one); with `noOp`, the op on the PATH is not found,
 //             as on a runner without it, and only one that was unzipped works
 //   curl      the forge's API, as curl answers with the config's `fail-with-body`
-//             or `write-out`: a repository's installation, and a token for it,
-//             or for every call the status `apiStatus`; a cache server's status
+//             or `write-out`: a repository's installation, and a token for it
+//             (`ghs_<repo>`, for the repo the request names),
+//             or for every call the status `apiStatus`, or with `apiHangs` no
+//             answer, which curl's own limits end; a cache server's status
 //             request, the status `cacheStatus`, or without one no connection,
 //             as curl fails where nothing listens; a download to a file
 //             (`--output`), which `fake download of <url>` fills; any other
@@ -22,6 +24,8 @@
 //   sudo      runs the rest of its arguments, its own options dropped
 //   netbird   `up` and `down` succeed unless `netbirdFails`; `status` is connected
 //   getent    every name resolves
+//   gh        `--version` answers
+//   mise      `install` succeeds; `bin-paths <tool>@<version>` answers a directory under HOME
 //   ssh-agent, ssh-add, gpg, tee, apt-get    succeed
 import { spawnSync } from 'node:child_process';
 import {
@@ -41,8 +45,15 @@ import { OP_SIGNING_KEY, OP_VERSION } from '../core/op.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin.ts');
 
-/** The variables a fake reports having seen, by name; each a value or absent. */
-const SEEN = ['OP_CONNECT_HOST', 'OP_CONNECT_TOKEN', 'OP_SERVICE_ACCOUNT_TOKEN', 'NB_SETUP_KEY', 'SSH_AUTH_SOCK'];
+/** The variables a fake reports having seen, by name; each a value or absent: the secrets a step may hold, and the agent. */
+const SEEN = [
+  'OP_CONNECT_HOST',
+  'OP_CONNECT_TOKEN',
+  'OP_SERVICE_ACCOUNT_TOKEN',
+  'NB_SETUP_KEY',
+  'SSH_AUTH_SOCK',
+  'GH_PRIVATE_KEY',
+];
 
 const FAKE = `#!/usr/bin/env node
 const { appendFileSync, chmodSync, copyFileSync, readFileSync, writeFileSync } = require('node:fs');
@@ -51,7 +62,7 @@ const tool = basename(process.argv[1]);
 const args = process.argv.slice(2);
 const input = ['ssh-add', 'tee'].includes(tool) || (tool === 'gpg' && args.includes('--dearmor')) || args.includes('-K') ? readFileSync(0, 'utf8') : undefined;
 const seen = Object.fromEntries(${JSON.stringify(SEEN)}.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]));
-appendFileSync(process.env.FAKE_LOG, JSON.stringify({ tool, args, input, seen, path: process.argv[1] }) + '\\n');
+appendFileSync(process.env.FAKE_LOG, JSON.stringify({ tool, args, input, seen, path: process.argv[1], cwd: process.cwd() }) + '\\n');
 const fail = (message) => { process.stderr.write(message + '\\n'); process.exit(1); };
 switch (tool) {
   case 'op': {
@@ -88,13 +99,21 @@ switch (tool) {
       process.stdout.write(/^write-out = "(.*)"$/m.exec(input)[1].replaceAll('\\\\n', '\\n').replaceAll('%{http_code}', answer));
       break;
     }
+    if (process.env.FAKE_API_HANGS) {
+      // As curl does with its limits; without them it waits as long as the forge does, longer than the test.
+      if (/^connect-timeout = \\d+$/m.test(input) && /^max-time = (\\d+)$/m.test(input)) {
+        process.stderr.write('curl: (28) Operation timed out after ' + /^max-time = (\\d+)$/m.exec(input)[1] + '000 milliseconds with 0 bytes received\\n');
+        process.exit(28);
+      }
+      require('node:child_process').execFileSync('sleep', ['90']);
+    }
     const failed = process.env.FAKE_API_STATUS;
     const [status, body] = failed
       ? [Number(failed), { message: failed === '401' ? 'A JSON web token could not be decoded' : 'Not Found', status: failed }]
       : url.endsWith('/installation')
         ? [200, { id: 42 }]
         : url.endsWith('/app/installations/42/access_tokens')
-          ? [201, { token: 'ghs_operations', expires_at: '2026-12-02T05:00:00Z' }]
+          ? [201, { token: 'ghs_' + JSON.parse(JSON.parse(/^data = (.*)$/m.exec(input)[1])).repositories[0], expires_at: '2026-12-02T05:00:00Z' }]
           : [404, { message: 'Not Found', status: '404' }];
     process.stdout.write(JSON.stringify(body));
     if (status >= 400 && /^fail-with-body$/m.test(input)) {
@@ -142,10 +161,30 @@ switch (tool) {
   case 'getent':
     process.stdout.write('100.64.0.9      ' + args[1] + '\\n');
     break;
+  case 'gh':
+    if (args[0] === '--version') process.stdout.write('gh version 2.0.0 (2026-01-01)\\n');
+    break;
+  case 'mise':
+    if (args[0] === 'bin-paths') process.stdout.write(process.env.HOME + '/mise/installs/' + args[1].replace('@', '/') + '/bin\\n');
+    break;
 }
 `;
 
-const TOOLS = ['op', 'curl', 'sudo', 'netbird', 'getent', 'ssh-agent', 'ssh-add', 'gpg', 'tee', 'apt-get', 'unzip'];
+const TOOLS = [
+  'op',
+  'curl',
+  'sudo',
+  'netbird',
+  'getent',
+  'ssh-agent',
+  'ssh-add',
+  'gpg',
+  'tee',
+  'apt-get',
+  'unzip',
+  'gh',
+  'mise',
+];
 
 /** One call a fake recorded. */
 export interface Call {
@@ -155,6 +194,8 @@ export interface Call {
   seen: Record<string, string>;
   /** Where the tool that ran is: the fake on the PATH, or a copy of it that was unzipped. */
   path: string;
+  /** The directory it ran in. */
+  cwd: string;
 }
 
 export interface Job {
@@ -165,6 +206,8 @@ export interface Job {
   output: Record<string, string>;
   /** What the step put into the job's environment, by name. */
   env: Record<string, string>;
+  /** The directories the step put first on the job's PATH, in order. */
+  path: string[];
   calls: Call[];
   /** The job's RUNNER_TEMP. */
   temp: string;
@@ -183,7 +226,8 @@ function handed(path: string): Record<string, string> {
 
 /**
  * `plx-ci setup <args>` in a job of the repository acme/web, run 41, with
- * `env` beside the forge's own variables and `vault` as what `op` can read.
+ * `env` beside the forge's own variables and `vault` as what `op` can read,
+ * in a checkout of its own that holds nothing but the root marker `marker`.
  */
 export function runJob(
   args: string[],
@@ -206,6 +250,10 @@ export function runJob(
     /** What gpg says of the signature: `false` for a bad one, a fingerprint for one of another key. */
     gpgSigner?: string | false;
     apiStatus?: number;
+    /** The forge's API never answers: curl times out where it was given its limits, and hangs where not. */
+    apiHangs?: boolean;
+    /** The root marker of the job's checkout, PLEXUS.md, which the step runs in; none where absent. */
+    marker?: string;
     cacheStatus?: number;
     realCurl?: boolean;
   } = {},
@@ -213,8 +261,11 @@ export function runJob(
   const dir = mkdtempSync(join(tmpdir(), 'plx-ci-setup-'));
   const bin = join(dir, 'bin');
   const temp = join(dir, 'temp');
+  const checkout = join(dir, 'checkout');
   mkdirSync(bin);
   mkdirSync(temp);
+  mkdirSync(checkout);
+  if (options.marker !== undefined) writeFileSync(join(checkout, 'PLEXUS.md'), options.marker);
   for (const tool of TOOLS.filter((t) => !options.without?.includes(t) && !(options.realCurl && t === 'curl'))) {
     writeFileSync(join(bin, tool), FAKE);
     chmodSync(join(bin, tool), 0o755);
@@ -229,6 +280,7 @@ export function runJob(
   const logPath = join(dir, 'log');
   const fd = openSync(logPath, 'w');
   const run = spawnSync(process.execPath, [BIN, 'setup', ...args], {
+    cwd: checkout,
     stdio: ['ignore', fd, fd],
     timeout: 60_000,
     env: {
@@ -243,6 +295,7 @@ export function runJob(
       GITHUB_TOKEN: 'ghs_job',
       GITHUB_OUTPUT: join(dir, 'output'),
       GITHUB_ENV: join(dir, 'env'),
+      GITHUB_PATH: join(dir, 'path'),
       RUNNER_TEMP: temp,
       FAKE_LOG: join(dir, 'calls'),
       FAKE_VAULT: vault,
@@ -259,6 +312,7 @@ export function runJob(
           : {}),
       ...(options.netbirdFails ? { FAKE_NETBIRD_FAILS: '1' } : {}),
       ...(options.apiStatus ? { FAKE_API_STATUS: String(options.apiStatus) } : {}),
+      ...(options.apiHangs ? { FAKE_API_HANGS: '1' } : {}),
       ...(options.cacheStatus ? { FAKE_CACHE_STATUS: String(options.cacheStatus) } : {}),
       ...options.env,
     },
@@ -275,6 +329,7 @@ export function runJob(
     log: readFileSync(logPath, 'utf8'),
     output: handed(join(dir, 'output')),
     env: handed(join(dir, 'env')),
+    path: existsSync(join(dir, 'path')) ? readFileSync(join(dir, 'path'), 'utf8').split('\n').filter(Boolean) : [],
     calls,
     temp,
   };

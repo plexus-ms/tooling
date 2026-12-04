@@ -81,7 +81,9 @@
 // where it cannot read one, no answer is removed from any marker, the run says
 // why, and the doctor reports the keys as it would have. `plx apply` removes
 // nothing.
-//   3. The lockfile where a manifest moved, the workflow refs, one commit on
+//   3. The lockfile where a manifest moved, the sweep's workflow ref where a
+//      workflow the repo wrote by hand calls it (take.ts; a rendered mount's
+//      moves with step 2, any other hand-written call is left), one commit on
 //      `plexus/<version>`, and one pull request (take.ts). The `plx` pin is a
 //      line of a template's mise.toml, and nothing writes it apart: where the
 //      line merges, it moves in the same commit as the version; where it does

@@ -407,7 +407,7 @@ const SLOT_CACHES = {
 const asked = (job: ReturnType<typeof runJob>) =>
   job.calls.filter((c) => c.tool === 'curl' && /\/v8\/artifacts\/status"$/m.test(c.input ?? ''));
 
-test('a repo job that names no trusted server hands build, e2e and publish the job’s local cache, and asks nothing', () => {
+test('a repo job that names no trusted server hands the runs that would use it the job’s local cache, and asks nothing', () => {
   for (const env of [
     CONNECT,
     { ...SERVICE_ACCOUNT, ...FORGE_RUNNER },
@@ -417,7 +417,10 @@ test('a repo job that names no trusted server hands build, e2e and publish the j
     assert.equal(job.status, 0, job.log);
     assert.equal(job.env.PLX_TURBO_TRUSTED, 'local', JSON.stringify(env));
     assert.deepEqual(asked(job), []);
-    assert.match(job.log, /^without a trusted remote cache: the repo names no cache host.*the job’s local cache/m);
+    assert.match(
+      job.log,
+      /^without a trusted remote cache: the repo names no cache host.*; the runs that would use it share the job’s local cache, so that each build runs once$/m,
+    );
   }
 });
 

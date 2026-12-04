@@ -152,7 +152,7 @@ test('every app needs an inventory', async () => {
 test('a flag of the one-app form given to the repo form is refused by the name it was typed with; an empty value is absent', async () => {
   const root = fixture();
   for (const flag of ['--image', '--commit-sha', '--app-dir', '--source']) {
-    await refuses(plx(everyApp(root, flag, 'x')), new RegExp(`takes no ${flag}\\b`));
+    await refuses(plx(everyApp(root, flag, 'x')), new RegExp(`takes no ${flag}\\b.*follows from the commit`));
     assert.equal(wrote.err, '', 'nothing was deployed');
   }
   await plx(everyApp(root, '--image', '', '--commit', SHA));
@@ -190,6 +190,173 @@ test('the form for one app, host and app and image, behaves as before', async ()
   assert.match(err, /dir: {5}\/opt\/stacks\/web$/m);
   assert.doesNotMatch(err, /^── /m);
   assert.equal(process.exitCode, undefined);
+});
+
+/** A third-party app's compose file: its image pinned inside it, as the operations repo holds it. */
+const THIRD_PARTY = COMPOSE.replace('${PLEXUS_DEPLOYMENT_IMAGE:?set}', 'docker.io/acme/%APP%:1.2.3');
+
+/**
+ * An operations repo, no git root and no registry in sight: the apps api, docs
+ * and web under apps/, an inventory in the repo itself with a record for web
+ * and for api (no target) and none for docs, and one for beszel, whose
+ * directory the fixture leaves out unless it is asked for.
+ */
+function operations(apps = ['api', 'docs', 'web'], templates = '[repo-operations]'): string {
+  const root = mkdtempSync(join(scratch, 'ops-'));
+  writeFileSync(join(root, 'PLEXUS.md'), `---\ntemplates: ${templates}\n---\n`);
+  for (const app of apps) {
+    mkdirSync(join(root, 'apps', app), { recursive: true });
+    writeFileSync(join(root, 'apps', app, 'compose.yaml'), THIRD_PARTY.replace('%APP%', app));
+  }
+  mkdirSync(join(root, 'inventory/host_vars'), { recursive: true });
+  writeFileSync(join(root, 'inventory/host_vars/a.yml'), record('ssh://deploy@a', 'web', 'beszel'));
+  writeFileSync(join(root, 'inventory/host_vars/b.yml'), record(undefined, 'api'));
+  return root;
+}
+
+test('in an operations repo, plx deploy --environment deploys every app under apps/ with a record, the image its compose.yaml pins, one block each', async () => {
+  const root = operations(['api', 'beszel', 'docs', 'web']);
+  const err = await plx(['-n', 'deploy', '--environment', 'staging', '-C', root], { IMAGE_PREFIX: '' });
+  assert.match(err, /^── web → ssh:\/\/deploy@a ──$/m);
+  assert.match(err, /^── beszel → ssh:\/\/deploy@a ──$/m);
+  assert.match(err, /→ deploying <image pinned in compose\.yaml>/);
+  assert.match(err, /dir: {5}\/opt\/stacks\/web-staging$/m);
+  assert.doesNotMatch(err, /commit:|PLEXUS_COMMIT_SHA/);
+  assert.match(err, /^docs has no record in staging; nothing to deploy$/m);
+  const last = err.trim().split('\n').slice(-3);
+  assert.match(last[0] ?? '', /^✗ api has a record in staging in .*b\.yml, which names no plexus_deploy_target$/);
+  assert.match(last[1] ?? '', /^✓ beszel: as pinned in its compose\.yaml$/);
+  assert.match(last[2] ?? '', /^✓ web: as pinned in its compose\.yaml$/);
+  assert.equal(process.exitCode, 1, 'one app failed');
+});
+
+test('in an operations repo one app that cannot deploy stops no other', async () => {
+  const root = operations(['broken', 'web']);
+  rmSync(join(root, 'apps/broken/compose.yaml'));
+  writeFileSync(join(root, 'inventory/host_vars/c.yml'), record('ssh://deploy@c', 'broken'));
+  const err = await plx(['-n', 'deploy', '-e', 'staging', '-C', root]);
+  const last = err.trim().split('\n').slice(-2);
+  assert.match(last[0] ?? '', /^✗ broken: no compose\.yaml under apps\/broken/);
+  assert.match(last[1] ?? '', /^✓ web: as pinned in its compose\.yaml$/);
+  assert.equal(process.exitCode, 1);
+});
+
+test('in an operations repo the environment follows the branch where it is not given', async () => {
+  const root = operations(['web']);
+  const args = ['-n', 'deploy', '-C', root];
+  assert.match(await plx(args, { GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'develop' }), /web-staging/);
+  await assert.rejects(plx(args, { GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF_NAME: '3/merge' }), UsageError);
+});
+
+test('in an operations repo every app without a record deploys nothing and the run succeeds', async () => {
+  const root = operations(['docs']);
+  const err = await plx(['-n', 'deploy', '-e', 'production', '-C', root]);
+  assert.match(err, /^docs has no record in production; nothing to deploy$/m);
+  assert.equal(process.exitCode, undefined);
+});
+
+test('an operations repo without apps says so in one line and succeeds, with no apps/ as with an empty one', async () => {
+  const root = operations([]);
+  assert.equal(await plx(['-n', 'deploy', '-e', 'production', '-C', root]), 'no apps under apps/; nothing to deploy\n');
+  mkdirSync(join(root, 'apps'));
+  writeFileSync(join(root, 'apps/.gitkeep'), '');
+  assert.equal(await plx(['-n', 'deploy', '-e', 'production', '-C', root]), 'no apps under apps/; nothing to deploy\n');
+  assert.equal(process.exitCode, undefined);
+});
+
+test('an operations repo takes no --inventory, --commit or flag of the one-app form: its inventory is its own, its images are pinned in the files', async () => {
+  const root = operations(['web']);
+  await refuses(plx(['-n', 'deploy', '-e', 'staging', '-C', root, '--inventory', 'x']), /takes no --inventory/);
+  await refuses(plx(['-n', 'deploy', '-e', 'staging', '-C', root, '--commit', SHA]), /takes no --commit/);
+  await refuses(plx(['-n', 'deploy', '-e', 'staging', '-C', root, '--image', 'x']), /takes no --image/);
+  assert.equal(wrote.err, '');
+});
+
+test('a repo whose marker lists no operations template is an app repo: it needs an inventory and has no operations form', async () => {
+  const root = operations(['web'], '[repo-turbo]');
+  await refuses(plx(['-n', 'deploy', '-e', 'staging', '-C', root]), /needs --inventory/);
+});
+
+test('in an operations repo the form for one app is unchanged', async () => {
+  const root = operations(['web']);
+  const err = await plx(['-n', 'deploy', 'deploy@h', 'web', '-C', root]);
+  assert.match(err, /→ deploying <image pinned in compose\.yaml>/);
+  assert.doesNotMatch(err, /^── /m);
+});
+
+test('--image in an operations repo is refused with the reason that holds there', async () => {
+  const root = operations(['web']);
+  for (const flag of ['--image', '--commit-sha', '--app-dir', '--source'])
+    await refuses(
+      plx(['-n', 'deploy', '-e', 'staging', '-C', root, flag, 'x']),
+      /takes no .*pinned in its compose\.yaml/,
+    );
+  assert.equal(wrote.err, '');
+});
+
+test('a root marker that cannot be parsed makes the checkout an app repo, as the overview reads it', async () => {
+  const root = fixture();
+  writeFileSync(join(root, 'repo/PLEXUS.md'), '---\ntemplates: repo-operations\n---\n');
+  const err = await plx(everyApp(root, '--commit', SHA));
+  assert.match(err, /^── web → /m);
+  writeFileSync(join(root, 'repo/PLEXUS.md'), '---\n: [unclosed\n---\n');
+  assert.match(await plx(everyApp(root, '--commit', SHA)), /^── web → /m);
+});
+
+test('a marker that lists repo-operations beside another template is an operations repo', async () => {
+  const root = operations(['web'], '[repo-turbo, repo-operations]');
+  assert.match(await plx(['-n', 'deploy', '-e', 'staging', '-C', root]), /^── web → /m);
+});
+
+test('an app repo with an empty apps/ reads its inventory and prints no operations repo line', async () => {
+  const root = fixture();
+  rmSync(join(root, 'repo/apps'), { recursive: true });
+  mkdirSync(join(root, 'repo/apps'));
+  const err = await plx(everyApp(root, '--commit', SHA));
+  assert.doesNotMatch(err, /no apps under apps/);
+  await refuses(
+    plx(['-n', 'deploy', '-e', 'staging', '--inventory', join(root, 'nowhere'), '-C', join(root, 'repo')]),
+    /no inventory directory/,
+  );
+});
+
+test('the form for one app of a pinned image prints nothing on stdout, as before', async () => {
+  const root = operations(['web']);
+  await plx(['-n', 'deploy', 'deploy@h', 'web', '-C', root]);
+  assert.doesNotMatch(wrote.out, /as pinned in its compose/);
+  assert.match(wrote.err, /→ deploying <image pinned in compose\.yaml>/);
+});
+
+test('an operations repo whose root marker cannot be parsed is told so, beside the need for an inventory', async () => {
+  const root = operations(['web']);
+  writeFileSync(join(root, 'PLEXUS.md'), '---\ntemplates: repo-operations\n---\n');
+  await refuses(
+    plx(['-n', 'deploy', '-e', 'staging', '-C', root]),
+    /needs --inventory, the operations repo’s; PLEXUS\.md here could not be read as a marker: .+/,
+  );
+});
+
+test('without a marker, or with one that parses, the need for an inventory is said alone', async () => {
+  const root = operations(['web'], '[repo-turbo]');
+  await assert.rejects(
+    plx(['-n', 'deploy', '-e', 'staging', '-C', root]),
+    (e: unknown) =>
+      e instanceof UsageError && e.message === 'deploying every app needs --inventory, the operations repo’s',
+  );
+  rmSync(join(root, 'PLEXUS.md'));
+  await assert.rejects(
+    plx(['-n', 'deploy', '-e', 'staging', '-C', root]),
+    (e: unknown) =>
+      e instanceof UsageError && e.message === 'deploying every app needs --inventory, the operations repo’s',
+  );
+});
+
+test('plx deploy-targets is refused as an unknown command', async () => {
+  const program = buildProgram().exitOverride();
+  await assert.rejects(
+    program.parseAsync(['deploy-targets'], { from: 'user' }),
+    (e: unknown) => (e as { code?: string }).code === 'commander.unknownCommand',
+  );
 });
 
 test.after(() => rmSync(scratch, { recursive: true, force: true }));

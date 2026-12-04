@@ -38,9 +38,7 @@ hk = "latest"
 # The plx pins are written with each Plexus version, never by the update bot (§ 1 PLX-Updates);
 # allow_low_downloads only waives npm's young-package heuristics.
 "npm:@plexus-ms/cli" = { version = "{{ _plexus_version }}", allow_low_downloads = true }
-{%- if not publishes_packages %}
 "npm:@plexus-ms/cli-ci" = { version = "{{ _plexus_version }}", allow_low_downloads = true }
-{%- endif %}
 {%- if postgres %}
 # The database of test and e2e: a real server from a binary, never a container or an emulation.
 "conda:postgresql" = "{{ postgres }}"
@@ -107,7 +105,7 @@ run = '''
 {{ scoped("check") }}
 mise run lint
 plx doctor
-./turbow shared run check ${dir:+--filter="{./$dir}..."}
+./turbow shared{% if publishes_packages %}+builds{% endif %} run check ${dir:+--filter="{./$dir}..."}
 '''
 
 [tasks.test]
@@ -117,7 +115,7 @@ description = "Run check, then every test that lives beside the code; no built a
 run = '''
 {{ scoped("test") }}
 mise run check ${usage_name:+"$usage_name"}
-./turbow shared run test ${dir:+--filter="{./$dir}..."}
+./turbow shared{% if publishes_packages %}+builds{% endif %} run test ${dir:+--filter="{./$dir}..."}
 '''
 
 [tasks.e2e]
