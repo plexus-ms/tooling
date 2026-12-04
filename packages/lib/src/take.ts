@@ -175,9 +175,9 @@ async function refreshLockfile(
 }
 
 /**
- * The one workflow ref a repo still holds of plexus-ms/tooling: the housekeeping's, in a repo that mounts the
- * sweep from `_housekeeping.yml`, moved to the version. Every other workflow of a repo is rendered in full and
- * calls nothing of plexus-ms/tooling, so no other ref is written, whatever a hand-owned workflow holds.
+ * The sweep's workflow ref moved to the version in a workflow the repo wrote by hand (`.yml` or `.yaml`). A
+ * rendered mount's ref moves with the template merge; a hand-written call of any other workflow of the upstream
+ * is left where it is, at the tag that still holds the file.
  */
 async function bumpHousekeepingRefs(ctx: Context, consumer: Consumer, dir: string, version: string): Promise<void> {
   const workflows = join(dir, '.github', 'workflows');

@@ -1,8 +1,9 @@
-// What a repo taking a version writes besides the templates' merge: the one
-// workflow ref left, the housekeeping's, moved to the version. A workflow that
-// mounts the sweep from this repo's reusable `_housekeeping.yml` pins it by
-// the Plexus version, and no other workflow of a repo calls anything of
-// plexus-ms/tooling. A pure function from a file's text to its new text; the
+// What a repo taking a version writes besides the templates' merge: the
+// sweep's workflow ref, moved to the version where a workflow the repo wrote by
+// hand calls this repo's reusable `_housekeeping.yml`. A rendered mount's ref
+// moves with the template merge, and a hand-written call of any other workflow
+// of the upstream is left at the tag that still holds the file. A pure
+// function from a file's text to its new text; the
 // root marker's `version` is written by the template step of the update
 // (update.ts), and the marker's body is the repo's own. The bookkeeping of
 // cutting a version, every pin the version owns, lives in `@plexus-ms/dev`.

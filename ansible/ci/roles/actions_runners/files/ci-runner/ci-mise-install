@@ -1,6 +1,6 @@
 #!/bin/sh
 # What jdx/mise-action does for a job on the forge's runners, for a job in the
-# environment image (the reusable workflows call it where runner.environment
+# environment image (the sweep's reusable workflow calls it where runner.environment
 # is not github-hosted), without what the image already has: no download of
 # mise, and no restore of the forge's cache into mise's directories, which a
 # runner host shares between its slots. In the directory of the repo's
