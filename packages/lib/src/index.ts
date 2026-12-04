@@ -13,7 +13,7 @@
 
 export { type Applied, type ApplyOptions, apply, CROSSOVER_RUNBOOK } from './apply.ts';
 export { BASELINE_FILE, type Compared, compareBaseline, parseBaseline, renderBaseline } from './baseline.ts';
-export { bumpWorkflowRefs, WORKFLOW_REF } from './bookkeeping.ts';
+export { bumpHousekeepingRef, HOUSEKEEPING_REF } from './bookkeeping.ts';
 export { loadTemplate, templateDirectory } from './bundled.ts';
 export {
   CHANGESET_DIR,

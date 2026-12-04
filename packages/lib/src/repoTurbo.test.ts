@@ -426,14 +426,12 @@ test('pre-commit fixes lint on the staged files, then checks; pre-push tests', a
   assert.doesNotMatch(push, /mise :check/);
 });
 
-test('a workflow runs and asks _check.yml only for tasks the repo has', async () => {
+test('a workflow runs only tasks the repo has', async () => {
   for (const answers of SHAPES) {
     const result = await render(answers);
     const tasks = tasksOf(textOf(result, 'mise.toml'));
     for (const path of pathsOf(result).filter((p) => p.startsWith('.github/workflows/'))) {
       const text = textOf(result, path);
-      for (const [, asked] of text.matchAll(/^ +tasks: (.+)$/gm))
-        for (const task of (asked ?? '').split(' ')) assert.ok(tasks.includes(task), `${path} asks for ${task}`);
       for (const [, task = ''] of text.matchAll(/run: mise run ([\w-]+)$/gm))
         assert.ok(tasks.includes(task), `${path} runs ${task}`);
     }

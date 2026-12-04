@@ -3,7 +3,7 @@
 // version the repo is on and of the one it takes, rendered and merged at every
 // site, the version in the root marker, the answers no template asks any more
 // out of the markers, each named in the run and the pull request, the
-// lockfile, the workflow refs; how, is lib's update.ts. A patch (a hotfix) is
+// lockfile, the sweep's workflow ref; how, is lib's update.ts. A patch (a hotfix) is
 // taken at once, a minor (routine) once the oldest version not taken is as old
 // as the repo's interval, a major (a changed contract) only when asked (--now,
 // or --to);
@@ -68,7 +68,7 @@ export function register(program: Command): void {
   program
     .command('update')
     .description(
-      'take a version as a pull request on plexus/<version> (the templates merged at every site, the version in the root marker, the answers no template asks any more out of the markers, the lockfile, the workflow refs): a patch at once, a minor at the next scheduled pull (--max-age), a major only when asked; -r in every repo generated from the templates under a directory',
+      'take a version as a pull request on plexus/<version> (the templates merged at every site, the version in the root marker, the answers no template asks any more out of the markers, the lockfile, the sweep’s workflow ref where a workflow of the repo’s own calls it): a patch at once, a minor at the next scheduled pull (--max-age), a major only when asked; -r in every repo generated from the templates under a directory',
     )
     .argument('[dir]', 'a repo whose root PLEXUS.md names its version; with -r, a directory the repos sit under', '.')
     .option('-r, --recursive', 'run in every repo generated from the templates under the directory, at any depth')

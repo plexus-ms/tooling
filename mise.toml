@@ -1,5 +1,5 @@
 # tooling ships the methodology's primitives (§ 1.6 PLX): the four plexus.*
-# collections and the Terraform modules, the reusable workflows, the
+# collections and the Terraform modules, the one reusable workflow (the sweep's), the
 # Plexus-versioned packages @plexus-ms/{cli,cli-ci,cli-template,lib,config}, and the shared
 # Renovate preset; and, never published, plx-dev, which cuts the version
 # (`mise ship`). Two toolchains live here, owned in PLEXUS.md: the JS/TS one of
