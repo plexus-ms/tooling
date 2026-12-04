@@ -247,7 +247,8 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
       });
       outputs.joined = 'true';
     } catch (error) {
-      // The cache spares work and is never a reason to fail: the verbs run without it, as turbow says.
+      // A cache the job cannot reach is no reason to fail: the verbs run without it, as turbow says. (A trusted server
+      // named without its token is: turbow fails the verbs for that misconfigured runner, which running on would hide.)
       if (options.job === 'deploy') throw error;
       ctx.io.stdout.write(
         `::warning::without the remote cache: the job did not join the overlay (${detailOf(error)})\n`,
@@ -259,7 +260,7 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
     const without = await withoutTrustedCache(ctx, env, variables.PLX_TURBO_TRUSTED_TOKEN, offOverlay);
     if (without) {
       ctx.say(
-        `without a trusted remote cache: ${without}; build, e2e and publish share the job’s local cache, so that each app is built once`,
+        `without a trusted remote cache: ${without}; the runs that would use it share the job’s local cache, so that each build runs once`,
       );
       variables.PLX_TURBO_TRUSTED = 'local';
     }
@@ -312,7 +313,7 @@ async function joinOverlay(
 }
 
 /**
- * Why the job's build, e2e and publish reach no trusted cache server, or
+ * Why the job's runs that would use the trusted cache reach no server, or
  * undefined where they reach one, which turbow then uses as ever. The reason
  * names the case and never the server's address, since a run's log may be
  * public. The server
@@ -323,9 +324,9 @@ async function joinOverlay(
  * server that answers, and anything else, or no answer within two seconds,
  * none. Where there is none,
  * the job is handed PLX_TURBO_TRUSTED=local and every later step keeps that
- * one answer, so that the step build builds each app once and e2e and publish
- * replay that build from the job's local cache; a server that turbow found
- * again between two steps would otherwise have e2e build once more. A server
+ * one answer, so that each build runs once in the job and every later run
+ * replays it from the job's local cache; a server that turbow found again
+ * between two steps would otherwise have a later step build once more. A server
  * named without a token is left to turbow, which fails the verb; under
  * --dry-run a named server is asked nothing.
  */

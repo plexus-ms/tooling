@@ -30,6 +30,8 @@ for (const publishes of PUBLISHES) {
     assert.deepEqual(job.output, {});
     assert.ok(!('DOCKER_CONFIG' in job.env), JSON.stringify(job.env));
     assert.equal(job.env.PLX_TURBO_TRUSTED, 'local', 'build replays its local cache, as in any repo job');
+    // Said of every kind of repo alike: a package repo or an operations repo has no app.
+    assert.match(job.log, /share the job’s local cache, so that each build runs once$/m);
     assert.doesNotMatch(job.log, /::warning::|server-actions/);
   });
 
