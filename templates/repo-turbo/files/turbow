@@ -25,7 +25,8 @@ unset TURBO_API TURBO_TEAM TURBO_TEAMID TURBO_TOKEN TURBO_LOGIN TURBO_CACHE TURB
   TURBO_REMOTE_CACHE_TIMEOUT TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT TURBO_REMOTE_CACHE_READ_ONLY TURBO_PREFLIGHT \
   TURBO_REMOTE_ONLY
 
-# Which server (§ 8 PLX-Delivery): check and test call turbow with `shared`, build, e2e and publish with `trusted`.
+# Which server (§ 8 PLX-Delivery): check and test call turbow with `shared`, a package repo's with `shared+builds`
+# (below), build, e2e and publish with `trusted`.
 # In a job of the forge (GITHUB_ACTIONS=true, which the forge's runner sets and CI alone does not), a trusted verb uses
 # the trusted server and no local cache, and a shared verb the shared server. Outside a job every verb uses the shared
 # server: no machine but CI holds the trusted token.
@@ -35,8 +36,9 @@ unset TURBO_API TURBO_TEAM TURBO_TEAMID TURBO_TOKEN TURBO_LOGIN TURBO_CACHE TURB
 # PLX_TURBO_CACHE_HOST is the answer turbo_cache_host, which mise sets from mise.toml. A slot of a runner host names its
 # own host's servers in PLX_TURBO_SHARED and PLX_TURBO_TRUSTED, which come first. An empty variable names nothing.
 # In a job, PLX_TURBO_TRUSTED=local is plx-ci setup's word that the job reaches no trusted server that answers: build,
-# e2e and publish then share the local cache of the job's checkout and need no token, so that the step build builds
-# each app once and e2e and publish replay that build, which the image is made from.
+# e2e and publish then share the local cache of the job's checkout and need no token, so that each build runs once in
+# the job and every later run replays it: e2e and publish an app's, which the image is made from, and the step build a
+# package's that check and test read.
 #
 # In a job no build is restored from the shared server, which development machines write, so every build in the job's
 # checkout and its local cache is the job's own or the trusted server's. In an app repo check and test read no build:
@@ -47,7 +49,8 @@ unset TURBO_API TURBO_TEAM TURBO_TEAMID TURBO_TOKEN TURBO_LOGIN TURBO_CACHE TURB
 # exactly those against the trusted server with the job's local cache, or that cache alone where no trusted server
 # answers, then the task against the shared server, which finds each build in the local cache, read first: Turbo asks
 # the shared server for no build and writes none there. Without node to read the dry run with, the task runs without a
-# remote cache.
+# remote cache. The guarantee holds for the tasks named build: a check or test that reads the outputs of a task by
+# another name is outside it.
 # In a job, task by task, each read and written where it says:
 #
 #   app repo      check, test        the shared server and the local cache: verdicts
