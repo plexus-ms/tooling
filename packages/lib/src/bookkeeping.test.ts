@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bumpWorkflowRefs } from './bookkeeping.ts';
+import { bumpHousekeepingRef } from './bookkeeping.ts';
 
-test('bumpWorkflowRefs pins every tooling workflow, whatever the ref looked like', () => {
+test('bumpHousekeepingRef pins the sweep, whatever the ref looked like, and no other workflow', () => {
   const wf =
-    'jobs:\n  a:\n    uses: plexus-ms/tooling/.github/workflows/_pipeline.yml@0.1.0\n  b:\n    uses: plexus-ms/tooling/.github/workflows/verify.yml@v0.9\n  c:\n    uses: other/repo/.github/workflows/x.yml@0.1.0\n';
+    'jobs:\n  a:\n    uses: plexus-ms/tooling/.github/workflows/_housekeeping.yml@0.1.0\n  b:\n    uses: plexus-ms/tooling/.github/workflows/_housekeeping.yml@v0.9\n  c:\n    uses: plexus-ms/tooling/.github/workflows/verify.yml@0.1.0\n  d:\n    uses: other/repo/.github/workflows/_housekeeping.yml@0.1.0\n';
   assert.equal(
-    bumpWorkflowRefs(wf, '0.2.0'),
-    wf.replace('_pipeline.yml@0.1.0', '_pipeline.yml@0.2.0').replace('verify.yml@v0.9', 'verify.yml@0.2.0'),
+    bumpHousekeepingRef(wf, '0.2.0'),
+    wf
+      .replace('_housekeeping.yml@0.1.0\n  b', '_housekeeping.yml@0.2.0\n  b')
+      .replace('_housekeeping.yml@v0.9', '_housekeeping.yml@0.2.0'),
   );
 });

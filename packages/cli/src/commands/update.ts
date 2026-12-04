@@ -3,7 +3,7 @@
 // version the repo is on and of the one it takes, rendered and merged at every
 // site, the version in the root marker, the answers no template asks any more
 // out of the markers, each named in the run and the pull request, the
-// lockfile, the workflow refs; how, is lib's update.ts. A patch (a hotfix) is
+// lockfile, the sweep's workflow ref; how, is lib's update.ts. A patch (a hotfix) is
 // taken at once, a minor (routine) once the oldest version not taken is as old
 // as the repo's interval, a major (a changed contract) only when asked (--now,
 // or --to);
