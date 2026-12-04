@@ -3,6 +3,15 @@
 // syntax in `check`, in each shape that changes what is generated; the collections go
 // into the scratch directory, not into ~/.ansible. Created by `plx new`; it
 // needs the network (`mise install`, the collections).
+//
+// The job deploy of its deploy.yml is run as the rendered workflow lists it, in a newborn of the answers github and
+// none, with two third-party apps, one made to fail: the steps by which a runner brings the checkout and the tools are
+// stood in for by the newborn itself, whose mise.toml pins the plx and plx-ci built here, and what the step setup
+// hands on, SSH_AUTH_SOCK, is read as the forge hands it to the next step. The tools it starts are stand-ins: the
+// vault's `op`, an SSH agent, `curl` (which must never be called: the operations repo's setup asks the forge for
+// nothing), and a fleet, an `ssh` that runs each remote command on a directory of its own for the host it names, and a
+// `docker` that keeps what runs in a file of the app's directory. The workflow's own concurrency and conditions are
+// the forge's, which nothing here stands in for.
 import assert from 'node:assert/strict';
 import {
   appendFileSync,
@@ -16,7 +25,8 @@ import {
 } from 'node:fs';
 import { join, relative } from 'node:path';
 import { after, before, test } from 'node:test';
-import { born, close, git, mise, open, pass, sh, tryRun } from './helpers.ts';
+import { parse } from 'yaml';
+import { assertBuilt, born, close, git, mise, open, pass, put, sh, tryRun } from './helpers.ts';
 
 let here = '';
 before(async () => {
@@ -396,4 +406,269 @@ test('the check sets the root up again where what is on disk is no longer what t
     flat(worded.output),
     /terraform init\.txt[\s\S]*no file exists|no file exists[\s\S]*terraform init\.txt/,
   );
+});
+
+// --- the job deploy ----------------------------------------------------------------------
+
+/** The deploy key as the vault holds it: made up. */
+const DEPLOY_KEY = '-----BEGIN OPENSSH PRIVATE KEY-----\nbmV3Ym9ybi1kZXBsb3kta2V5\n-----END OPENSSH PRIVATE KEY-----';
+
+/** The two third-party apps, each on a host of its own: `broken` cannot pull its image. */
+const APPS = { good: 'good.example.internal', broken: 'broken.example.internal' };
+
+const COMPOSE = `services:
+  web:
+    image: docker.io/acme/%APP%:1.2.3
+    ports: ["127.0.0.1:3011:3000"]
+    healthcheck:
+      test: ["CMD", "true"]
+`;
+
+/** A script on the PATH of the steps, which `FLEET` and `LOGS` name the directories of. */
+function stand(bin: string, name: string, script: string): void {
+  writeFileSync(join(bin, name), `#!/usr/bin/env bash\nset -euo pipefail\n${script}`);
+  chmodSync(join(bin, name), 0o755);
+}
+
+/**
+ * The tools of a runner that a deploy reaches, as stand-ins on a PATH of their own. `op` answers the deploy key and
+ * nothing else; `ssh` runs the command it is given on the directory of the host it names, with that host's
+ * /opt/stacks below it; `docker` answers as a host's engine would, from the compose file of the directory it runs in.
+ */
+function runnerTools(root: string): string {
+  const bin = join(root, 'bin');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(join(root, 'logs'), { recursive: true });
+  stand(
+    bin,
+    'op',
+    `echo "op $*" >> "$LOGS/op"
+[ "$1" = --version ] && { echo 2.42.0; exit 0; }
+[ "$1 $2" = "read op://acme-ci/deploy-ssh/private key?ssh-format=openssh" ] && { printf '%s\\n' '${DEPLOY_KEY.replaceAll('\n', "' '")}'; exit 0; }
+echo "op: no item $2" >&2; exit 1`,
+  );
+  // setup starts the agent on a socket and feeds it the key; the stand-ins record both.
+  stand(bin, 'ssh-agent', 'echo "ssh-agent $*" >> "$LOGS/agent"');
+  stand(bin, 'ssh-add', 'echo "ssh-add $* $(wc -l)" >> "$LOGS/agent"');
+  stand(bin, 'curl', 'echo "curl $*" >> "$LOGS/curl"; exit 22');
+  stand(bin, 'sleep', ':');
+  stand(
+    bin,
+    'ssh',
+    `echo "\${SSH_AUTH_SOCK:-none}" >> "$LOGS/sockets"
+for a in "$@"; do [ "$a" = -O ] && exit 0; done
+host=
+while [ "$1" != -- ]; do host=$1; shift; done
+shift
+host=\${host#ssh://}; host=\${host##*@}; host=\${host%%:*}
+mkdir -p "$FLEET/$host/stacks"
+echo "$host" >> "$LOGS/hosts"
+cd "$FLEET/$host"
+stacks=/opt/stacks
+exec bash -c "\${1//$stacks/$FLEET/$host/stacks}"`,
+  );
+  stand(
+    bin,
+    'docker',
+    `echo "docker $PWD $*" >> "$LOGS/docker"
+if [ "$1" = pull ]; then exit 0; fi
+if [ "$1" = image ]; then echo "$5"; exit 0; fi
+if [ "$1" = inspect ]; then
+  case "$3" in
+    *Config.Image*) cat .running ;;
+    *.Image*) cat .running ;;
+    *State.Health*) echo healthy ;;
+  esac
+  exit 0
+fi
+shift
+file=compose.yaml
+while [ "$1" = --project-directory ] || [ "$1" = -f ] || [ "$1" = --profile ]; do
+  [ "$1" = -f ] && file="$2"; shift 2
+done
+case "$1" in
+  pull) case "$PWD" in *broken*) echo "pull access denied" >&2; exit 1 ;; esac ;;
+  run) : ;;
+  up) sed -n 's/^ *image: *//p' compose.yaml | head -1 > .running ;;
+  ps) [ -f .running ] && echo cid || true ;;
+  config) sed -n 's/^  \\([a-z]*\\):$/\\1/p' "$file" ;;
+  logs) echo "fake log line" ;;
+esac`,
+  );
+  return bin;
+}
+
+/** The lines `name=value` a step appended to a file of the forge's, as a map. */
+const handedOn = (file: string): Record<string, string> =>
+  Object.fromEntries(
+    (existsSync(file) ? readFileSync(file, 'utf8') : '')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
+  );
+
+interface DeployStep {
+  id?: string;
+  uses?: string;
+  run?: string;
+  env?: Record<string, string>;
+}
+
+test('the job deploy of a newborn operations repo deploys two third-party apps through its own steps, and one that fails leaves the other deployed', async () => {
+  const dir = await born(join(here, 'deploy-job'), ['repo-operations', 'updates'], { tenant: 'acme' });
+  const root = join(here, 'deploy-run');
+  const bin = runnerTools(root);
+  const fleet = join(root, 'fleet');
+  const logs = join(root, 'logs');
+  for (const [app, host] of Object.entries(APPS)) {
+    put(dir, {
+      [`apps/${app}/compose.yaml`]: COMPOSE.replace('%APP%', app),
+      [`inventory/host_vars/${host}.yml`]: `plexus_deploy_target: ssh://deploy@${host}\nplexus_apps:\n  - name: ${app}\n`,
+    });
+    // The platform playbook's layout on the host: the app's directory, with its .env.
+    put(join(fleet, host), { [`stacks/${app}/.env`]: 'PLEXUS_LOOPBACK_PORT=3011\n' });
+  }
+  await assertBuilt(dir);
+
+  const temp = join(root, 'runner');
+  mkdirSync(temp, { recursive: true });
+  const files = { GITHUB_OUTPUT: join(temp, 'output'), GITHUB_ENV: join(temp, 'env'), GITHUB_PATH: join(temp, 'path') };
+  const world = {
+    GITHUB_ACTIONS: 'true',
+    GITHUB_WORKFLOW: 'deploy',
+    GITHUB_REPOSITORY: 'acme/operations',
+    GITHUB_REPOSITORY_OWNER: 'acme',
+    GITHUB_ACTOR: 'a-maintainer',
+    GITHUB_RUN_ID: '41',
+    GITHUB_EVENT_NAME: 'push',
+    GITHUB_REF_NAME: 'main',
+    GITHUB_TOKEN: 'a-job-token',
+    RUNNER_TEMP: temp,
+    RUNNER_ENVIRONMENT: 'self-hosted',
+    FLEET: fleet,
+    LOGS: logs,
+    PATH: `${bin}:${process.env.PATH}`,
+    ...files,
+  };
+  const workflow = parse(readFileSync(join(dir, '.github', 'workflows', 'deploy.yml'), 'utf8'));
+  const steps: DeployStep[] = workflow.jobs.deploy.steps;
+
+  /** The job's steps in order, up to and including setup: what a step hands the next is read as the forge does. */
+  let jobEnv: NodeJS.ProcessEnv = world;
+  for (const step of steps) {
+    // The checkout, mise and the install of the tools are the runner's: the newborn is the checkout, and its mise.toml
+    // pins what the built tools are.
+    if (step.uses || /^mise use /.test(step.run ?? '')) continue;
+    if (step.id !== 'setup') break;
+    const env = Object.fromEntries(
+      Object.entries(step.env ?? {}).map(([name, value]) => [
+        name,
+        value.replace('${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}', 'a-service-account-token'),
+      ]),
+    );
+    const ran = await tryRun('mise', ['exec', '--', ...(step.run ?? '').split(' ')], dir, { ...jobEnv, ...env });
+    assert.ok(ran.ok, ran.output);
+    jobEnv = { ...jobEnv, ...handedOn(files.GITHUB_ENV) };
+  }
+  // The deploy key is in the agent, and the setup step asked the forge for nothing and read nothing else.
+  assert.match(readFileSync(join(logs, 'agent'), 'utf8'), /^ssh-agent -a .*ssh-agent\.sock$/m);
+  assert.match(readFileSync(join(logs, 'agent'), 'utf8'), /^ssh-add - 3$/m);
+  assert.deepEqual(readFileSync(join(logs, 'op'), 'utf8').trim().split('\n'), [
+    'op --version',
+    'op read op://acme-ci/deploy-ssh/private key?ssh-format=openssh',
+  ]);
+  assert.equal(existsSync(join(logs, 'curl')), false, 'the operations repo’s setup asks the forge for nothing');
+  assert.deepEqual(handedOn(files.GITHUB_OUTPUT), {}, 'it mints no token for another repo');
+  assert.match(jobEnv.SSH_AUTH_SOCK ?? '', /ssh-agent\.sock$/);
+
+  /** The verb step of the workflow, run as the forge runs it: its command, and its environment with the input `dry_run` given as `input`. */
+  const verb = async (input: string) => {
+    const step = steps.find((s) => /\bdeploy --environment production$/.test(s.run ?? ''));
+    assert.ok(step?.run, 'the workflow has the verb step');
+    const env = Object.fromEntries(
+      Object.entries(step.env ?? {}).map(([name, value]) => [name, value.replace('${{ inputs.dry_run }}', input)]),
+    );
+    return tryRun('mise', ['exec', '--', ...step.run.split(' ')], dir, { ...jobEnv, ...env });
+  };
+  const blocks = (output: string) =>
+    [...output.matchAll(/^── (\w+) → (\S+) ──$/gm)].map((m) => `${m[1]} → ${m[2]}`).sort();
+  const lines = (output: string) => output.trim().split('\n').slice(-2);
+
+  // The dry run: both apps shown, no host reached.
+  const dry = await verb('true');
+  assert.ok(dry.ok, dry.output);
+  assert.deepEqual(blocks(dry.output), [
+    'broken → ssh://deploy@broken.example.internal',
+    'good → ssh://deploy@good.example.internal',
+  ]);
+  assert.match(dry.output, /ssh .*docker compose up/s);
+  assert.equal(existsSync(join(logs, 'hosts')), false, 'a dry run reaches no host');
+  assert.deepEqual(lines(dry.output), [
+    '✓ broken: as pinned in its compose.yaml',
+    '✓ good: as pinned in its compose.yaml',
+  ]);
+
+  // The run, with the input empty as on a push and false as on a manual start: one block and one last line per app; the
+  // app that cannot pull fails and the other is deployed.
+  for (const input of ['', 'false']) {
+    const real = await verb(input);
+    assert.equal(real.ok, false, `${input}: ${real.output}`);
+    assert.deepEqual(blocks(real.output), [
+      'broken → ssh://deploy@broken.example.internal',
+      'good → ssh://deploy@good.example.internal',
+    ]);
+    const [failed = '', deployed = ''] = lines(real.output);
+    assert.match(failed, /^✗ broken: .*pull/);
+    assert.equal(deployed, '✓ good: docker.io/acme/good:1.2.3');
+    assert.equal(
+      readFileSync(join(fleet, APPS.good, 'stacks', 'good', '.running'), 'utf8').trim(),
+      'docker.io/acme/good:1.2.3',
+    );
+    assert.equal(existsSync(join(fleet, APPS.broken, 'stacks', 'broken', '.running')), false);
+    assert.ok(existsSync(join(logs, 'hosts')), `${input}: a run that is not dry reaches the hosts`);
+  }
+  // Every call to a host carried the agent the setup step handed on.
+  for (const socket of readFileSync(join(logs, 'sockets'), 'utf8').trim().split('\n'))
+    assert.match(socket, /ssh-agent\.sock$/);
+});
+
+test('the job repo of a newborn operations repo runs its steps: setup reads nothing of the vault and the forge, and test passes', async () => {
+  const env = { ANSIBLE_COLLECTIONS_PATH: join(here, 'collections') };
+  const dir = await born(join(here, 'test-job'), ['repo-operations', 'updates'], { tenant: 'acme' }, env);
+  const root = join(here, 'test-run');
+  const bin = runnerTools(root);
+  const temp = join(root, 'runner');
+  mkdirSync(temp, { recursive: true });
+  const job = {
+    ...env,
+    GITHUB_ACTIONS: 'true',
+    GITHUB_WORKFLOW: 'on_pr',
+    GITHUB_REPOSITORY: 'acme/operations',
+    GITHUB_REPOSITORY_OWNER: 'acme',
+    GITHUB_ACTOR: 'a-maintainer',
+    GITHUB_RUN_ID: '41',
+    GITHUB_EVENT_NAME: 'pull_request',
+    GITHUB_TOKEN: 'a-job-token',
+    GITHUB_OUTPUT: join(temp, 'output'),
+    GITHUB_ENV: join(temp, 'env'),
+    GITHUB_PATH: join(temp, 'path'),
+    RUNNER_TEMP: temp,
+    RUNNER_ENVIRONMENT: 'self-hosted',
+    LOGS: join(root, 'logs'),
+    PATH: `${bin}:${process.env.PATH}`,
+  };
+  for (const name of ['on_commit', 'on_pr']) {
+    const workflow = parse(readFileSync(join(dir, '.github', 'workflows', `${name}.yml`), 'utf8'));
+    const commands = (workflow.jobs.repo.steps as DeployStep[])
+      .filter((step) => !step.uses)
+      .map((step) => step.run ?? '');
+    assert.deepEqual(commands, ['plx-ci setup repo --publishes nothing', 'mise run test'], name);
+    for (const command of commands) {
+      const ran = await tryRun('mise', ['exec', '--', ...command.split(' ')], dir, job);
+      assert.ok(ran.ok, `${name}: ${command}\n${ran.output}`);
+    }
+  }
+  // Nothing was read from the vault, and nothing asked of the forge.
+  assert.equal(existsSync(join(root, 'logs', 'op')), false);
+  assert.equal(existsSync(join(root, 'logs', 'curl')), false);
 });
