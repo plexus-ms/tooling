@@ -566,7 +566,7 @@ function contractOf(name: string): {
   };
 }
 
-test('every caller a template renders passes what the reusable workflow declares, and everything it requires; the update’s and the housekeeping’s are the callers left', () => {
+test('every caller a template renders passes what the reusable workflow declares, and everything it requires; the housekeeping’s is the caller left', () => {
   const callers = new Set<string>();
   for (const { path, text } of renderedWorkflows()) {
     for (const [name, job] of Object.entries((parse(text) as Workflow).jobs)) {
@@ -602,8 +602,5 @@ test('every caller a template renders passes what the reusable workflow declares
         assert.deepEqual(contract.requiredSecrets, [], `${where} without a secret it requires`);
     }
   }
-  assert.deepEqual([...callers].sort(), [
-    '.github/workflows/housekeeping.yml calls _housekeeping.yml',
-    '.github/workflows/plx-update.yml calls _plx-update.yml',
-  ]);
+  assert.deepEqual([...callers].sort(), ['.github/workflows/housekeeping.yml calls _housekeeping.yml']);
 });
