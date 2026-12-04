@@ -21,9 +21,9 @@ jobs:
   update:
     runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-repo' }}
     steps:
-      # The first checkout brings the mise.toml that pins plx and plx-ci. The push and the pull request are made as the
-      # tenant's GitHub App, so that the branch's tip runs the repo's checks and a workflow file may change: setup mints
-      # the App's token, and the second checkout persists it.
+      # The first checkout brings the mise.toml that pins plx and plx-ci, which every repo template writes. The push and
+      # the pull request are made as the tenant's GitHub App, so that the branch's tip runs the repo's checks and a
+      # workflow file may change: setup mints the App's token, and the second checkout persists it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
@@ -40,9 +40,10 @@ jobs:
           token: ${{ steps.setup.outputs.app-token }}
       - env:
           GH_TOKEN: ${{ steps.setup.outputs.app-token }}
-          VERSION: ${{ inputs.version }}
+          PLX_UPDATE_TO: ${{ inputs.version }}
+          PLX_UPDATE_NOW: ${{ github.event_name == 'workflow_dispatch' }}
           GIT_AUTHOR_NAME: plx[bot]
           GIT_AUTHOR_EMAIL: plx-bot@users.noreply.github.com
           GIT_COMMITTER_NAME: plx[bot]
           GIT_COMMITTER_EMAIL: plx-bot@users.noreply.github.com
-        run: plx -y update ${{ github.event_name == 'workflow_dispatch' && '--now' || '' }} ${VERSION:+--to "$VERSION"}{% endraw %}
+        run: plx -y update{% endraw %}
