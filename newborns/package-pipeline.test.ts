@@ -33,11 +33,12 @@
 // Then the job on a runner host's slot, which names its two cache servers (the
 // stand-ins of caches.ts, each on a port of loopback): a development machine
 // has run the repo's test against the shared one, and has then put a wrong
-// dist/ of my-lib there, under the hash its build has in the job. Whether the
-// trusted server answers or not, the published tarballs hold what the job
-// built, the job's check and test replay the development machine's verdicts,
-// and the job asks the shared server for no build. Needs the network and
-// Docker, as the newborns do.
+// dist/ of a package there, under the hash its build has in the job: my-lib's,
+// which my-cli imports, and, where my-cli's own turbo.json has its test read
+// its own build, my-cli's. Whether the trusted server answers or not, the
+// published tarballs hold what the job built, the job's check and test replay
+// the development machine's verdicts, and the job asks the shared server for
+// no build put wrong. Needs the network and Docker, as the newborns do.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -73,13 +74,14 @@ after(async () => {
 });
 
 /**
- * A newborn package repo with the two packages at `version`, committed and pushed to a bare origin of its own; the
- * origin. With `pending`, the default, a changeset is pending for my-lib; without, the next push publishes `version`.
+ * A newborn package repo with the two packages at `version`, and `files` beside them, committed and pushed to a bare
+ * origin of its own; the origin. With `pending`, the default, a changeset is pending for my-lib; without, the next
+ * push publishes `version`.
  */
 async function packageRepo(
   name: string,
   answers: Record<string, string> = {},
-  { version = '0.1.0', pending = true } = {},
+  { version = '0.1.0', pending = true, files = {} as Record<string, unknown> } = {},
 ): Promise<string> {
   const repo = await born(join(here, name), ['repo-turbo', 'updates'], {
     tenant: 'acme',
@@ -105,6 +107,7 @@ async function packageRepo(
     'packages/my-cli/answer.test.js':
       "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { answer } from '@acme/my-lib';\n\ntest('my-lib is built before my-cli is tested', () => {\n  assert.equal(answer, 42);\n});\n",
     ...(pending && { '.changeset/first-change.md': '---\n"@acme/my-lib": minor\n---\n\nA first change.\n' }),
+    ...files,
   });
   await relock(repo);
   await sh('mise', ['run', 'lint', '--write'], repo);
@@ -313,7 +316,7 @@ test('a repo that publishes to the forge’s registry runs on_pr’s job repo an
   assert.match(rc, /^@acme:registry=https:\/\/npm\.pkg\.github\.com\/?$/m);
 });
 
-describe('on a runner host’s slot, after a development machine put a wrong dist/ of my-lib into the shared cache', () => {
+describe('on a runner host’s slot, after a development machine put a wrong dist/ of a package into the shared cache', () => {
   const TOKENS = { shared: 'a-shared-token', trusted: 'a-trusted-token' };
   let caches: Caches | undefined;
   let shared = '';
@@ -363,31 +366,49 @@ describe('on a runner host’s slot, after a development machine put a wrong dis
     assert.ok(answer.ok, `the shared server took no artifact: ${answer.status}`);
   }
 
-  /** The job of each case, and how many lines the shared server had logged before it. */
+  /** The job of each case, how many lines the shared server had logged before it, and the hash put wrong. */
   const runs: Record<string, Awaited<ReturnType<typeof repoJob>> & { from: number; hash: string }> = {};
 
-  for (const [server, version] of [
-    ['answers', '1.0.0'],
-    ['does not answer', '2.0.0'],
-  ] as const)
-    test(`where the trusted server ${server}, the job publishes what it built, and nothing of the shared cache`, async () => {
+  /** What a wrong build of each package writes, beside a file that no build of it writes. */
+  const WRONG = { 'my-lib': 'export const answer = 41;\n', 'my-cli': 'export const doubled = 82;\n' };
+  const CASES = [
+    { name: 'the trusted server answers', answers: true, version: '1.0.0', wrong: 'my-lib' },
+    { name: 'the trusted server does not answer', answers: false, version: '2.0.0', wrong: 'my-lib' },
+    {
+      // A package whose own turbo.json has its test read its own build, which ^build does not name.
+      name: 'the trusted server answers and my-cli’s test reads my-cli’s own build',
+      answers: true,
+      version: '3.0.0',
+      wrong: 'my-cli',
+      files: { 'packages/my-cli/turbo.json': { extends: ['//'], tasks: { test: { dependsOn: ['build'] } } } },
+    },
+  ] as const;
+
+  for (const { name, answers, version, wrong, ...rest } of CASES)
+    test(`where ${name}, the job publishes what it built, and nothing of the shared cache`, async () => {
       const repo = `my-libs-${version.replaceAll('.', '-')}`;
-      const origin = await packageRepo(repo, {}, { version, pending: false });
-      // The development machine's pass of test, which wrote my-lib's build to the shared cache too.
+      const files = 'files' in rest ? rest.files : {};
+      const origin = await packageRepo(repo, {}, { version, pending: false, files });
+      // The development machine's pass of test, which wrote the builds it read to the shared cache too.
       const dev = await machine(origin, repo);
       await sh('mise', ['run', 'test'], dev, { PLX_TURBO_SHARED: shared, PLX_TURBO_SHARED_TOKEN: TOKENS.shared });
-      // The hash of my-lib's build as the job has it: Turbo's, in a checkout of the commit, in a job.
-      await sh('mise', ['exec', '--', 'sh', '-c', 'turbo run build --filter=@acme/my-lib --dry=json > dry.json'], dev, {
-        GITHUB_ACTIONS: 'true',
-        CI: 'true',
-      });
+      // The hash of the package's build as the job has it: Turbo's, in a checkout of the commit, in a job.
+      await sh(
+        'mise',
+        ['exec', '--', 'sh', '-c', `turbo run build --filter=@acme/${wrong} --dry=json > dry.json`],
+        dev,
+        {
+          GITHUB_ACTIONS: 'true',
+          CI: 'true',
+        },
+      );
       const tasks: { taskId: string; hash: string }[] = JSON.parse(readFileSync(join(dev, 'dry.json'), 'utf8')).tasks;
-      const hash = tasks.find((task) => task.taskId === '@acme/my-lib#build')?.hash ?? '';
+      const hash = tasks.find((task) => task.taskId === `@acme/${wrong}#build`)?.hash ?? '';
       assert.match(hash, /^[0-9a-f]{16}$/);
       await poison(hash, repo, {
-        'packages/my-lib/.turbo/turbo-build.log': '> node build.js\n',
-        'packages/my-lib/dist/index.js': 'export const answer = 41;\n',
-        'packages/my-lib/dist/stale.js': 'export const stale = true;\n',
+        [`packages/${wrong}/.turbo/turbo-build.log`]: '> node build.js\n',
+        [`packages/${wrong}/dist/index.js`]: WRONG[wrong],
+        [`packages/${wrong}/dist/stale.js`]: 'export const stale = true;\n',
       });
 
       const from = sharedLog.length;
@@ -396,21 +417,24 @@ describe('on a runner host’s slot, after a development machine put a wrong dis
         env: {
           PLX_TURBO_SHARED: shared,
           PLX_TURBO_SHARED_TOKEN: TOKENS.shared,
-          PLX_TURBO_TRUSTED: server === 'answers' ? trusted : `http://127.0.0.1:${await freePort()}`,
+          PLX_TURBO_TRUSTED: answers ? trusted : `http://127.0.0.1:${await freePort()}`,
           PLX_TURBO_TRUSTED_TOKEN: TOKENS.trusted,
         },
       });
       assert.ok(run.ok, failure(run));
-      runs[server] = { ...run, from, hash };
-      assert.equal(run.handed.PLX_TURBO_TRUSTED, server === 'answers' ? undefined : 'local');
+      runs[name] = { ...run, from, hash };
+      assert.equal(run.handed.PLX_TURBO_TRUSTED, answers ? undefined : 'local');
       assert.match(`${of(run, 'mise run test').output}${of(run, 'mise run build').output}`, new RegExp(hash));
       assert.equal(of(run, CHANGESETS).conclusion, 'success');
       assert.deepEqual(await distOf('@acme/my-lib', version), { 'index.js': 'export const answer = 42;\n' });
       assert.deepEqual(await distOf('@acme/my-cli', version), { 'index.js': 'export const doubled = 84;\n' });
     });
 
-  test('in both, check and test replay the development machine’s verdicts from the shared cache, which the job asks for no build', () => {
-    assert.deepEqual(Object.keys(runs).sort(), ['answers', 'does not answer']);
+  test('in each, check and test replay the development machine’s verdicts from the shared cache, which the job asks for no build put wrong', () => {
+    assert.deepEqual(
+      Object.keys(runs),
+      CASES.map((c) => c.name),
+    );
     for (const [server, run] of Object.entries(runs)) {
       const tested = of(run, 'mise run test').output;
       for (const task of ['@acme/my-lib:check', '@acme/my-cli:check', '@acme/my-lib:test', '@acme/my-cli:test'])
@@ -424,7 +448,7 @@ describe('on a runner host’s slot, after a development machine put a wrong dis
       assert.deepEqual(
         asked.filter((line) => line.includes(run.hash)),
         [],
-        `the shared server was asked nothing of my-lib's build (${server})`,
+        `the shared server was asked nothing of the build put wrong (${server})`,
       );
     }
   });
