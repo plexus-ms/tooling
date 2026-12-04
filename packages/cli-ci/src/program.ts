@@ -7,7 +7,7 @@
 // under core/ and is tested there with a fake Io. Adding a command is one
 // module under commands/ exporting `register(program)`, listed in commands/index.ts.
 import { createRequire } from 'node:module';
-import { Context, type Options, realIo } from '@plexus-ms/lib';
+import { Context, envFlag, type Options, realIo } from '@plexus-ms/lib';
 import { Command, Option } from 'commander';
 import { commands } from './commands/index.ts';
 
@@ -25,7 +25,12 @@ export function buildProgram(): Command {
     .configureOutput({ writeErr: (s) => process.stderr.write(s) });
 
   program
-    .addOption(new Option('-n, --dry-run', 'print every effect this run would have, perform none').env('PLX_DRY_RUN'))
+    .addOption(
+      new Option(
+        '-n, --dry-run',
+        'print every effect this run would have, perform none (PLX_DRY_RUN=true or 1 does too; false, 0 and empty do not)',
+      ),
+    )
     .addOption(
       new Option('-v, --verbose', 'say more: once for reads and inputs, twice for command output')
         .argParser((_value, previous: number) => previous + 1)
@@ -42,5 +47,5 @@ export function buildProgram(): Command {
 /** The Context for a command's action, built from the root's global options; CI has no terminal, so no prompt. */
 export function contextOf(command: Command): Context {
   const opts = command.optsWithGlobals() as Options;
-  return new Context(opts, realIo());
+  return new Context({ ...opts, dryRun: opts.dryRun || envFlag('PLX_DRY_RUN') }, realIo());
 }

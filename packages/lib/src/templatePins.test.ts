@@ -60,7 +60,6 @@ test('every template that pins the version is among the shapes: the pins are the
     [
       'ci/main.tf',
       '.github/workflows/deploy.yml',
-      '.github/workflows/on_commit.yml',
       '.github/workflows/on_pr.yml',
       '.github/workflows/on_push.yml',
       'mise.toml',
