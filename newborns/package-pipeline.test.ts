@@ -35,7 +35,9 @@
 // has run the repo's test against the shared one, and has then put a wrong
 // dist/ of my-lib there, under the hash its build has in the job. Whether the
 // trusted server answers or not, the published tarballs hold what the job
-// built. Needs the network and Docker, as the newborns do.
+// built, the job's check and test replay the development machine's verdicts,
+// and the job asks the shared server for no build. Needs the network and
+// Docker, as the newborns do.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -43,7 +45,7 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { zstdCompressSync } from 'node:zlib';
 import { parse } from 'yaml';
-import { type Caches, startCaches } from './caches.ts';
+import { type Caches, requests, startCaches } from './caches.ts';
 import { born, close, freePort, open, put, relock, sh } from './helpers.ts';
 import { type Done, gitOk, handed, of, type Step, walk } from './jobs.ts';
 import { type Registry, startRegistry } from './registry.ts';
@@ -406,4 +408,24 @@ describe('on a runner host’s slot, after a development machine put a wrong dis
       assert.deepEqual(await distOf('@acme/my-lib', version), { 'index.js': 'export const answer = 42;\n' });
       assert.deepEqual(await distOf('@acme/my-cli', version), { 'index.js': 'export const doubled = 84;\n' });
     });
+
+  test('in both, check and test replay the development machine’s verdicts from the shared cache, which the job asks for no build', () => {
+    assert.deepEqual(Object.keys(runs).sort(), ['answers', 'does not answer']);
+    for (const [server, run] of Object.entries(runs)) {
+      const tested = of(run, 'mise run test').output;
+      for (const task of ['@acme/my-lib:check', '@acme/my-cli:check', '@acme/my-lib:test', '@acme/my-cli:test'])
+        assert.match(
+          tested,
+          new RegExp(`(?:${task}: |::group::${task}\\n)cache hit, replaying logs`),
+          `${task} ${server}`,
+        );
+      const asked = requests(sharedLog.slice(run.from));
+      assert.ok(asked.length > 0, `the shared server was asked for the verdicts (${server})`);
+      assert.deepEqual(
+        asked.filter((line) => line.includes(run.hash)),
+        [],
+        `the shared server was asked nothing of my-lib's build (${server})`,
+      );
+    }
+  });
 });
