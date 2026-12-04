@@ -293,9 +293,6 @@ test('check and test wait for no build in an app repo, whose packages export the
   }
   assert.deepEqual(app.transit, { dependsOn: ['^transit'], inputs: app.test?.inputs }, 'of the transits it imports');
   assert.equal(packages.transit, undefined, 'a package repo has none');
-  // A task that runs nothing and depends on what check and test read, which turbow runs ahead of them in a job.
-  assert.deepEqual(packages.imports, { dependsOn: ['^build'] }, 'the builds a package’s check and test read');
-  assert.equal(app.imports, undefined, 'an app repo has none');
 });
 
 test('publish is never cached and waits for the build of its own project only, in an app repo', async () => {

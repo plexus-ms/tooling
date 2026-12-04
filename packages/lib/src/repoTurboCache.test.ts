@@ -81,16 +81,22 @@ async function freePort(): Promise<number> {
 before(async () => {
   scratch = mkdtempSync(join(tmpdir(), 'plx-turbow-'));
   turbow = textOf(await render(), 'turbow');
-  // The stub prints what turbow hands to Turbo, every TURBO_ variable and each argument on a line, and exits
-  // with STUB_EXIT.
+  // The stub writes what turbow hands to Turbo into the file STUB_TRACE, every TURBO_ variable and each argument
+  // on a line, and exits with STUB_EXIT. Asked for a dry run (--dry=json), it prints STUB_DRY, Turbo's JSON of the
+  // run's tasks, and exits with STUB_DRY_EXIT.
   mkdirSync(join(scratch, 'bin'));
   writeFileSync(
     join(scratch, 'bin', 'turbo'),
     [
       '#!/bin/sh',
-      'echo turbo-ran',
-      "env | grep '^TURBO_' | sed 's/^/turbo-env /'",
-      'for a in "$@"; do echo "turbo-arg $a"; done',
+      '{',
+      '  echo turbo-ran',
+      "  env | grep '^TURBO_' | sed 's/^/turbo-env /'",
+      '  for a in "$@"; do echo "turbo-arg $a"; done',
+      '} >> "$STUB_TRACE"',
+      'for a in "$@"; do',
+      '  if [ "$a" = --dry=json ]; then printf \'%s\\n\' "$STUB_DRY"; exit "$STUB_DRY_EXIT"; fi',
+      'done',
       'exit "$STUB_EXIT"',
       '',
     ].join('\n'),
@@ -185,7 +191,10 @@ const ARGS = ['run', 'check', '--filter={./apps/web}...'];
  * nothing of the caller's CI, Turbo or cache variables but `env`: a test run
  * in a job of the forge must see what one on a laptop sees.
  */
+let traces = 0;
 async function turbowIn(dir: string, cache: string, env: Record<string, string> = {}, args = ARGS): Promise<Ran> {
+  const trace = join(scratch, `trace-${traces++}`);
+  writeFileSync(trace, '');
   const base = Object.fromEntries(
     Object.entries(process.env).filter(
       ([name]) => name !== 'CI' && name !== 'GITHUB_ACTIONS' && !/^(TURBO_|PLX_TURBO_)/.test(name),
@@ -196,7 +205,18 @@ async function turbowIn(dir: string, cache: string, env: Record<string, string> 
     execFile(
       './turbow',
       [cache, ...args],
-      { cwd: dir, env: { ...base, STUB_EXIT: '0', PATH: `${join(scratch, 'bin')}:${process.env.PATH}`, ...env } },
+      {
+        cwd: dir,
+        env: {
+          ...base,
+          STUB_EXIT: '0',
+          STUB_DRY: '{"tasks":[]}',
+          STUB_DRY_EXIT: '0',
+          STUB_TRACE: trace,
+          PATH: `${join(scratch, 'bin')}:${process.env.PATH}`,
+          ...env,
+        },
+      },
       (error, stdout, stderr) =>
         resolve({
           status: error ? (typeof error.code === 'number' ? error.code : 1) : 0,
@@ -204,10 +224,8 @@ async function turbowIn(dir: string, cache: string, env: Record<string, string> 
         }),
     );
   });
-  const lines = ran.output.split('\n').filter(Boolean);
-  const ours = (line: string) => /^turbo-(ran|env|arg)\b/.test(line);
   const runs: Handed[] = [];
-  for (const line of lines.filter(ours)) {
+  for (const line of readFileSync(trace, 'utf8').split('\n').filter(Boolean)) {
     if (line === 'turbo-ran') runs.push({ env: {}, args: [] });
     const run = runs.at(-1) as Handed;
     if (line.startsWith('turbo-env ')) {
@@ -215,7 +233,7 @@ async function turbowIn(dir: string, cache: string, env: Record<string, string> 
       run.env[pair.slice(0, pair.indexOf('='))] = pair.slice(pair.indexOf('=') + 1);
     } else if (line.startsWith('turbo-arg ')) run.args.push(line.slice('turbo-arg '.length));
   }
-  return { status: ran.status, runs, turbo: runs.at(-1), said: lines.filter((line) => !ours(line)) };
+  return { status: ran.status, runs, turbo: runs.at(-1), said: ran.output.split('\n').filter(Boolean) };
 }
 
 const REMOTE = 'git@github.com:acme/web.git';
@@ -537,8 +555,19 @@ test('a first argument other than shared, trusted or shared+builds is refused be
   assert.match(ran.said.join('\n'), /usage: \.\/turbow <shared\|trusted\|shared\+builds> <turbo arguments>/);
 });
 
-/** The arguments of the run that shared+builds makes ahead of the task in a job: the task imports, then the rest. */
-const IMPORTS = ['run', 'imports', ...ARGS.slice(2)];
+/** Turbo's dry run of the task, as shared+builds asks for it in a job: the task's arguments, and no cache. */
+const DRY = { env: uncached('local:r'), args: [...ARGS, '--dry=json'] };
+/** A graph of check with the builds it reads: web's own, which a turbo.json of web may add, and ui's, which web imports. */
+const GRAPH = JSON.stringify({
+  tasks: [
+    { taskId: '@acme/ui#build', package: '@acme/ui', task: 'build' },
+    { taskId: '@acme/ui#check', package: '@acme/ui', task: 'check' },
+    { taskId: 'web#build', package: 'web', task: 'build' },
+    { taskId: 'web#check', package: 'web', task: 'check' },
+  ],
+});
+/** The run of exactly those builds. */
+const BUILDS = ['run', 'build', '--filter=@acme/ui', '--filter=web'];
 /** What Turbo gets for the shared server of the cache host. */
 const sharedOfHost = () => ({
   TURBO_API: hostShared(),
@@ -551,7 +580,7 @@ const sharedOfHost = () => ({
 test('outside a job, CI set or not, shared+builds is shared: one run of the task, against the shared server, the builds it reads included', async () => {
   const dir = checkout(REMOTE);
   for (const ci of [{}, { CI: 'true' }]) {
-    const ran = await turbowIn(dir, 'shared+builds', { ...STRAY, ...ci, ...HOST(), ...TOKENS });
+    const ran = await turbowIn(dir, 'shared+builds', { ...STRAY, ...ci, ...HOST(), ...TOKENS, STUB_DRY: GRAPH });
     assert.equal(ran.status, 0, ran.said.join('\n'));
     assert.deepEqual(ran.runs, [{ env: sharedOfHost(), args: ARGS }]);
     assert.equal(ran.said.length, 1, ran.said.join('\n'));
@@ -559,11 +588,12 @@ test('outside a job, CI set or not, shared+builds is shared: one run of the task
   }
 });
 
-test('in a job, shared+builds runs imports against the trusted server with the local cache, then the task against the shared one, with the same arguments', async () => {
+test('in a job, shared+builds asks Turbo for the task’s graph, runs exactly its builds against the trusted server with the local cache, then the task against the shared one', async () => {
   const dir = checkout(REMOTE);
-  const ran = await turbowIn(dir, 'shared+builds', { ...STRAY, ...JOB, ...HOST(), ...TOKENS });
+  const ran = await turbowIn(dir, 'shared+builds', { ...STRAY, ...JOB, ...HOST(), ...TOKENS, STUB_DRY: GRAPH });
   assert.equal(ran.status, 0, ran.said.join('\n'));
   assert.deepEqual(ran.runs, [
+    DRY,
     {
       env: {
         TURBO_API: hostTrusted(),
@@ -572,7 +602,7 @@ test('in a job, shared+builds runs imports against the trusted server with the l
         TURBO_TOKEN: TRUSTED_TOKEN,
         TURBO_CACHE: 'local:rw,remote:rw',
       },
-      args: IMPORTS,
+      args: BUILDS,
     },
     { env: sharedOfHost(), args: ARGS },
   ]);
@@ -581,7 +611,15 @@ test('in a job, shared+builds runs imports against the trusted server with the l
   assert.match(ran.said[1] ?? '', using('shared', hostShared()));
 });
 
-test('in a job without a trusted server that answers, or named, shared+builds runs imports with the local cache alone, and says why in one line', async () => {
+test('in a job, a task whose graph holds no build is the dry run and one run against the shared server, and asks for no trusted token', async () => {
+  const dir = checkout(REMOTE);
+  const ran = await turbowIn(dir, 'shared+builds', { ...JOB, ...HOST(), PLX_TURBO_SHARED_TOKEN: SHARED_TOKEN });
+  assert.equal(ran.status, 0, ran.said.join('\n'));
+  assert.deepEqual(ran.runs, [DRY, { env: sharedOfHost(), args: ARGS }]);
+  assert.deepEqual(ran.said.length, 1, ran.said.join('\n'));
+});
+
+test('in a job without a trusted server that answers, or named, shared+builds runs the builds with the local cache alone, and says why in one line', async () => {
   const dir = checkout(REMOTE);
   for (const [named, why] of [
     [
@@ -591,24 +629,33 @@ test('in a job without a trusted server that answers, or named, shared+builds ru
     [{ PLX_TURBO_TRUSTED: silent }, /nothing answers at/],
     [{}, /the repo names no cache host \(turbo_cache_host\), and the environment no trusted server$/],
   ] as const) {
-    const ran = await turbowIn(dir, 'shared+builds', { ...STRAY, ...JOB, ...named, ...TOKENS });
+    const ran = await turbowIn(dir, 'shared+builds', { ...STRAY, ...JOB, ...named, ...TOKENS, STUB_DRY: GRAPH });
     const label = JSON.stringify(named);
     assert.equal(ran.status, 0, `${label}\n${ran.said.join('\n')}`);
-    assert.deepEqual(ran.runs[0], { env: uncached('local:rw'), args: IMPORTS }, label);
-    assert.deepEqual(ran.runs[1]?.args, ARGS, label);
+    assert.deepEqual(ran.runs.slice(0, 2), [DRY, { env: uncached('local:rw'), args: BUILDS }], label);
+    assert.deepEqual(ran.runs[2]?.args, ARGS, label);
     assert.match(ran.said[0] ?? '', /^turbow: without a remote cache: /, label);
     assert.match(ran.said[0] ?? '', why, label);
   }
 });
 
-test('in a job, a trusted server named without the trusted token fails shared+builds in one line, before any run', async () => {
+test('in a job without node on PATH, shared+builds asks Turbo for no graph, and the task runs without a remote cache', async () => {
+  const dir = checkout(REMOTE);
+  const ran = await turbowIn(dir, 'shared+builds', { ...JOB, ...HOST(), ...TOKENS, STUB_DRY: GRAPH, PATH: noNode });
+  assert.equal(ran.status, 0, ran.said.join('\n'));
+  assert.deepEqual(ran.runs, [{ env: uncached('local:rw'), args: ARGS }]);
+  assert.match(ran.said.join('\n'), /no node on PATH/);
+});
+
+test('in a job, a trusted server named without the trusted token fails shared+builds in one line, before the builds run', async () => {
   const ran = await turbowIn(checkout(REMOTE), 'shared+builds', {
     ...JOB,
     ...HOST(),
     PLX_TURBO_SHARED_TOKEN: SHARED_TOKEN,
+    STUB_DRY: GRAPH,
   });
   assert.equal(ran.status, 1);
-  assert.deepEqual(ran.runs, []);
+  assert.deepEqual(ran.runs, [DRY]);
   assert.equal(ran.said.length, 1, ran.said.join('\n'));
   assert.match(
     ran.said[0] ?? '',
@@ -616,12 +663,22 @@ test('in a job, a trusted server named without the trusted token fails shared+bu
   );
 });
 
-test('in a job, where the run of imports fails, the task does not run, and turbow exits with Turbo’s status', async () => {
-  const ran = await turbowIn(checkout(REMOTE), 'shared+builds', { ...JOB, ...HOST(), ...TOKENS, STUB_EXIT: '3' });
-  assert.equal(ran.status, 3);
+test('in a job, where the dry run or the run of the builds fails, nothing after it runs, and turbow exits with Turbo’s status', async () => {
+  const dir = checkout(REMOTE);
+  const dry = await turbowIn(dir, 'shared+builds', {
+    ...JOB,
+    ...HOST(),
+    ...TOKENS,
+    STUB_DRY: GRAPH,
+    STUB_DRY_EXIT: '4',
+  });
+  assert.equal(dry.status, 4);
+  assert.deepEqual(dry.runs, [DRY]);
+  const built = await turbowIn(dir, 'shared+builds', { ...JOB, ...HOST(), ...TOKENS, STUB_DRY: GRAPH, STUB_EXIT: '3' });
+  assert.equal(built.status, 3);
   assert.deepEqual(
-    ran.runs.map((run) => run.args),
-    [IMPORTS],
+    built.runs.map((run) => run.args),
+    [DRY.args, BUILDS],
   );
 });
 
