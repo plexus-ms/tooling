@@ -136,15 +136,16 @@ test('the second checkout is made with the App’s token, so that the push is th
   }
 });
 
-test('the update step is plx -y update as plx[bot], handed the App’s token; only a run by hand asks for the newest version, or the one named', async () => {
+test('the update step is plx -y update as plx[bot], handed the App’s token, the version named and whether a person started the run', async () => {
   for (const kind of Object.keys(REPOS)) {
     const update = (await rendered(kind)).steps[4];
-    assert.match(update?.run ?? '', /^plx -y update\b/, kind);
+    assert.equal(update?.run, 'plx -y update', kind);
     assert.deepEqual(
       update?.env,
       {
         GH_TOKEN: '${{ steps.setup.outputs.app-token }}',
-        VERSION: '${{ inputs.version }}',
+        PLX_UPDATE_TO: '${{ inputs.version }}',
+        PLX_UPDATE_NOW: "${{ github.event_name == 'workflow_dispatch' }}",
         GIT_AUTHOR_NAME: 'plx[bot]',
         GIT_AUTHOR_EMAIL: 'plx-bot@users.noreply.github.com',
         GIT_COMMITTER_NAME: 'plx[bot]',
@@ -152,9 +153,23 @@ test('the update step is plx -y update as plx[bot], handed the App’s token; on
       },
       kind,
     );
-    assert.match(update?.run ?? '', /--now/, kind);
-    assert.match(update?.run ?? '', /github\.event_name == 'workflow_dispatch'/, kind);
   }
+});
+
+test('no command of the workflow holds an expression or a $: an input reaches the tool through env:', async () => {
+  for (const kind of Object.keys(REPOS))
+    for (const answers of [{}, { private_packages_scope: '@acme' }, { ci_strategy: 'byom' }])
+      for (const step of (await rendered(kind, answers)).steps)
+        if (step.run) assert.doesNotMatch(step.run, /\$/, `${kind}: ${step.run}`);
+});
+
+test('mise is set up with a cache on the forge’s runners and none on a slot', async () => {
+  for (const kind of Object.keys(REPOS))
+    assert.deepEqual(
+      (await rendered(kind)).steps[1]?.with,
+      { cache: "${{ runner.environment == 'github-hosted' }}" },
+      kind,
+    );
 });
 
 test('it ends in one newline', async () => {
