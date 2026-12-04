@@ -23,11 +23,11 @@
 // The repos are made by the plx of the version they are on, and their origins
 // are bare repositories of the run's scratch directory. Nothing leaves it.
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { parse } from 'yaml';
 import { close, git, open, sh, tryRun } from './helpers.ts';
@@ -296,24 +296,39 @@ test(`operations: a repo of ${RELEASED} that lists a host in the group ci gets a
 });
 
 // The steps of the repo's own plx-update.yml, read out of the job's checkout
-// and run here in their order against the repo's local origin, as the forge
-// runs them: the first checkout is a clone of the origin, mise puts `plx` and
-// `plx-ci` on the path (here the build's, at the version the repo is on, and
-// the workspace's `plx-ci`), `plx-ci setup update` mints the App's token from
-// a stand-in forge on loopback, and the second checkout, which the forge makes
-// with that token, is checked to be handed it. `gh` is the stand-in above,
-// which also says which token it was called with. Whether the forge runs the
-// workflow is not tried here.
+// and run here in their order, as the forge runs them, against the repo's
+// origin, which is served over HTTP on loopback by git's own http-backend and
+// logs the credential of every request. What of a step this file stands in for:
+//
+//   actions/checkout       a clone with the credential `token:` names (the job's own token where it names none),
+//                          persisted as an extra header of the checkout's git config; a second checkout removes
+//                          what the first persisted, persists its own, and cleans the working tree and resets it,
+//                          as the action does at the pin (git-auth-helper.ts, git-directory-helper.ts)
+//   jdx/mise-action        what the repo's mise.toml pins puts on the path: the build's `plx`, the workspace's
+//                          `plx-ci`, each only where the file pins it
+//   run                    the command, in bash, with the step's `env:` evaluated by the few expressions of the
+//                          forge's syntax the file holds (`a.b`, and `a.b == 'c'`), which the contexts of the
+//                          event answer: on a schedule the context `inputs` is not available, so the version
+//                          is null, which the forge's string conversion makes '' (its documentation, expressions,
+//                          "Functions"), and a boolean is 'true' or 'false' there
+//
+// `gh` is the stand-in above, which also logs the token it was called with, and answers the releases the test names.
+// The App is a stand-in forge on loopback with a generated key. Whether the forge runs the workflow is not tried.
 const CI = join(WORKSPACE, 'packages', 'cli-ci', 'dist', 'plx-ci.js');
 const PRIVATE_KEY = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
   type: 'pkcs8',
   format: 'pem',
 }) as string;
 const MINTED = 'ghs_minted-for-my-app';
+const JOB_TOKEN = 'a-job-token';
 
 let forge: Server | undefined;
 let forgeUrl = '';
-after(() => forge?.close());
+const servers: Server[] = [];
+after(() => {
+  forge?.close();
+  for (const server of servers) server.close();
+});
 
 /** The stand-in forge on loopback: the installation of the repo, and a token for it. */
 async function forgeOf(): Promise<string> {
@@ -329,46 +344,132 @@ async function forgeOf(): Promise<string> {
   return forgeUrl;
 }
 
+/** One request to an origin: what it asked for and the credential it carried. */
+interface Request {
+  path: string;
+  user: string;
+}
+
+/** The bare repository `bare` served over HTTP by `git http-backend`, every request logged; its URL. */
+async function serve(bare: string, log: Request[]): Promise<string> {
+  execFileSync('git', ['config', 'http.receivepack', 'true'], { cwd: bare });
+  const server = createServer((req, res) => {
+    const [path = '', query = ''] = (req.url ?? '').split('?');
+    const basic = /^basic (.*)$/i.exec(req.headers.authorization ?? '')?.[1] ?? '';
+    log.push({
+      path: `${path}?${query}`,
+      user: Buffer.from(basic, 'base64')
+        .toString()
+        .replace(/^x-access-token:/, ''),
+    });
+    const cgi = spawn('git', ['http-backend'], {
+      env: {
+        ...process.env,
+        GIT_PROJECT_ROOT: dirname(bare),
+        GIT_HTTP_EXPORT_ALL: '1',
+        REQUEST_METHOD: req.method ?? 'GET',
+        PATH_INFO: path,
+        QUERY_STRING: query,
+        CONTENT_TYPE: req.headers['content-type'] ?? '',
+        HTTP_CONTENT_ENCODING: req.headers['content-encoding'] ?? '',
+        REMOTE_USER: 'x-access-token',
+      },
+    });
+    req.pipe(cgi.stdin);
+    const out: Buffer[] = [];
+    cgi.stdout.on('data', (chunk: Buffer) => out.push(chunk));
+    cgi.on('close', () => {
+      const all = Buffer.concat(out);
+      const split = all.indexOf('\r\n\r\n');
+      const head = all.subarray(0, split).toString().split('\r\n');
+      const status = Number(/^Status: (\d+)/m.exec(head.join('\n'))?.[1] ?? 200);
+      res.writeHead(
+        status,
+        Object.fromEntries(
+          head.filter((h) => !h.startsWith('Status:')).map((h) => h.split(': ', 2) as [string, string]),
+        ),
+      );
+      res.end(all.subarray(split + 4));
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  servers.push(server);
+  return `http://127.0.0.1:${(server.address() as { port: number }).port}/${basename(bare)}`;
+}
+
+/** The pins of a repo's `mise.toml` that bring a tool of this workspace: `plx`, `plx-ci`. */
+const pinnedBy = (mise: string): string[] =>
+  [...mise.matchAll(/^"npm:@plexus-ms\/(cli|cli-ci)" = /gm)].map((m) => (m[1] === 'cli' ? 'plx' : 'plx-ci'));
+
+/** What the event gives an expression of the workflow: the contexts the file reads. */
+function contextsOf(event: string, named: string, credentials: boolean, outputs: Record<string, string>) {
+  return {
+    github: { event_name: event, token: JOB_TOKEN },
+    // `inputs` is there for a manual start alone.
+    inputs: event === 'workflow_dispatch' ? { version: named } : undefined,
+    vars: { GH_CLIENT_ID: credentials ? 'Iv1.acme' : '' },
+    secrets: { GH_PRIVATE_KEY: credentials ? PRIVATE_KEY : '', OP_SERVICE_ACCOUNT_TOKEN: '' },
+    steps: { setup: { outputs } },
+  } as Record<string, unknown>;
+}
+
+/** `${{ … }}` of a text evaluated: a path into a context, or a path compared with a string; null is '', a boolean 'true' or 'false'. */
+function evaluate(text: string, contexts: Record<string, unknown>): string {
+  return text.replace(/\$\{\{ (.*?) \}\}/g, (_whole, inner: string) => {
+    const [path = '', literal] = inner.split(' == ');
+    const found = path
+      .split('.')
+      .reduce<unknown>((at, key) => (at as Record<string, unknown> | undefined)?.[key], contexts);
+    if (!/^[\w.-]+$/.test(path) || !((path.split('.')[0] ?? '') in contexts))
+      throw new Error(`an expression this file does not stand in for: ${inner}`);
+    const value =
+      literal === undefined ? found : String(found ?? '').toLowerCase() === literal.replace(/^'|'$/g, '').toLowerCase();
+    return value === undefined || value === null ? '' : String(value);
+  });
+}
+
 let jobs = 0;
 
 /**
- * The job `update` of the workflow of `repo`, born by the plx of `by` and checked out from `branch`, on `event` with
- * the version `named` in the manual run's input; with the App's credentials on the forge unless `credentials` is
- * false. What each step did, the arguments `plx` was called with, and the token the second checkout was handed.
+ * The job `update` of the workflow of `repo`, born by the plx of `by`, on `event` with the version `named` in a manual
+ * start's input, the releases the forge lists being `releases`; with the App's credentials on the forge unless
+ * `credentials` is false. What each step did, the calls `plx` and `gh` got, and the credential of each request the
+ * origin served.
  */
 async function updateJob(
   by: string,
   repo: string,
   branch: string,
   event: 'schedule' | 'workflow_dispatch',
-  named = '',
-  credentials = true,
+  { named = '', releases = [`${by} 2026-01-01T00:00:00Z`], credentials = true } = {},
 ) {
   const n = jobs++;
   const job = join(here, 'update-jobs', String(n));
   const temp = join(here, 'update-runner', String(n));
   const bin = join(temp, 'bin');
+  const own = join(temp, 'runner-bin');
   mkdirSync(bin, { recursive: true });
+  mkdirSync(own, { recursive: true });
   const calls = join(temp, 'plx.calls');
   const tokens = join(temp, 'gh.tokens');
-  const script = (name: string, body: string) => {
-    writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
-    chmodSync(join(bin, name), 0o755);
+  const script = (dir: string, name: string, body: string) => {
+    writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(dir, name), 0o755);
   };
-  script('plx', `echo "$*" >> '${calls}'\nexec node '${plxOf(by)}' "$@"`);
-  script('plx-ci', `exec node '${CI}' "$@"`);
-  // The releases are the one of the version the repo is on, so that a run with nothing named finds nothing newer.
+  writeFileSync(join(temp, 'releases'), `${releases.join('\n')}\n`);
+  // The runner's own gh: the stand-in above, with the releases of this run.
   script(
+    own,
     'gh',
-    `echo "$GH_TOKEN $*" >> '${tokens}'\n[ "$1 $2" = "api repos/plexus-ms/compendium/releases" ] && echo '${by} 2026-01-01T00:00:00Z' && exit 0\nexec '${join(here, 'shims', 'gh')}' "$@"`,
+    `echo "$GH_TOKEN $*" >> '${tokens}'\n[ "$1 $2" = "api repos/plexus-ms/compendium/releases" ] && cat '${join(temp, 'releases')}' && exit 0\nexec '${join(here, 'shims', 'gh')}' "$@"`,
   );
-  await sh('git', ['clone', '-q', '--branch', branch, originOf(repo), job], here, env);
-  const workflow = parse(readFileSync(join(job, '.github', 'workflows', 'plx-update.yml'), 'utf8'));
+  const log: Request[] = [];
+  const url = await serve(originOf(repo), log);
   const files = { GITHUB_OUTPUT: join(temp, 'output'), GITHUB_ENV: join(temp, 'env'), GITHUB_PATH: join(temp, 'path') };
   const jobEnv = {
     ...env,
     ...files,
-    PATH: `${bin}:${env.PATH}`,
+    PATH: `${own}:${env.PATH}`,
     GITHUB_ACTIONS: 'true',
     GITHUB_REPOSITORY: 'acme/my-app',
     GITHUB_EVENT_NAME: event,
@@ -376,43 +477,62 @@ async function updateJob(
     RUNNER_TEMP: temp,
     RUNNER_ENVIRONMENT: 'github-hosted',
   };
-  const expressions: Record<string, string> = {
-    '${{ vars.GH_CLIENT_ID }}': credentials ? 'Iv1.acme' : '',
-    '${{ secrets.GH_PRIVATE_KEY }}': credentials ? PRIVATE_KEY : '',
-    '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}': '',
-    '${{ github.token }}': 'a-job-token',
-    '${{ inputs.version }}': named,
-  };
   let outputs: Record<string, string> = {};
-  /** An expression of the few the workflow may hold, evaluated; any other fails here. */
-  const value = (text: string): string =>
-    text.replace(/\$\{\{ (.*?) \}\}/g, (whole, inner: string) => {
-      if (inner === 'steps.setup.outputs.app-token') return outputs['app-token'] ?? '';
-      if (inner === "github.event_name == 'workflow_dispatch' && '--now' || ''")
-        return event === 'workflow_dispatch' ? '--now' : '';
-      const known = expressions[whole];
-      if (known === undefined) throw new Error(`an expression this file does not stand in for: ${whole}`);
-      return known;
-    });
+  const header = (token: string) => `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`;
+  const checkedOut = async (token: string) => {
+    if (existsSync(join(job, '.git'))) {
+      // A second checkout: the action removes the credential the first persisted, persists its own, and cleans.
+      await git(job, 'config', '--local', '--unset-all', 'http.extraheader');
+      await git(job, 'config', '--local', 'http.extraheader', header(token));
+      await git(job, 'clean', '-ffdx');
+      await git(job, 'reset', '--hard', 'HEAD');
+      return sh('git', ['fetch', '-q', 'origin', branch], job, env);
+    }
+    await sh(
+      'git',
+      ['-c', `http.extraheader=${header(token)}`, 'clone', '-q', '--branch', branch, url, job],
+      here,
+      env,
+    );
+    await git(job, 'config', '--local', 'http.extraheader', header(token));
+  };
   const done: { step: string; ok: boolean; output: string }[] = [];
-  let checkoutToken: string | undefined;
   let failed = false;
-  for (const step of workflow.jobs.update.steps as {
+  let workflow: { jobs: { update: { steps: Step[] } } } | undefined;
+  interface Step {
     id?: string;
     uses?: string;
     run?: string;
     with?: Record<string, string>;
     env?: Record<string, string>;
-  }[]) {
+  }
+  const steps = (): Step[] => workflow?.jobs.update.steps ?? [];
+  // The workflow is read from the first checkout, as the forge reads it; the steps are then taken in order.
+  await checkedOut(JOB_TOKEN);
+  workflow = parse(readFileSync(join(job, '.github', 'workflows', 'plx-update.yml'), 'utf8'));
+  for (const step of steps().slice(1)) {
+    const contexts = contextsOf(event, named, credentials, outputs);
     if (step.uses?.startsWith('actions/checkout@')) {
-      if (step.with?.token) checkoutToken = value(step.with.token);
+      await checkedOut(evaluate(step.with?.token ?? '${{ github.token }}', contexts));
       continue;
     }
-    if (step.uses?.startsWith('jdx/mise-action@')) continue;
+    if (step.uses?.startsWith('jdx/mise-action@')) {
+      for (const tool of pinnedBy(readFileSync(join(job, 'mise.toml'), 'utf8')))
+        script(
+          bin,
+          tool,
+          tool === 'plx'
+            ? `echo "$* TO=$PLX_UPDATE_TO NOW=$PLX_UPDATE_NOW" >> '${calls}'\nexec node '${plxOf(by)}' "$@"`
+            : `exec node '${CI}' "$@"`,
+        );
+      jobEnv.PATH = `${bin}:${jobEnv.PATH}`;
+      continue;
+    }
     if (!step.run) throw new Error(`a step this file does not stand in for: ${JSON.stringify(step)}`);
     if (failed) continue;
-    const stepEnv = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, value(v)]));
-    const ran = await tryRun('bash', ['-e', '-c', value(step.run)], job, { ...jobEnv, ...stepEnv });
+    assert.doesNotMatch(step.run, /\$/, 'a command holds no expression and no variable');
+    const stepEnv = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, evaluate(v, contexts)]));
+    const ran = await tryRun('bash', ['-e', '-c', step.run], job, { ...jobEnv, ...stepEnv });
     done.push({ step: step.id ?? step.run, ...ran });
     if (step.id === 'setup' && ran.ok)
       outputs = Object.fromEntries(
@@ -424,24 +544,39 @@ async function updateJob(
     if (!ran.ok) failed = true;
   }
   const read = (file: string) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : []);
-  return { done, calls: read(calls), tokens: read(tokens), checkoutToken, failed };
+  const branchOnOrigin = (name: string) =>
+    spawnSync('git', ['rev-parse', '--verify', '--quiet', name], { cwd: originOf(repo) }).status === 0;
+  return {
+    done,
+    calls: read(calls),
+    tokens: read(tokens),
+    failed,
+    log,
+    pushed: branchOnOrigin,
+    output: () => done.map((d) => d.output.slice(-600)).join('\n'),
+  };
 }
 
 for (const [kind, branch] of [
   ['app', 'develop'],
   ['package', 'main'],
+  ['operations', 'main'],
 ] as const) {
-  test(`${kind}: the manual run of the rendered plx-update.yml names a version, mints the App's token, and pushes plexus/${SECOND} and asks for its pull request with that token as plx[bot]`, async () => {
+  const pushedAs = (log: Request[]) => log.filter((r) => r.path.includes('git-receive-pack')).map((r) => r.user);
+
+  test(`${kind}: a manual start naming a version mints the App's token and pushes plexus/${SECOND} as plx[bot] with it, the checkout's credential replaced`, async () => {
     const repo = await repoAt(FIRST, kind);
-    const run = await updateJob(FIRST, repo, branch, 'workflow_dispatch', SECOND);
-    const failure = run.done.find((d) => !d.ok);
-    assert.ok(!run.failed, `${failure?.step}:\n${failure?.output.slice(-600)}`);
-    assert.deepEqual(run.calls, [`-y update --now --to ${SECOND}`]);
-    assert.equal(run.checkoutToken, MINTED, 'the second checkout is handed the App’s token');
-    const origin = originOf(repo);
+    // The newest release is one that is not there to fetch: only the version named can be taken.
+    const run = await updateJob(FIRST, repo, branch, 'workflow_dispatch', {
+      named: SECOND,
+      releases: [`${FIRST} 2026-01-01T00:00:00Z`, '0.999.0 2026-01-02T00:00:00Z'],
+    });
+    assert.ok(!run.failed, run.output());
+    assert.deepEqual(run.calls, [`-y update TO=${SECOND} NOW=true`]);
+    assert.ok(run.pushed(`plexus/${SECOND}`));
     const tip = (format: string) =>
       execFileSync('git', ['log', '-1', `--format=${format}`, `plexus/${SECOND}`], {
-        cwd: origin,
+        cwd: originOf(repo),
         encoding: 'utf8',
       }).trim();
     assert.equal(tip('%an <%ae>'), 'plx[bot] <plx-bot@users.noreply.github.com>');
@@ -449,22 +584,37 @@ for (const [kind, branch] of [
     const created = run.tokens.filter((line) => line.includes('pr create'));
     assert.equal(created.length, 1, run.tokens.join('\n'));
     assert.match(created[0] ?? '', new RegExp(`^${MINTED} pr create`));
+    // The first checkout is the job's own token, and from the second on every request is the App's, the pushes included.
+    const second = run.log.findIndex((r) => r.user === MINTED);
+    assert.ok(second > 0 && run.log.slice(0, second).every((r) => r.user === JOB_TOKEN), JSON.stringify(run.log));
+    assert.ok(
+      run.log.slice(second).every((r) => r.user === MINTED),
+      JSON.stringify(run.log),
+    );
+    assert.deepEqual(
+      pushedAs(run.log).filter((user) => user !== MINTED),
+      [],
+    );
+    assert.ok(pushedAs(run.log).length > 0, 'the branch was pushed');
+  });
+
+  test(`${kind}: a manual start without a version takes the newest, and the scheduled run only what its step and interval allow`, async () => {
+    const repo = await repoAt(FIRST, kind);
+    const fresh = [`${FIRST} 2026-01-01T00:00:00Z`, `${SECOND} ${new Date().toISOString()}`];
+    const scheduled = await updateJob(FIRST, repo, branch, 'schedule', { releases: fresh });
+    assert.ok(!scheduled.failed, scheduled.output());
+    assert.deepEqual(scheduled.calls, ['-y update TO= NOW=false']);
+    assert.ok(!scheduled.pushed(`plexus/${SECOND}`), 'a minor version a day old is not taken on the schedule');
+    const manual = await updateJob(FIRST, repo, branch, 'workflow_dispatch', { releases: fresh });
+    assert.ok(!manual.failed, manual.output());
+    assert.deepEqual(manual.calls, ['-y update TO= NOW=true']);
+    assert.ok(manual.pushed(`plexus/${SECOND}`), 'a person who asks gets the newest');
   });
 }
 
-test('app: the scheduled run asks for nothing but plx -y update, and a manual run without a version for the newest', async () => {
-  const repo = await repoAt(FIRST, 'app');
-  const scheduled = await updateJob(FIRST, repo, 'develop', 'schedule');
-  assert.ok(!scheduled.failed, scheduled.done.map((d) => d.output.slice(-600)).join('\n'));
-  assert.deepEqual(scheduled.calls, ['-y update']);
-  const manual = await updateJob(FIRST, repo, 'develop', 'workflow_dispatch');
-  assert.ok(!manual.failed, manual.done.map((d) => d.output.slice(-600)).join('\n'));
-  assert.deepEqual(manual.calls, ['-y update --now']);
-});
-
 test('app: a repo with neither the App’s credentials on the forge nor a vault fails the setup in one line that names both ways, and runs no update', async () => {
   const repo = await repoAt(FIRST, 'app');
-  const run = await updateJob(FIRST, repo, 'develop', 'schedule', '', false);
+  const run = await updateJob(FIRST, repo, 'develop', 'schedule', { credentials: false });
   assert.ok(run.failed);
   assert.deepEqual(
     run.done.map((d) => d.step),
