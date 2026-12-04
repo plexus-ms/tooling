@@ -89,6 +89,8 @@ async function packageRepo(name: string, answers: Record<string, string> = {}): 
   });
   await relock(repo);
   await sh('mise', ['run', 'lint', '--write'], repo);
+  // The trunk is main, whatever branch git gives a new repository on this machine (init.defaultBranch).
+  await gitOk(repo, 'branch', '-M', 'main');
   await gitOk(repo, 'add', '-A');
   await gitOk(repo, 'commit', '--no-verify', '-q', '-m', 'born');
   const origin = join(here, `${name}.git`);
