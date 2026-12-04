@@ -28,13 +28,23 @@
 // versions under the tag, versions nothing on the trunk and tags nothing. A
 // repo that publishes to the forge's package registry runs on_pr's job repo
 // and on_push's through build, setup mapping the owner's scope to that
-// registry. Needs the network, as the newborns do.
+// registry.
+//
+// Then the job on a runner host's slot, which names its two cache servers (the
+// stand-ins of caches.ts, each on a port of loopback): a development machine
+// has run the repo's test against the shared one, and has then put a wrong
+// dist/ of my-lib there, under the hash its build has in the job. Whether the
+// trusted server answers or not, the published tarballs hold what the job
+// built. Needs the network and Docker, as the newborns do.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
+import { zstdCompressSync } from 'node:zlib';
 import { parse } from 'yaml';
-import { born, close, open, put, relock, sh } from './helpers.ts';
+import { type Caches, startCaches } from './caches.ts';
+import { born, close, freePort, open, put, relock, sh } from './helpers.ts';
 import { type Done, gitOk, handed, of, type Step, walk } from './jobs.ts';
 import { type Registry, startRegistry } from './registry.ts';
 
@@ -60,8 +70,15 @@ after(async () => {
   await close();
 });
 
-/** A newborn package repo with the two packages, committed and pushed to a bare origin of its own; the origin. */
-async function packageRepo(name: string, answers: Record<string, string> = {}): Promise<string> {
+/**
+ * A newborn package repo with the two packages at `version`, committed and pushed to a bare origin of its own; the
+ * origin. With `pending`, the default, a changeset is pending for my-lib; without, the next push publishes `version`.
+ */
+async function packageRepo(
+  name: string,
+  answers: Record<string, string> = {},
+  { version = '0.1.0', pending = true } = {},
+): Promise<string> {
   const repo = await born(join(here, name), ['repo-turbo', 'updates'], {
     tenant: 'acme',
     publishes_packages: 'true',
@@ -69,7 +86,7 @@ async function packageRepo(name: string, answers: Record<string, string> = {}): 
   });
   const manifest = (pkg: string, extra: Record<string, unknown> = {}) => ({
     name: `@acme/${pkg}`,
-    version: '0.1.0',
+    version,
     type: 'module',
     exports: './dist/index.js',
     files: ['dist'],
@@ -85,7 +102,7 @@ async function packageRepo(name: string, answers: Record<string, string> = {}): 
       "import { mkdirSync, writeFileSync } from 'node:fs';\nimport { answer } from '@acme/my-lib';\n\nmkdirSync('dist', { recursive: true });\nwriteFileSync('dist/index.js', `export const doubled = ${answer * 2};\\n`);\n",
     'packages/my-cli/answer.test.js':
       "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { answer } from '@acme/my-lib';\n\ntest('my-lib is built before my-cli is tested', () => {\n  assert.equal(answer, 42);\n});\n",
-    '.changeset/first-change.md': '---\n"@acme/my-lib": minor\n---\n\nA first change.\n',
+    ...(pending && { '.changeset/first-change.md': '---\n"@acme/my-lib": minor\n---\n\nA first change.\n' }),
   });
   await relock(repo);
   await sh('mise', ['run', 'lint', '--write'], repo);
@@ -103,21 +120,23 @@ let jobs = 0;
 /**
  * The job repo of `workflow` in the repo of `origin`, on a run at `ref` (a branch of the origin), started by hand
  * with `snapshot` where given: its steps as the job's checkout lists them, in their order, each as the forge would run
- * it, up to and including the step `last` where given. A failed step skips the steps after it.
+ * it, up to and including the step `last` where given. A failed step skips the steps after it. The repository is
+ * acme/`repo` on the forge, my-libs by default, and `env` is what the machine adds to the job's environment.
  */
 async function repoJob(
   origin: string,
   workflow: 'on_pr' | 'on_push',
   ref: string,
-  options: { snapshot?: string; last?: string } = {},
-): Promise<{ job: string; done: Done[]; ok: boolean; published: string }> {
+  options: { snapshot?: string; last?: string; repo?: string; env?: Record<string, string> } = {},
+): Promise<{ job: string; done: Done[]; ok: boolean; published: string; handed: Record<string, string> }> {
   const job = join(here, 'jobs', String(jobs));
   const temp = join(here, 'runner', String(jobs++));
   const files = { GITHUB_OUTPUT: join(temp, 'output'), GITHUB_ENV: join(temp, 'env') };
   const published = join(temp, 'changesets-output.ndjson');
   const snapshot = options.snapshot ?? '';
+  const repo = `acme/${options.repo ?? 'my-libs'}`;
   await gitOk(here, 'clone', '-q', '--branch', ref, origin, job);
-  await gitOk(job, 'remote', 'set-url', 'origin', 'https://github.com/acme/my-libs.git');
+  await gitOk(job, 'remote', 'set-url', 'origin', `https://github.com/${repo}.git`);
   mkdirSync(temp, { recursive: true });
   const steps: Step[] = parse(readFileSync(join(job, '.github', 'workflows', `${workflow}.yml`), 'utf8')).jobs.repo
     .steps;
@@ -126,7 +145,7 @@ async function repoJob(
     env: {
       GITHUB_ACTIONS: 'true',
       CI: 'true',
-      GITHUB_REPOSITORY: 'acme/my-libs',
+      GITHUB_REPOSITORY: repo,
       GITHUB_ACTOR: 'a-maintainer',
       GITHUB_WORKFLOW: workflow,
       GITHUB_EVENT_NAME: workflow === 'on_pr' ? 'pull_request' : options.snapshot ? 'workflow_dispatch' : 'push',
@@ -134,6 +153,7 @@ async function repoJob(
       GITHUB_SHA: await gitOk(job, 'rev-parse', 'HEAD'),
       RUNNER_TEMP: temp,
       NPM_CONFIG_USERCONFIG: npmrc,
+      ...options.env,
     },
     files,
     values: { '${{ github.token }}': 'a-job-token', '${{ inputs.snapshot }}': snapshot },
@@ -151,7 +171,27 @@ async function repoJob(
     },
     last: options.last,
   });
-  return { job, done, ok, published: existsSync(published) ? readFileSync(published, 'utf8') : '' };
+  return {
+    job,
+    done,
+    ok,
+    published: existsSync(published) ? readFileSync(published, 'utf8') : '',
+    handed: handed(files.GITHUB_ENV),
+  };
+}
+
+let unpacked = 0;
+
+/** The files of `dist/` in the tarball the registry holds of `name` at `version`, each with its content. */
+async function distOf(name: string, version: string): Promise<Record<string, string>> {
+  const manifest = registry?.published[name]?.versions[version] as { dist: { tarball: string } } | undefined;
+  assert.ok(manifest, `${name}@${version} is not published`);
+  const dir = join(here, 'unpacked', String(unpacked++));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'package.tgz'), Buffer.from(await (await fetch(manifest.dist.tarball)).arrayBuffer()));
+  await sh('tar', ['-xzf', 'package.tgz'], dir);
+  const dist = join(dir, 'package', 'dist');
+  return Object.fromEntries(readdirSync(dist).map((file) => [file, readFileSync(join(dist, file), 'utf8')]));
 }
 
 const conclusions = (run: { done: Done[] }) => run.done.map((d) => [d.step, d.conclusion]);
@@ -217,14 +257,9 @@ test('merged, the next push publishes what build built, nothing installed or bui
   assert.deepEqual(published['@acme/my-lib']?.['dist-tags'], { latest: '0.2.0' });
   assert.deepEqual(published['@acme/my-cli']?.['dist-tags'], { latest: '0.1.1' });
   // The tarball holds the build of the step build, and the published dependency on my-lib is a range.
-  const cli = published['@acme/my-cli']?.versions['0.1.1'] as { dist: { tarball: string }; dependencies: object };
+  const cli = published['@acme/my-cli']?.versions['0.1.1'] as { dependencies: object };
   assert.deepEqual(cli.dependencies, { '@acme/my-lib': '^0.2.0' });
-  const tarball = Buffer.from(await (await fetch(cli.dist.tarball)).arrayBuffer());
-  const unpacked = join(here, 'unpacked');
-  mkdirSync(unpacked);
-  writeFileSync(join(unpacked, 'my-cli.tgz'), tarball);
-  await sh('tar', ['-xzf', 'my-cli.tgz'], unpacked);
-  assert.equal(readFileSync(join(unpacked, 'package/dist/index.js'), 'utf8'), 'export const doubled = 84;\n');
+  assert.deepEqual(await distOf('@acme/my-cli', '0.1.1'), { 'index.js': 'export const doubled = 84;\n' });
   // What the action tags and releases from: one line per package published.
   const events = run.published
     .split('\n')
@@ -274,4 +309,101 @@ test('a repo that publishes to the forge’s registry runs on_pr’s job repo an
   const rc = readFileSync(written, 'utf8');
   assert.match(rc, /^\/\/npm\.pkg\.github\.com\/:_authToken=a-job-token$/m);
   assert.match(rc, /^@acme:registry=https:\/\/npm\.pkg\.github\.com\/?$/m);
+});
+
+describe('on a runner host’s slot, after a development machine put a wrong dist/ of my-lib into the shared cache', () => {
+  const TOKENS = { shared: 'a-shared-token', trusted: 'a-trusted-token' };
+  let caches: Caches | undefined;
+  let shared = '';
+  let trusted = '';
+  /** What the shared server logged. */
+  let sharedLog: string[] = [];
+
+  before(async () => {
+    mkdirSync(join(here, 'caches'));
+    caches = await startCaches(join(here, 'caches'), ['acme-ci-turbo', 'acme-ci-turbo-trusted']);
+    const sharedPort = await freePort();
+    sharedLog = await caches.serve('acme-ci-turbo', sharedPort, TOKENS.shared);
+    const trustedPort = await freePort();
+    await caches.serve('acme-ci-turbo-trusted', trustedPort, TOKENS.trusted);
+    shared = `http://127.0.0.1:${sharedPort}`;
+    trusted = `http://127.0.0.1:${trustedPort}`;
+  });
+
+  after(async () => {
+    await caches?.stop();
+  });
+
+  /** A development machine's clone of `origin`, as acme/`repo`, its tools and packages installed. */
+  async function machine(origin: string, repo: string): Promise<string> {
+    const dir = join(here, 'machines', repo);
+    await gitOk(here, 'clone', '-q', origin, dir);
+    await gitOk(dir, 'remote', 'set-url', 'origin', `https://github.com/acme/${repo}.git`);
+    await sh('sh', ['-c', 'mise trust -q && mise install -q'], dir);
+    await sh('mise', ['exec', '--', 'pnpm', 'install', '--frozen-lockfile'], dir);
+    return dir;
+  }
+
+  /**
+   * Puts `files`, by their paths in the repo, into the shared cache as the artifact of the task whose hash is `hash`
+   * for the team acme-`repo`, as Turbo writes one (a tar, compressed with zstd): what a development machine with the
+   * shared token can do.
+   */
+  async function poison(hash: string, repo: string, files: Record<string, string>): Promise<void> {
+    const dir = join(here, 'poison', hash);
+    put(dir, files);
+    const body = zstdCompressSync(execFileSync('tar', ['-cf', '-', '-C', dir, ...Object.keys(files)]));
+    const answer = await fetch(`${shared}/v8/artifacts/${hash}?slug=acme-${repo}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${TOKENS.shared}`, 'Content-Type': 'application/octet-stream' },
+      body,
+    });
+    assert.ok(answer.ok, `the shared server took no artifact: ${answer.status}`);
+  }
+
+  /** The job of each case, and how many lines the shared server had logged before it. */
+  const runs: Record<string, Awaited<ReturnType<typeof repoJob>> & { from: number; hash: string }> = {};
+
+  for (const [server, version] of [
+    ['answers', '1.0.0'],
+    ['does not answer', '2.0.0'],
+  ] as const)
+    test(`where the trusted server ${server}, the job publishes what it built, and nothing of the shared cache`, async () => {
+      const repo = `my-libs-${version.replaceAll('.', '-')}`;
+      const origin = await packageRepo(repo, {}, { version, pending: false });
+      // The development machine's pass of test, which wrote my-lib's build to the shared cache too.
+      const dev = await machine(origin, repo);
+      await sh('mise', ['run', 'test'], dev, { PLX_TURBO_SHARED: shared, PLX_TURBO_SHARED_TOKEN: TOKENS.shared });
+      // The hash of my-lib's build as the job has it: Turbo's, in a checkout of the commit, in a job.
+      await sh('mise', ['exec', '--', 'sh', '-c', 'turbo run build --filter=@acme/my-lib --dry=json > dry.json'], dev, {
+        GITHUB_ACTIONS: 'true',
+        CI: 'true',
+      });
+      const tasks: { taskId: string; hash: string }[] = JSON.parse(readFileSync(join(dev, 'dry.json'), 'utf8')).tasks;
+      const hash = tasks.find((task) => task.taskId === '@acme/my-lib#build')?.hash ?? '';
+      assert.match(hash, /^[0-9a-f]{16}$/);
+      await poison(hash, repo, {
+        'packages/my-lib/.turbo/turbo-build.log': '> node build.js\n',
+        'packages/my-lib/dist/index.js': 'export const answer = 41;\n',
+        'packages/my-lib/dist/stale.js': 'export const stale = true;\n',
+      });
+
+      const from = sharedLog.length;
+      const run = await repoJob(origin, 'on_push', 'main', {
+        repo,
+        env: {
+          PLX_TURBO_SHARED: shared,
+          PLX_TURBO_SHARED_TOKEN: TOKENS.shared,
+          PLX_TURBO_TRUSTED: server === 'answers' ? trusted : `http://127.0.0.1:${await freePort()}`,
+          PLX_TURBO_TRUSTED_TOKEN: TOKENS.trusted,
+        },
+      });
+      assert.ok(run.ok, failure(run));
+      runs[server] = { ...run, from, hash };
+      assert.equal(run.handed.PLX_TURBO_TRUSTED, server === 'answers' ? undefined : 'local');
+      assert.match(`${of(run, 'mise run test').output}${of(run, 'mise run build').output}`, new RegExp(hash));
+      assert.equal(of(run, CHANGESETS).conclusion, 'success');
+      assert.deepEqual(await distOf('@acme/my-lib', version), { 'index.js': 'export const answer = 42;\n' });
+      assert.deepEqual(await distOf('@acme/my-cli', version), { 'index.js': 'export const doubled = 84;\n' });
+    });
 });
