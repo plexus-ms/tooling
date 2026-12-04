@@ -1,7 +1,9 @@
 // Templates as an earlier Plexus version bundled them, the old side of the
 // tests that take a repo through `plx update` across a change of the
-// templates (@plexus-ms/dev's ship.integration.test.ts). Not shipped (excluded
-// in tsconfig). Two archives:
+// templates (@plexus-ms/dev's ship.integration.test.ts, sync.test.ts,
+// repoOperations.test.ts) and of the test that holds an app repo's render to
+// an earlier one (packageRepoPipeline.test.ts). Not shipped (excluded in
+// tsconfig). Four archives:
 //
 //   0.132.0  the two repo templates of the last version before the files of
 //            PLX-Updates moved into a template of their own, `updates`
@@ -10,6 +12,9 @@
 //            pipeline, and whose templates knew the strategy `hybrid`
 //   0.135.0  repo-operations of the last version whose ci/backend.tf was a
 //            plain file and not a template
+//   0.136.0  repo-turbo of the last version whose package repos called the
+//            reusable workflows of tooling, and whose app repo's pipeline
+//            every later render of an app repo keeps
 //
 // Each holds those directories of the commit the version is tagged on, made in
 // this repository with
@@ -20,6 +25,8 @@
 //     0.134.1 templates/repo-turbo templates/repo-operations templates/updates
 //   git archive --format=tar.gz -o packages/lib/src/testing/templates-0.135.0.tar.gz \
 //     0.135.0 templates/repo-operations
+//   git archive --format=tar.gz -o packages/lib/src/testing/templates-0.136.0.tar.gz \
+//     0.136.0 templates/repo-turbo
 //
 // which makes the same bytes again with the same git; `gunzip -c` of it piped
 // to `git get-tar-commit-id` names the commit. It is an archive and not a tree
@@ -43,6 +50,9 @@ export const REUSED = '0.134.1';
 
 /** The version of the archive of the last operations template whose backend.tf was a plain file. */
 export const PLAIN_BACKEND = '0.135.0';
+
+/** The version of the archive of the app repo's pipeline that the workflows of package repos, rendered in full, leave as it was. */
+export const APP_PIPELINE = '0.136.0';
 
 /** The version of this workspace's packages, which is the Plexus version the templates of this checkout render at. */
 export const CURRENT: string = (createRequire(import.meta.url)('../../package.json') as { version: string }).version;

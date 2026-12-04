@@ -491,24 +491,6 @@ test('no workflow template and no workflow of this repo names verify, as a phase
     assert.doesNotMatch(readFileSync(join(WORKFLOWS, name), 'utf8'), /verify/i, name);
 });
 
-/** The reusable workflow a job calls, by its file name, without the ref. */
-const called = (job: Job | undefined): string => /\.github\/workflows\/([^@]+)@/.exec(job?.uses ?? '')?.[1] ?? '';
-
-test('a package repo’s on_pr is test and the changeset guard, its on_push test then publish', async () => {
-  const result = await renderBundled(['repo-turbo'], { tenant: 'acme', publishes_packages: true });
-  const jobs = (name: string) => (parse(textOf(result, `.github/workflows/${name}.yml`)) as Workflow).jobs;
-  const pr = jobs('on_pr');
-  assert.equal(called(pr.test), '_check.yml');
-  assert.equal(pr.test?.with?.tasks, 'test');
-  // The guard installs the workspace, the repo's own code: a repo slot.
-  assert.equal(pr['changeset-status']?.['runs-on'], runner('github', 'ci-repo'));
-  const push = jobs('on_push');
-  assert.deepEqual(Object.keys(push), ['test', 'publish']);
-  assert.equal(called(push.test), '_check.yml');
-  assert.equal(called(push.publish), '_publish-package.yml');
-  assert.deepEqual(needsOf(push.publish), ['test']);
-});
-
 /** The reusable workflows, by the slot their job asks for: a repo slot where it runs the repo's own code. */
 const LABELS: Record<string, string> = {
   '_check.yml': 'ci-repo',
@@ -584,13 +566,13 @@ function contractOf(name: string): {
   };
 }
 
-test('every caller a template renders passes what the reusable workflow declares, and everything it requires', () => {
-  let callers = 0;
+test('every caller a template renders passes what the reusable workflow declares, and everything it requires; the update’s and the housekeeping’s are the callers left', () => {
+  const callers = new Set<string>();
   for (const { path, text } of renderedWorkflows()) {
     for (const [name, job] of Object.entries((parse(text) as Workflow).jobs)) {
       const workflow = /^plexus-ms\/tooling\/\.github\/workflows\/([^@]+)@/.exec(job.uses ?? '')?.[1];
       if (!workflow) continue;
-      callers++;
+      callers.add(`${path} calls ${workflow}`);
       const where = `${path} job ${name} calls ${workflow}:\n${text}`;
       const contract = contractOf(workflow);
       const passed = Object.keys(job.with ?? {});
@@ -620,5 +602,8 @@ test('every caller a template renders passes what the reusable workflow declares
         assert.deepEqual(contract.requiredSecrets, [], `${where} without a secret it requires`);
     }
   }
-  assert.ok(callers > 10, `${callers} callers read`);
+  assert.deepEqual([...callers].sort(), [
+    '.github/workflows/housekeeping.yml calls _housekeeping.yml',
+    '.github/workflows/plx-update.yml calls _plx-update.yml',
+  ]);
 });

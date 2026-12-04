@@ -1,7 +1,7 @@
 {% if publishes_packages %}{% raw %}name: on_push
 
-# Generated from plexus-ms/tooling, templates/repo-turbo: edit the template, never this file.
-# A package repo's trunk mount, the test job then publish; started by hand on a branch, snapshot versions of it (§ 5 PLX-Delivery).
+# Generated from templates/repo-turbo of @plexus-ms/cli: edit the template, never this file.
+# On a push to main: the job repo runs test and build, then changesets/action versions or publishes; started by hand with a dist-tag, a snapshot.
 
 on:
   push:
@@ -26,20 +26,42 @@ permissions:
 {%- endif %}{% raw %}
 
 jobs:
-  test:
-    uses: plexus-ms/tooling/.github/workflows/_check.yml@{% endraw %}{{ _plexus_version }}{% raw %}
-    with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}' }}
-      tasks: test{% endraw %}{% if private_packages_scope %}
-      private-packages: true{% endif %}{% raw %}
-
-  publish:
-    needs: test
-    uses: plexus-ms/tooling/.github/workflows/_publish-package.yml@{% endraw %}{{ _plexus_version }}{% raw %}
-    with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}' }}
-      registry: {% endraw %}{{ package_registry }}{% raw %}
-      snapshot: ${{ inputs.snapshot }}
+  repo:
+    runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-repo' }}
+    # A run waits for the one before it and is never cancelled, so that the publish never runs twice at once.
+    concurrency:
+      group: publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: ${{ runner.environment == 'github-hosted' }}
+      - id: setup
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: plx-ci setup repo --publishes {% endraw %}{{ package_registry }}{% if private_packages_scope %} --private-packages{% endif %}{% raw %}
+      - run: mise run test
+      - run: mise run build
+      # The version script versions the packages for the "Version Packages" pull request; once that is merged, the
+      # publish script publishes what build built, and the action tags and releases each package it published.
+      - if: ${{ inputs.snapshot == '' }}
+        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        with:
+          version-script: pnpm exec changeset version
+          publish-script: mise run publish
+          commit-message: "chore: version packages"
+          pr-title: Version Packages
+      # A snapshot leaves the trunk alone: the versions it writes (0.0.0-<tag>-<timestamp>) are published under the
+      # dist-tag and never committed or tagged.
+      - if: ${{ inputs.snapshot != '' }}
+        env:
+          SNAPSHOT: ${{ inputs.snapshot }}
+        run: pnpm exec changeset version --snapshot "$SNAPSHOT"
+      - if: ${{ inputs.snapshot != '' }}
+        env:
+          SNAPSHOT: ${{ inputs.snapshot }}
+        run: pnpm exec changeset publish --tag "$SNAPSHOT" --no-git-tag
 {% endraw %}{% else %}{% raw %}name: on_push
 
 # Generated from templates/repo-turbo of @plexus-ms/cli: edit the template, never this file.

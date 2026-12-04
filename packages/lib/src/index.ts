@@ -20,6 +20,7 @@ export {
   type Changeset,
   type ChangesetInput,
   changesetPath,
+  commitChangeset,
   type DependencyChange,
   type Manifest,
   parseCatalogs,

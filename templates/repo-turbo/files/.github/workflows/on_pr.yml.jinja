@@ -1,7 +1,7 @@
 {% if publishes_packages %}{% raw %}name: on_pr
 
-# Generated from plexus-ms/tooling, templates/repo-turbo: edit the template, never this file.
-# A package repo's pull-request mount, the test job and the changeset guard (§ 5 PLX-Delivery).
+# Generated from templates/repo-turbo of @plexus-ms/cli: edit the template, never this file.
+# On a pull request: the job repo runs test, the guard asks for a changeset, and on the bot's the job changeset commits the one its bump owes; a newer push cancels them.
 
 on:
   pull_request:
@@ -15,12 +15,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    uses: plexus-ms/tooling/.github/workflows/_check.yml@{% endraw %}{{ _plexus_version }}{% raw %}
-    with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}' }}
-      tasks: test{% endraw %}{% if private_packages_scope %}
-      private-packages: true{% endif %}{% raw %}
+  repo:
+    runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-repo' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: ${{ runner.environment == 'github-hosted' }}
+      - id: setup
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: plx-ci setup repo --publishes {% endraw %}{{ package_registry }}{% if private_packages_scope %} --private-packages{% endif %}{% raw %}
+      - run: mise run test
 
   changeset-status:
 {% endraw %}{% if 'updates' in _templates %}{% raw %}    # `changeset version` consumed the release branch's changesets, and the bot's branches get theirs from the
@@ -36,24 +42,34 @@ jobs:
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           cache: ${{ runner.environment == 'github-hosted' }}{% endraw %}{% if private_packages_scope %}{% raw %}
-      - name: Log in to the forge's package registry
-        env:
+      - env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          printf '//npm.pkg.github.com/:_authToken=%s\n' "$GITHUB_TOKEN" > "$RUNNER_TEMP/npmrc"
-          echo "NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/npmrc" >> "$GITHUB_ENV"{% endraw %}{% endif %}{% raw %}
+        run: plx-ci setup repo --publishes {% endraw %}{{ package_registry }} --private-packages{% raw %}{% endraw %}{% endif %}{% raw %}
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec changeset status --since=origin/main
 {% endraw %}{% if 'updates' in _templates %}{% raw %}
   changeset:
     if: ${{ startsWith(github.head_ref, 'renovate/') }}
-    uses: plexus-ms/tooling/.github/workflows/_changeset.yml@{% endraw %}{{ _plexus_version }}{% raw %}
-    with:
-      gh-client-id: ${{ vars.GH_CLIENT_ID }}
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}' }}
-    secrets:
-      gh-private-key: ${{ secrets.GH_PRIVATE_KEY }}
-      op-service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+    runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-repo' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: ${{ runner.environment == 'github-hosted' }}
+      - id: setup
+        env:
+          GH_CLIENT_ID: ${{ vars.GH_CLIENT_ID }}
+          GH_PRIVATE_KEY: ${{ secrets.GH_PRIVATE_KEY }}
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+        run: plx-ci setup changeset
+      # The bot's branch again, its pushes the App's: a push with the workflow's own token would start no run on the new
+      # head, whose checks a ruleset may require.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.head_ref }}
+          fetch-depth: 0
+          token: ${{ steps.setup.outputs.app-token }}
+      - run: plx changeset --commit
 {% endraw %}{% endif %}{% else %}{% raw %}name: on_pr
 
 # Generated from templates/repo-turbo of @plexus-ms/cli: edit the template, never this file.
