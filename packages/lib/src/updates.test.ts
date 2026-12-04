@@ -66,7 +66,7 @@ test('it reads the CI strategy and the strategy the jobs run under, which it nee
     [],
   );
   const byom = await beside('repo-turbo', { ci_strategy: 'byom' });
-  assert.match(textOf(byom, '.github/workflows/plx-update.yml'), /strategy: \$\{\{ vars\.CI_STRATEGY \|\| 'byom' \}\}/);
+  assert.match(textOf(byom, '.github/workflows/plx-update.yml'), /\(vars\.CI_STRATEGY \|\| 'byom'\) == 'github'/);
 });
 
 test('what a repo publishes is read where a template asks it, and is nothing where none does', async () => {
@@ -106,7 +106,7 @@ test('its workflow says it is generated from the updates template', async () => 
       [
         [
           '.github/workflows/plx-update.yml',
-          '# Generated from plexus-ms/tooling, templates/updates: edit the template, never this file.',
+          '# Generated from templates/updates of @plexus-ms/cli: edit the template, never this file.',
         ],
       ],
       repo,
