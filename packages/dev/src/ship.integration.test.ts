@@ -504,6 +504,10 @@ function fixture(name: string, kind: 'engine' | 'uncrossed' = 'engine'): void {
     join(tplat, '.github/workflows/housekeeping.yml'),
     `jobs:\n  housekeeping:\n    uses: ${TOOLING_REF}_housekeeping.yml@0.1.0\n`,
   );
+  put(
+    join(tplat, '.github/workflows/sweep.yaml'),
+    `jobs:\n  sweep:\n    uses: ${TOOLING_REF}_housekeeping.yml@0.1.0\n`,
+  );
   put(join(tplat, 'template-owned.txt'), 'generated\n');
   commit(tplat, 'initial');
   withOrigin(tplat, 'acme-platform');
@@ -851,6 +855,11 @@ test('update --recursive: every repo under the directory takes the version in a 
     onVersion('acme-platform', '0.2.0', '.github/workflows/housekeeping.yml'),
     /_housekeeping\.yml@0\.2\.0/,
     'the sweep’s ref moves',
+  );
+  assert.match(
+    onVersion('acme-platform', '0.2.0', '.github/workflows/sweep.yaml'),
+    /_housekeeping\.yml@0\.2\.0/,
+    'in a file ending .yaml as in one ending .yml',
   );
   assert.equal(git(remote('acme-web'), 'log', '-1', '--format=%s', 'plexus/0.2.0'), 'chore: Plexus 0.2.0');
   assert.equal(
