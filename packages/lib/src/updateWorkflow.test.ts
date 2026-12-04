@@ -51,7 +51,7 @@ test('in every kind of repo it is one job, rendered in full: no reusable workflo
     const { text, workflow } = await rendered(kind, {}, '7.7.7');
     assert.deepEqual(Object.keys(workflow.jobs), ['update'], kind);
     assert.equal(workflow.jobs.update?.uses, undefined, kind);
-    assert.doesNotMatch(text, /plexus-ms\/tooling|_plx-update|7\.7\.7/, kind);
+    assert.doesNotMatch(text, /plexus-ms\/tooling|7\.7\.7/, kind);
     assert.match(
       text,
       /^# Generated from templates\/updates of @plexus-ms\/cli: edit the template, never this file\.$/m,

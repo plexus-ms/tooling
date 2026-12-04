@@ -603,10 +603,10 @@ test('a package repo’s job repo is handed no secret, since it reads none', asy
   }
 });
 
-test('_check.yml starts no cache server, and this repo has no step that would', () => {
+test('this repo’s test workflow starts no cache server, and this repo has no step that would', () => {
   const workflows = join(import.meta.dirname, '..', '..', '..', '.github');
-  const workflow = parse(readFileSync(join(workflows, 'workflows', '_check.yml'), 'utf8'));
-  const steps: { uses?: string }[] = workflow.jobs.check.steps;
+  const workflow = parse(readFileSync(join(workflows, 'workflows', 'test.yml'), 'utf8'));
+  const steps: { uses?: string }[] = workflow.jobs.test.steps;
   assert.deepEqual(
     steps.filter((step) => step.uses?.includes('turbo-cache')),
     [],

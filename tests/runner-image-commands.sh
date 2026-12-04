@@ -10,7 +10,7 @@
 #   base          the FROM image, node's slim Debian: node with npm, npx and
 #                 corepack, and Debian's essential packages
 #
-# It holds the steps of the reusable workflows (.github/workflows/_*.yml)
+# It holds the steps of the reusable workflow (.github/workflows/_housekeeping.yml)
 # that run off the forge's runners, the composite actions under
 # .github/actions with their scripts, the image's ci-mise-install, the JS
 # actions those steps use (git for actions/checkout and changesets/action, op

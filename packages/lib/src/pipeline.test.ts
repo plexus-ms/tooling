@@ -1,8 +1,9 @@
 // The pipeline of a repo from repo-turbo as its workflows run it (§§ 1 and 2
 // PLX-Delivery): an app repo's three workflows, rendered in full, each with the
 // job repo, the repo's verbs in one checkout, and on a push to an environment
-// branch the job deploy after it; and the reusable workflows of this repo,
-// which the workflows of package and operations repos call. No machine here
+// branch the job deploy after it; the one reusable workflow of this repo left,
+// the housekeeping's, which an operations repo's workflow calls; and this
+// repo's own test.yml, in full. No machine here
 // runs a workflow: actionlint checks every rendered workflow, and
 // newborns/pipeline.test.ts runs a newborn app repo through the steps of its
 // job repo as its on_push.yml lists them.
@@ -493,16 +494,10 @@ test('no workflow template and no workflow of this repo names verify, as a phase
 
 /** The reusable workflows, by the slot their job asks for: a repo slot where it runs the repo's own code. */
 const LABELS: Record<string, string> = {
-  '_check.yml': 'ci-repo',
-  '_publish-package.yml': 'ci-repo',
-  '_plx-update.yml': 'ci-repo',
-  '_changeset.yml': 'ci-repo',
-  '_deploy-targets.yml': 'ci-delivery',
-  '_deploy.yml': 'ci-delivery',
   '_housekeeping.yml': 'ci-delivery',
 };
 
-test('the workflows of this repo are its own three and the seven reusable ones package and operations repos call', () => {
+test('the workflows of this repo are its own three and the one reusable workflow an operations repo calls', () => {
   assert.deepEqual(
     readdirSync(WORKFLOWS).sort(),
     [...Object.keys(LABELS), 'release.yml', 'runner-image.yml', 'test.yml'].sort(),
@@ -524,14 +519,52 @@ test('each reusable workflow takes github or byom and asks for the forge’s run
   }
 });
 
-test('no reusable workflow takes a size or tooling of a ref, and _check.yml takes no secret', () => {
+test('no reusable workflow takes a size or tooling of a ref', () => {
   for (const name of Object.keys(LABELS)) {
     const inputs = Object.keys(reusable(name).on.workflow_call.inputs ?? {});
     for (const gone of ['size', 'tooling-ref']) assert.ok(!inputs.includes(gone), `${name} takes ${gone}`);
   }
-  const check = reusable('_check.yml').on.workflow_call;
-  assert.deepEqual(Object.keys(check.inputs ?? {}), ['strategy', 'tasks', 'private-packages']);
-  assert.equal(check.secrets, undefined);
+});
+
+test('the test of this repo is one job in full: checkout, mise, test, and on a pull request e2e, each action pinned as the templates pin it', async () => {
+  const text = readFileSync(join(WORKFLOWS, 'test.yml'), 'utf8');
+  const workflow = parse(text) as Workflow;
+  assert.deepEqual(Object.keys(workflow.on), ['push', 'pull_request']);
+  assert.deepEqual(workflow.permissions, { contents: 'read' });
+  assert.deepEqual(workflow.concurrency, { group: 'test-${{ github.ref }}', 'cancel-in-progress': true });
+  assert.deepEqual(Object.keys(workflow.jobs), ['test']);
+  const job = workflow.jobs.test;
+  assert.equal(job?.uses, undefined, 'no reusable workflow');
+  assert.equal(job?.['runs-on'], 'ubuntu-latest');
+  const steps = job?.steps ?? [];
+  assert.deepEqual(steps.map(what), ['actions/checkout', 'jdx/mise-action', 'mise run test', 'mise run e2e']);
+  assert.deepEqual(
+    steps.map((step) => step.if),
+    [undefined, undefined, undefined, "github.event_name == 'pull_request'"],
+    'the event is the one condition, on the step',
+  );
+  const { on_pr } = await appRepo();
+  const pinned = (steps_: Step[]) => steps_.filter((s) => s.uses).map((s) => s.uses);
+  assert.deepEqual(
+    pinned(steps),
+    pinned(on_pr.workflow.jobs.repo?.steps ?? []).filter((uses) => !uses?.startsWith('actions/upload')),
+  );
+  for (const step of steps) assert.doesNotMatch(step.run ?? '', /\$\{\{|&&|\|\||;|\bfor\b|\bif\b/, what(step));
+});
+
+test('no file under templates renders a uses of plexus-ms/tooling but the housekeeping’s', async () => {
+  for (const { path, text } of renderedWorkflows())
+    for (const [, uses = ''] of text.matchAll(/^\s*(?:- )?uses: (.*)$/gm))
+      if (/plexus-ms\/tooling/.test(uses))
+        assert.match(uses, /^plexus-ms\/tooling\/\.github\/workflows\/_housekeeping\.yml@\S+$/, `${path}: ${uses}`);
+  const wanted = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? wanted(join(dir, e.name)) : [join(dir, e.name)],
+    );
+  for (const file of wanted(templatesRoot()))
+    for (const [, uses = ''] of readFileSync(file, 'utf8').matchAll(/^\s*(?:- )?uses: (.*)$/gm))
+      if (/plexus-ms\/tooling/.test(uses))
+        assert.match(uses, /^plexus-ms\/tooling\/\.github\/workflows\/_housekeeping\.yml@/, `${file}: ${uses}`);
 });
 
 test('the sweep runs wherever the operations repo mounts it, under either strategy', () => {
