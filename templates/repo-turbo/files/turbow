@@ -1,13 +1,20 @@
 #!/bin/sh
 # Generated from plexus-ms/tooling, templates/repo-turbo.
-# Turbo with the remote cache its verb may use, as the tasks call it: ./turbow <shared|trusted> <turbo arguments>.
+# Turbo with the remote cache its verb may use, as the tasks call it: ./turbow <cache> <turbo arguments> (below).
 set -eu
 
 cache=${1:-}
 case $cache in
   shared | trusted) shift ;;
+  shared+builds)
+    shift
+    if [ "${1:-}" != run ] || [ -z "${2:-}" ]; then
+      echo "usage: ./turbow shared+builds run <task> <turbo arguments>" >&2
+      exit 2
+    fi
+    ;;
   *)
-    echo "usage: ./turbow <shared|trusted> <turbo arguments>" >&2
+    echo "usage: ./turbow <shared|trusted|shared+builds> <turbo arguments>" >&2
     exit 2
     ;;
 esac
@@ -18,7 +25,8 @@ unset TURBO_API TURBO_TEAM TURBO_TEAMID TURBO_TOKEN TURBO_LOGIN TURBO_CACHE TURB
   TURBO_REMOTE_CACHE_TIMEOUT TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT TURBO_REMOTE_CACHE_READ_ONLY TURBO_PREFLIGHT \
   TURBO_REMOTE_ONLY
 
-# Which server (§ 8 PLX-Delivery): check and test call turbow with `shared`, build, e2e and publish with `trusted`.
+# Which server (§ 8 PLX-Delivery): check and test call turbow with `shared`, a package repo's with `shared+builds`
+# (below), build, e2e and publish with `trusted`.
 # In a job of the forge (GITHUB_ACTIONS=true, which the forge's runner sets and CI alone does not), a trusted verb uses
 # the trusted server and no local cache, and a shared verb the shared server. Outside a job every verb uses the shared
 # server: no machine but CI holds the trusted token.
@@ -28,87 +36,145 @@ unset TURBO_API TURBO_TEAM TURBO_TEAMID TURBO_TOKEN TURBO_LOGIN TURBO_CACHE TURB
 # PLX_TURBO_CACHE_HOST is the answer turbo_cache_host, which mise sets from mise.toml. A slot of a runner host names its
 # own host's servers in PLX_TURBO_SHARED and PLX_TURBO_TRUSTED, which come first. An empty variable names nothing.
 # In a job, PLX_TURBO_TRUSTED=local is plx-ci setup's word that the job reaches no trusted server that answers: build,
-# e2e and publish then share the local cache of the job's checkout and need no token, so that the step build builds
-# each app once and e2e and publish replay that build, which the image is made from. Every build and e2e in that cache
-# is the job's own: what the shared verbs put there before, from the shared bucket too, is an app repo's check and
-# test, verdicts that build nothing and leave no files (§ 8 PLX-Delivery). Only an app repo's job runs setup.
+# e2e and publish then share the local cache of the job's checkout and need no token, so that each build runs once in
+# the job and every later run replays it: e2e and publish an app's, which the image is made from, and the step build a
+# package's that check and test read.
+#
+# In a job no build is restored from the shared server, which development machines write, so every build in the job's
+# checkout and its local cache is the job's own or the trusted server's. In an app repo check and test read no build:
+# they depend on the transit of their project, so what the shared server puts into the checkout is their verdicts, and
+# no files. In a package repo they read builds, those of the packages they import (^build) and any a turbo.json adds,
+# and call turbow as `./turbow shared+builds run <task> ...`; outside a job that is `shared`. In a job, Turbo's dry run
+# of the task, which asks no cache, names every task build its run holds, whatever edge leads there; turbow runs
+# exactly those against the trusted server with the job's local cache, or that cache alone where no trusted server
+# answers, then the task against the shared server, which finds each build in the local cache, read first: Turbo asks
+# the shared server for no build and writes none there. Without node to read the dry run with, the task runs without a
+# remote cache. The guarantee holds for the tasks named build: a check or test that reads the outputs of a task by
+# another name is outside it.
+# In a job, task by task, each read and written where it says:
+#
+#   app repo      check, test        the shared server and the local cache: verdicts
+#                 build, e2e         the trusted server; where none answers, the local cache
+#                 publish            never cached; the build it waits for, as build
+#   package repo  the builds check   the trusted server and the local cache; where none answers, the local cache; in a
+#                 and test read      run of their own, ahead of the task's
+#                 check, test        the shared server and the local cache: verdicts; their builds, from the local cache
+#                 build, e2e         the trusted server; where none answers, the local cache
+#
+# A package repo's publish is changeset publish, which runs no Turbo.
 #
 # It runs without a remote cache, and says why in one line, where no server is named, where the shared token is
 # missing, where no node is on PATH to ask the server with, where the server refuses the token or does not answer
 # within two seconds, and where origin names no team.
 # In a job, a trusted server named without the trusted token fails the verb in one line instead.
 host=${PLX_TURBO_CACHE_HOST:-}
-if [ "${GITHUB_ACTIONS:-}" = true ] && [ "$cache" = trusted ]; then
-  from=trusted server=${PLX_TURBO_TRUSTED:-${host:+http://$host:8586}} token=${PLX_TURBO_TRUSTED_TOKEN:-}
-  with=remote:rw without=remote:rw
-else
-  from=shared server=${PLX_TURBO_SHARED:-${host:+http://$host:8585}} token=${PLX_TURBO_SHARED_TOKEN:-}
-  with=local:rw,remote:rw without=local:rw
-fi
+job=
+if [ "${GITHUB_ACTIONS:-}" = true ]; then job=true; fi
 
-reason=
-if [ -z "$server" ]; then
-  reason="the repo names no cache host (turbo_cache_host), and the environment no $from server"
-elif [ "$from" = trusted ] && [ "$server" = local ]; then
-  reason="plx-ci setup found no trusted server that answers, so build, e2e and publish share the job's local cache"
-  without=local:rw
-elif [ -z "$token" ] && [ "$from" = trusted ]; then
-  echo "turbow: in a job of the forge, build, e2e and publish need a token for the trusted remote cache at $server, and this job has none (PLX_TURBO_TRUSTED_TOKEN is unset)" >&2
-  exit 1
-elif [ -z "$token" ]; then
-  reason="no token for the shared remote cache at $server (PLX_TURBO_SHARED_TOKEN is unset)"
-elif ! command -v node >/dev/null 2>&1; then
-  reason="no node on PATH to ask the $from remote cache at $server with"
-else
-  # The request Turbo makes first, with the token: 200 is a server to use.
-  status=$(TOKEN=$token node -e '
-    fetch(process.argv[1], {
-      headers: { Authorization: "Bearer " + process.env.TOKEN },
-      signal: AbortSignal.timeout(2000),
-    }).then(
-      (answer) => console.log(answer.status),
-      () => console.log(0),
-    );' "$server/v8/artifacts/status")
-  case $status in
-    200) ;;
-    401) reason="the $from remote cache at $server refuses the token" ;;
-    *) reason="nothing answers at $server" ;;
-  esac
-fi
-
-# The team keeps the repos of a tenant apart in a bucket: owner-repo, the last two names of the path of origin's URL
-# (a nested group keeps its last two), in lower case, without .git, every character but [a-z0-9._-] a dash.
-if [ -z "$reason" ]; then
-  if url=$(git remote get-url origin 2>/dev/null); then
-    path=$(printf '%s' "$url" | LC_ALL=C tr '[:upper:]' '[:lower:]')
-    case $path in
-      *://*)
-        path=${path#*://}
-        path=${path#*/}
-        ;;
-      *) case ${path%%/*} in *:*) path=${path#*:} ;; esac ;;
-    esac
-    path=${path%/}
-    path=${path%.git}
-    case $path in
-      */*)
-        rest=${path%/*}
-        team=$(printf '%s-%s' "${rest##*/}" "${path##*/}" | LC_ALL=C sed 's/[^a-z0-9._-]/-/g')
-        ;;
-      *) reason="origin's URL names no owner to name the team with ($url)" ;;
-    esac
+# Sets the remote cache of Turbo's next run to that of $1, shared, trusted, or builds (the trusted server with the
+# local cache, for the builds that check and test read), and says which in one line.
+use() {
+  if [ -n "$job" ] && [ "$1" != shared ]; then
+    from=trusted server=${PLX_TURBO_TRUSTED:-${host:+http://$host:8586}} token=${PLX_TURBO_TRUSTED_TOKEN:-}
+    if [ "$1" = trusted ]; then
+      with=remote:rw without=remote:rw what="build, e2e and publish"
+    else
+      with=local:rw,remote:rw without=local:rw what="the builds that check and test read"
+    fi
   else
-    reason="the checkout has no origin to name its team"
+    from=shared server=${PLX_TURBO_SHARED:-${host:+http://$host:8585}} token=${PLX_TURBO_SHARED_TOKEN:-}
+    with=local:rw,remote:rw without=local:rw
   fi
-fi
 
-if [ -n "$reason" ]; then
-  echo "turbow: without a remote cache: $reason" >&2
-  # Told to Turbo too: a login and a linked repo would otherwise send the artifacts there.
-  export TURBO_API='' TURBO_TEAM='' TURBO_TEAMID='' TURBO_TOKEN='' TURBO_CACHE="$without"
-else
-  echo "turbow: the $from remote cache at $server, team $team" >&2
-  # No team id: a linked repo's (.turbo/config.json) would otherwise reach the server beside the team.
-  export TURBO_API="$server" TURBO_TEAM="$team" TURBO_TEAMID='' TURBO_TOKEN="$token" TURBO_CACHE="$with"
+  reason=
+  if [ -z "$server" ]; then
+    reason="the repo names no cache host (turbo_cache_host), and the environment no $from server"
+  elif [ "$from" = trusted ] && [ "$server" = local ]; then
+    reason="plx-ci setup found no trusted server that answers, so $what share the job's local cache"
+    without=local:rw
+  elif [ -z "$token" ] && [ "$from" = trusted ]; then
+    echo "turbow: in a job of the forge, $what need a token for the trusted remote cache at $server, and this job has none (PLX_TURBO_TRUSTED_TOKEN is unset)" >&2
+    exit 1
+  elif [ -z "$token" ]; then
+    reason="no token for the shared remote cache at $server (PLX_TURBO_SHARED_TOKEN is unset)"
+  elif ! command -v node >/dev/null 2>&1; then
+    reason="no node on PATH to ask the $from remote cache at $server with"
+  else
+    # The request Turbo makes first, with the token: 200 is a server to use.
+    status=$(TOKEN=$token node -e '
+      fetch(process.argv[1], {
+        headers: { Authorization: "Bearer " + process.env.TOKEN },
+        signal: AbortSignal.timeout(2000),
+      }).then(
+        (answer) => console.log(answer.status),
+        () => console.log(0),
+      );' "$server/v8/artifacts/status")
+    case $status in
+      200) ;;
+      401) reason="the $from remote cache at $server refuses the token" ;;
+      *) reason="nothing answers at $server" ;;
+    esac
+  fi
+
+  # The team keeps the repos of a tenant apart in a bucket: owner-repo, the last two names of the path of origin's URL
+  # (a nested group keeps its last two), in lower case, without .git, every character but [a-z0-9._-] a dash.
+  if [ -z "$reason" ]; then
+    if url=$(git remote get-url origin 2>/dev/null); then
+      path=$(printf '%s' "$url" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+      case $path in
+        *://*)
+          path=${path#*://}
+          path=${path#*/}
+          ;;
+        *) case ${path%%/*} in *:*) path=${path#*:} ;; esac ;;
+      esac
+      path=${path%/}
+      path=${path%.git}
+      case $path in
+        */*)
+          rest=${path%/*}
+          team=$(printf '%s-%s' "${rest##*/}" "${path##*/}" | LC_ALL=C sed 's/[^a-z0-9._-]/-/g')
+          ;;
+        *) reason="origin's URL names no owner to name the team with ($url)" ;;
+      esac
+    else
+      reason="the checkout has no origin to name its team"
+    fi
+  fi
+
+  if [ -n "$reason" ]; then
+    echo "turbow: without a remote cache: $reason" >&2
+    # Told to Turbo too: a login and a linked repo would otherwise send the artifacts there.
+    export TURBO_API='' TURBO_TEAM='' TURBO_TEAMID='' TURBO_TOKEN='' TURBO_CACHE="$without"
+  else
+    echo "turbow: the $from remote cache at $server, team $team" >&2
+    # No team id: a linked repo's (.turbo/config.json) would otherwise reach the server beside the team.
+    export TURBO_API="$server" TURBO_TEAM="$team" TURBO_TEAMID='' TURBO_TOKEN="$token" TURBO_CACHE="$with"
+  fi
+}
+
+if [ "$cache" = shared+builds ]; then
+  task=$2
+  shift 2
+  if [ -n "$job" ] && command -v node >/dev/null 2>&1; then
+    graph=$(TURBO_API='' TURBO_TEAM='' TURBO_TEAMID='' TURBO_TOKEN='' TURBO_CACHE=local:r \
+      turbo run "$task" "$@" --dry=json)
+    builds=$(printf '%s' "$graph" | node -e '
+      const { tasks } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+      for (const { task, package: name } of tasks) if (task === "build") console.log(`--filter=${name}`);')
+    if [ -n "$builds" ]; then
+      use builds
+      # One filter a line, split on lines alone: a package's name holds no whitespace and no pattern.
+      set -f
+      IFS='
+'
+      turbo run build $builds
+      unset IFS
+      set +f
+    fi
+  fi
+  use shared
+  exec turbo run "$task" "$@"
 fi
+use "$cache"
 exec turbo "$@"

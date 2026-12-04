@@ -116,9 +116,9 @@
 //      trusted token, as turbow does. Where none is named, the forge runner
 //      did not join, or the server does not answer 200 within two seconds,
 //      the job gets the variable PLX_TURBO_TRUSTED=local, and turbow gives the
-//      three verbs the local cache of the job's checkout: the step build
-//      builds each app once, and e2e and publish replay that build, which the
-//      image is made from. Asked once, so that every step keeps one answer.
+//      runs that would use the trusted server the local cache of the job's
+//      checkout, so that each build runs once. Asked once, so that every step
+//      keeps one answer.
 //      Where the server answers, or is named without a token (which turbow
 //      fails the verb for), nothing is handed and turbow works as ever.
 //  10. Hand later steps what they need. As outputs of the step:

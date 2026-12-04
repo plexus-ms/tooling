@@ -105,7 +105,7 @@ run = '''
 {{ scoped("check") }}
 mise run lint
 plx doctor
-./turbow shared run check ${dir:+--filter="{./$dir}..."}
+./turbow shared{% if publishes_packages %}+builds{% endif %} run check ${dir:+--filter="{./$dir}..."}
 '''
 
 [tasks.test]
@@ -115,7 +115,7 @@ description = "Run check, then every test that lives beside the code; no built a
 run = '''
 {{ scoped("test") }}
 mise run check ${usage_name:+"$usage_name"}
-./turbow shared run test ${dir:+--filter="{./$dir}..."}
+./turbow shared{% if publishes_packages %}+builds{% endif %} run test ${dir:+--filter="{./$dir}..."}
 '''
 
 [tasks.e2e]
