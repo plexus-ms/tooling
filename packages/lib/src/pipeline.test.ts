@@ -566,13 +566,13 @@ function contractOf(name: string): {
   };
 }
 
-test('every caller a template renders passes what the reusable workflow declares, and everything it requires', () => {
-  let callers = 0;
+test('every caller a template renders passes what the reusable workflow declares, and everything it requires; the update’s and the housekeeping’s are the callers left', () => {
+  const callers = new Set<string>();
   for (const { path, text } of renderedWorkflows()) {
     for (const [name, job] of Object.entries((parse(text) as Workflow).jobs)) {
       const workflow = /^plexus-ms\/tooling\/\.github\/workflows\/([^@]+)@/.exec(job.uses ?? '')?.[1];
       if (!workflow) continue;
-      callers++;
+      callers.add(`${path} calls ${workflow}`);
       const where = `${path} job ${name} calls ${workflow}:\n${text}`;
       const contract = contractOf(workflow);
       const passed = Object.keys(job.with ?? {});
@@ -602,5 +602,8 @@ test('every caller a template renders passes what the reusable workflow declares
         assert.deepEqual(contract.requiredSecrets, [], `${where} without a secret it requires`);
     }
   }
-  assert.ok(callers > 10, `${callers} callers read`);
+  assert.deepEqual([...callers].sort(), [
+    '.github/workflows/housekeeping.yml calls _housekeeping.yml',
+    '.github/workflows/plx-update.yml calls _plx-update.yml',
+  ]);
 });
