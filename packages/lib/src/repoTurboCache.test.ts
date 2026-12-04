@@ -592,13 +592,13 @@ test('no workflow of a repo asks for the cache', async () => {
     }
 });
 
-test('a package repo’s test job hands _check.yml no secret, since it reads none', async () => {
+test('a package repo’s job repo is handed no secret, since it reads none', async () => {
   for (const private_packages_scope of ['', '@acme']) {
     const result = await render({ publishes_packages: true, private_packages_scope });
     for (const path of ['.github/workflows/on_pr.yml', '.github/workflows/on_push.yml']) {
-      const check = jobOf(textOf(result, path), 'test');
-      assert.match(check, /_check\.yml@/, path);
-      assert.doesNotMatch(check, /secrets/, path);
+      const repo = jobOf(textOf(result, path), 'repo');
+      assert.match(repo, /plx-ci setup repo/, path);
+      assert.doesNotMatch(repo, /secrets/, path);
     }
   }
 });
