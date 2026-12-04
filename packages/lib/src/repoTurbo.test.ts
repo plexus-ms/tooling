@@ -240,8 +240,8 @@ test('check is lint, then plx doctor, then the check of Turbo', async () => {
     const run = runOf(textOf(await render(answers), 'mise.toml'), 'check');
     const at = (needle: RegExp) => run.search(needle);
     assert.ok(at(/mise run lint/) >= 0 && at(/plx doctor/) > at(/mise run lint/), 'doctor after lint');
-    assert.ok(at(/turbow \w+ run check/) > at(/plx doctor/), 'turbo after doctor');
-    assert.doesNotMatch(run, /turbow \w+ run (test|build|e2e)/);
+    assert.ok(at(/turbow [\w+]+ run check/) > at(/plx doctor/), 'turbo after doctor');
+    assert.doesNotMatch(run, /turbow [\w+]+ run (test|build|e2e)/);
   }
 });
 
@@ -249,18 +249,18 @@ test('test runs check, then the test of Turbo, in a run of its own', async () =>
   for (const answers of SHAPES) {
     const run = runOf(textOf(await render(answers), 'mise.toml'), 'test');
     assert.ok(
-      run.search(/mise run check/) >= 0 && run.search(/turbow \w+ run test/) > run.search(/mise run check/),
+      run.search(/mise run check/) >= 0 && run.search(/turbow [\w+]+ run test/) > run.search(/mise run check/),
       run,
     );
-    assert.doesNotMatch(run, /turbow \w+ run (check|build|e2e)/);
+    assert.doesNotMatch(run, /turbow [\w+]+ run (check|build|e2e)/);
   }
 });
 
 test('e2e runs the e2e of Turbo alone: it neither tests nor checks', async () => {
   for (const answers of SHAPES) {
     const run = runOf(textOf(await render(answers), 'mise.toml'), 'e2e');
-    assert.match(run, /turbow \w+ run e2e/);
-    assert.doesNotMatch(run, /mise run (test|check)|turbow \w+ run (check|test|build)/);
+    assert.match(run, /turbow [\w+]+ run e2e/);
+    assert.doesNotMatch(run, /mise run (test|check)|turbow [\w+]+ run (check|test|build)/);
   }
 });
 
@@ -271,7 +271,7 @@ test('publish runs the publish of Turbo in an app repo, and changeset publish in
   assert.match(packages, /changeset publish/);
   assert.doesNotMatch(packages, /turbow/);
   for (const run of [app, packages])
-    assert.doesNotMatch(run, /mise run|turbow \w+ run (check|test|build|e2e)/, 'publish runs no other verb');
+    assert.doesNotMatch(run, /mise run|turbow [\w+]+ run (check|test|build|e2e)/, 'publish runs no other verb');
 });
 
 test('the dependsOn of the graph hold data dependencies only', async () => {
@@ -293,6 +293,9 @@ test('check and test wait for no build in an app repo, whose packages export the
   }
   assert.deepEqual(app.transit, { dependsOn: ['^transit'], inputs: app.test?.inputs }, 'of the transits it imports');
   assert.equal(packages.transit, undefined, 'a package repo has none');
+  // A task that runs nothing and depends on what check and test read, which turbow runs ahead of them in a job.
+  assert.deepEqual(packages.imports, { dependsOn: ['^build'] }, 'the builds a package’s check and test read');
+  assert.equal(app.imports, undefined, 'an app repo has none');
 });
 
 test('publish is never cached and waits for the build of its own project only, in an app repo', async () => {

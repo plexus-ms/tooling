@@ -163,10 +163,17 @@ function checkout(remote?: string): string {
   return dir;
 }
 
+interface Handed {
+  env: Record<string, string>;
+  args: string[];
+}
+
 interface Ran {
   status: number | null;
-  /** What the stub turbo was handed, or undefined when turbow never started it. */
-  turbo?: { env: Record<string, string>; args: string[] };
+  /** What the stub turbo was handed in each run, in their order. */
+  runs: Handed[];
+  /** What it was handed in the last run, or undefined when turbow never started it. */
+  turbo?: Handed;
   /** The lines turbow wrote itself. */
   said: string[];
 }
@@ -199,18 +206,16 @@ async function turbowIn(dir: string, cache: string, env: Record<string, string> 
   });
   const lines = ran.output.split('\n').filter(Boolean);
   const ours = (line: string) => /^turbo-(ran|env|arg)\b/.test(line);
-  const turbo = lines.includes('turbo-ran')
-    ? {
-        env: Object.fromEntries(
-          lines
-            .filter((line) => line.startsWith('turbo-env '))
-            .map((line) => line.slice('turbo-env '.length))
-            .map((pair) => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)]),
-        ),
-        args: lines.filter((line) => line.startsWith('turbo-arg ')).map((line) => line.slice('turbo-arg '.length)),
-      }
-    : undefined;
-  return { status: ran.status, turbo, said: lines.filter((line) => !ours(line)) };
+  const runs: Handed[] = [];
+  for (const line of lines.filter(ours)) {
+    if (line === 'turbo-ran') runs.push({ env: {}, args: [] });
+    const run = runs.at(-1) as Handed;
+    if (line.startsWith('turbo-env ')) {
+      const pair = line.slice('turbo-env '.length);
+      run.env[pair.slice(0, pair.indexOf('='))] = pair.slice(pair.indexOf('=') + 1);
+    } else if (line.startsWith('turbo-arg ')) run.args.push(line.slice('turbo-arg '.length));
+  }
+  return { status: ran.status, runs, turbo: runs.at(-1), said: lines.filter((line) => !ours(line)) };
 }
 
 const REMOTE = 'git@github.com:acme/web.git';
@@ -260,12 +265,13 @@ test('turbow is rendered in every repo, executable, beside mise.toml', async () 
   }
 });
 
-test('check and test reach Turbo through the shared cache, build, e2e and an app repo’s publish through the trusted one, dev through none', async () => {
+test('check and test reach Turbo through the shared cache, with the builds they read in a package repo, build, e2e and an app repo’s publish through the trusted one, dev through none', async () => {
   for (const answers of SHAPES) {
     const mise = textOf(await render(answers), 'mise.toml');
+    const shared = answers.publishes_packages ? 'shared\\+builds' : 'shared';
     for (const [verb, cache] of [
-      ['check', 'shared'],
-      ['test', 'shared'],
+      ['check', shared],
+      ['test', shared],
       ['build', 'trusted'],
       ['e2e', 'trusted'],
       // A package repo publishes with changesets, by no Turbo task.
@@ -524,11 +530,108 @@ test('turbow exits with Turbo’s status and hands it every argument as it was g
   assert.deepEqual((await turbowIn(dir, 'shared', {}, args)).turbo?.args, args);
 });
 
-test('a first argument other than shared or trusted is refused before anything runs', async () => {
+test('a first argument other than shared, trusted or shared+builds is refused before anything runs', async () => {
   const ran = await turbowIn(checkout(REMOTE), 'build', { ...HOST(), ...TOKENS });
   assert.equal(ran.status, 2);
   assert.equal(ran.turbo, undefined);
-  assert.match(ran.said.join('\n'), /usage: \.\/turbow <shared\|trusted> <turbo arguments>/);
+  assert.match(ran.said.join('\n'), /usage: \.\/turbow <shared\|trusted\|shared\+builds> <turbo arguments>/);
+});
+
+/** The arguments of the run that shared+builds makes ahead of the task in a job: the task imports, then the rest. */
+const IMPORTS = ['run', 'imports', ...ARGS.slice(2)];
+/** What Turbo gets for the shared server of the cache host. */
+const sharedOfHost = () => ({
+  TURBO_API: hostShared(),
+  TURBO_TEAM: 'acme-web',
+  TURBO_TEAMID: '',
+  TURBO_TOKEN: SHARED_TOKEN,
+  TURBO_CACHE: 'local:rw,remote:rw',
+});
+
+test('outside a job, CI set or not, shared+builds is shared: one run of the task, against the shared server, the builds it reads included', async () => {
+  const dir = checkout(REMOTE);
+  for (const ci of [{}, { CI: 'true' }]) {
+    const ran = await turbowIn(dir, 'shared+builds', { ...STRAY, ...ci, ...HOST(), ...TOKENS });
+    assert.equal(ran.status, 0, ran.said.join('\n'));
+    assert.deepEqual(ran.runs, [{ env: sharedOfHost(), args: ARGS }]);
+    assert.equal(ran.said.length, 1, ran.said.join('\n'));
+    assert.match(ran.said[0] ?? '', using('shared', hostShared()));
+  }
+});
+
+test('in a job, shared+builds runs imports against the trusted server with the local cache, then the task against the shared one, with the same arguments', async () => {
+  const dir = checkout(REMOTE);
+  const ran = await turbowIn(dir, 'shared+builds', { ...STRAY, ...JOB, ...HOST(), ...TOKENS });
+  assert.equal(ran.status, 0, ran.said.join('\n'));
+  assert.deepEqual(ran.runs, [
+    {
+      env: {
+        TURBO_API: hostTrusted(),
+        TURBO_TEAM: 'acme-web',
+        TURBO_TEAMID: '',
+        TURBO_TOKEN: TRUSTED_TOKEN,
+        TURBO_CACHE: 'local:rw,remote:rw',
+      },
+      args: IMPORTS,
+    },
+    { env: sharedOfHost(), args: ARGS },
+  ]);
+  assert.equal(ran.said.length, 2, ran.said.join('\n'));
+  assert.match(ran.said[0] ?? '', using('trusted', hostTrusted()));
+  assert.match(ran.said[1] ?? '', using('shared', hostShared()));
+});
+
+test('in a job without a trusted server that answers, or named, shared+builds runs imports with the local cache alone, and says why in one line', async () => {
+  const dir = checkout(REMOTE);
+  for (const [named, why] of [
+    [
+      { ...HOST(), PLX_TURBO_TRUSTED: 'local' },
+      /plx-ci setup found no trusted server that answers, so the builds that check and test read share the job's local cache$/,
+    ],
+    [{ PLX_TURBO_TRUSTED: silent }, /nothing answers at/],
+    [{}, /the repo names no cache host \(turbo_cache_host\), and the environment no trusted server$/],
+  ] as const) {
+    const ran = await turbowIn(dir, 'shared+builds', { ...STRAY, ...JOB, ...named, ...TOKENS });
+    const label = JSON.stringify(named);
+    assert.equal(ran.status, 0, `${label}\n${ran.said.join('\n')}`);
+    assert.deepEqual(ran.runs[0], { env: uncached('local:rw'), args: IMPORTS }, label);
+    assert.deepEqual(ran.runs[1]?.args, ARGS, label);
+    assert.match(ran.said[0] ?? '', /^turbow: without a remote cache: /, label);
+    assert.match(ran.said[0] ?? '', why, label);
+  }
+});
+
+test('in a job, a trusted server named without the trusted token fails shared+builds in one line, before any run', async () => {
+  const ran = await turbowIn(checkout(REMOTE), 'shared+builds', {
+    ...JOB,
+    ...HOST(),
+    PLX_TURBO_SHARED_TOKEN: SHARED_TOKEN,
+  });
+  assert.equal(ran.status, 1);
+  assert.deepEqual(ran.runs, []);
+  assert.equal(ran.said.length, 1, ran.said.join('\n'));
+  assert.match(
+    ran.said[0] ?? '',
+    /^turbow: in a job of the forge, the builds that check and test read need a token .*PLX_TURBO_TRUSTED_TOKEN/,
+  );
+});
+
+test('in a job, where the run of imports fails, the task does not run, and turbow exits with Turbo’s status', async () => {
+  const ran = await turbowIn(checkout(REMOTE), 'shared+builds', { ...JOB, ...HOST(), ...TOKENS, STUB_EXIT: '3' });
+  assert.equal(ran.status, 3);
+  assert.deepEqual(
+    ran.runs.map((run) => run.args),
+    [IMPORTS],
+  );
+});
+
+test('shared+builds without the arguments run and a task is refused before anything runs', async () => {
+  for (const args of [[], ['run'], ['check', '--filter=web']]) {
+    const ran = await turbowIn(checkout(REMOTE), 'shared+builds', { ...JOB, ...HOST(), ...TOKENS }, args);
+    assert.equal(ran.status, 2, JSON.stringify(args));
+    assert.deepEqual(ran.runs, []);
+    assert.match(ran.said.join('\n'), /usage: \.\/turbow shared\+builds run <task> <turbo arguments>/);
+  }
 });
 
 test('the team is owner-repo of origin, the same from SSH and HTTPS remotes and from any directory', async () => {
