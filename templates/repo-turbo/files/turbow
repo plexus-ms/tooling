@@ -41,23 +41,22 @@ unset TURBO_API TURBO_TEAM TURBO_TEAMID TURBO_TOKEN TURBO_LOGIN TURBO_CACHE TURB
 # In a job no build is restored from the shared server, which development machines write, so every build in the job's
 # checkout and its local cache is the job's own or the trusted server's. In an app repo check and test read no build:
 # they depend on the transit of their project, so what the shared server puts into the checkout is their verdicts, and
-# no files. In a package repo they read the builds of the workspace packages they import (^build), and call turbow as
-# `./turbow shared+builds run <task> ...`. Outside a job that is `shared`, one run of Turbo; in a job it is two. The
-# first runs the task `imports`, which runs nothing and depends on those builds, against the trusted server with the
-# job's local cache, or that cache alone where no trusted server answers; the second runs <task> against the shared
-# server and finds each build in the local cache, which Turbo reads first: it asks the shared server for no build and
-# writes none there.
-# In a job, task by task:
+# no files. In a package repo they read builds, those of the packages they import (^build) and any a turbo.json adds,
+# and call turbow as `./turbow shared+builds run <task> ...`; outside a job that is `shared`. In a job, Turbo's dry run
+# of the task, which asks no cache, names every task build its run holds, whatever edge leads there; turbow runs
+# exactly those against the trusted server with the job's local cache, or that cache alone where no trusted server
+# answers, then the task against the shared server, which finds each build in the local cache, read first: Turbo asks
+# the shared server for no build and writes none there. Without node to read the dry run with, the task runs without a
+# remote cache.
+# In a job, task by task, each read and written where it says:
 #
-#   app repo      check, test       the shared server and the local cache, read and written: verdicts
-#                 build, e2e,       the trusted server, read and written; where none answers, the local cache
-#                 publish
-#   package repo  the builds that   the trusted server and the local cache, read and written; where none answers, the
-#                 check and test    local cache; in a run of their own, ahead of the verb's
-#                 read
-#                 check, test       the shared server and the local cache, read and written: verdicts; the builds they
-#                                   read, from the local cache
-#                 build             the trusted server, read and written; where none answers, the local cache
+#   app repo      check, test        the shared server and the local cache: verdicts
+#                 build, e2e         the trusted server; where none answers, the local cache
+#                 publish            never cached; the build it waits for, as build
+#   package repo  the builds check   the trusted server and the local cache; where none answers, the local cache; in a
+#                 and test read      run of their own, ahead of the task's
+#                 check, test        the shared server and the local cache: verdicts; their builds, from the local cache
+#                 build, e2e         the trusted server; where none answers, the local cache
 #
 # A package repo's publish is changeset publish, which runs no Turbo.
 #
@@ -154,9 +153,22 @@ use() {
 if [ "$cache" = shared+builds ]; then
   task=$2
   shift 2
-  if [ -n "$job" ]; then
-    use builds
-    turbo run imports "$@"
+  if [ -n "$job" ] && command -v node >/dev/null 2>&1; then
+    graph=$(TURBO_API='' TURBO_TEAM='' TURBO_TEAMID='' TURBO_TOKEN='' TURBO_CACHE=local:r \
+      turbo run "$task" "$@" --dry=json)
+    builds=$(printf '%s' "$graph" | node -e '
+      const { tasks } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+      for (const { task, package: name } of tasks) if (task === "build") console.log(`--filter=${name}`);')
+    if [ -n "$builds" ]; then
+      use builds
+      # One filter a line, split on lines alone: a package's name holds no whitespace and no pattern.
+      set -f
+      IFS='
+'
+      turbo run build $builds
+      unset IFS
+      set +f
+    fi
   fi
   use shared
   exec turbo run "$task" "$@"

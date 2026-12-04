@@ -23,13 +23,6 @@
       "dependsOn": ["^transit"],
       "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!docs/**"]
     },
-    {%- else %}
-    // Runs nothing, as no package has a script of that name: the builds of the workspace packages a package imports,
-    // which its check and test read. In a job, turbow runs it ahead of them, so that they never take a build from the
-    // shared cache.
-    "imports": {
-      "dependsOn": ["^build"]
-    },
     {%- endif %}
     // A package repo builds its packages, so there a check or a test waits for the builds it reads. An app repo's
     // packages export their source, so these two read no build, wait for none, and the shared cache holds no build
