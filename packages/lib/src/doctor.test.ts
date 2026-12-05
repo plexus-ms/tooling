@@ -1832,6 +1832,17 @@ test('two stacks: what is wrong with one is reported on it and not on the other'
   );
 });
 
+test('PLX-Stack/AppInStack: of two apps, only the one no stack runs is reported', async () => {
+  const { of } = await webReport((web) => {
+    (web.apps as Tree).mailer = { Dockerfile: 'FROM node', 'PLEXUS.md': '---\n---\n' };
+  });
+  assert.deepEqual(of('apps/site'), []);
+  assert.deepEqual(
+    of('apps/mailer').map((f) => f.requirement),
+    ['PLX-Stack/AppInStack'],
+  );
+});
+
 test('PLX-Stack/NoCommittedValues: a tracked .env is reported beside a repo name that is missing', async () => {
   const { text } = await webReport((web) => (web['PLEXUS.md'] = MARKER), ['stack/.env']);
   assert.deepEqual(text('.', 'PLX-Stack/NoCommittedValues'), ['the source repo tracks `stack/.env`']);

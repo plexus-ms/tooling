@@ -60,7 +60,7 @@ test('a `repo` key that is there and is no name is said to be no name, not to be
   for (const key of ['""', '42', '[a]', '{}']) {
     const repo = await load({ stack: { 'compose.yaml': compose('postgres:16') } }, `---\nrepo: ${key}\n---\n`);
     assert.deepEqual(codes(repo), ['no-repo-name'], key);
-    assert.match(repo.problems[0]?.message ?? '', /`repo` key of the root PLEXUS\.md is not a name/, key);
+    assert.match(repo.problems[0]?.message ?? '', /`repo` key is not a name: a repo's name is a non-empty string/, key);
   }
   const absent = await load({ stack: { 'compose.yaml': compose('postgres:16') } }, null);
   assert.match(absent.problems[0]?.message ?? '', /has no `repo` key/);
