@@ -1851,7 +1851,8 @@ test('PLX-Stack/NoCommittedValues: a tracked .env is reported beside a repo name
 
 // --- the repo's name ----------------------------------------------------------------------
 
-const NO_NAME = "the repo has stack/, whose name is the repo's, and the root PLEXUS.md has no `repo` key naming it";
+const NO_NAME =
+  "the repo has stack/, whose name is the repo's, and the root PLEXUS.md has no `repo` key naming it; set `repo` in the root PLEXUS.md to the repo's name";
 const unnamed: RepoStacks = {
   root: '/r',
   apps: [],
@@ -1891,16 +1892,12 @@ test('doctor reads the repo name from the root marker: stack/ with no `repo` key
   assert.deepEqual(keyed.units[0]?.findings, []);
 });
 
-test('`repo` is a key of the root marker with no template to ask it; a nested marker holding it is a finding', () => {
+test('`repo` is a question like any other: a root marker whose templates do not ask it holds a stray key', () => {
   const root = site('.', { version: '0.131.0', templates: ['repo-turbo'], answers: { tenant: 'acme', repo: 'shop' } });
-  assert.deepEqual(withTemplates([root]), []);
-  const nested = site('apps/a', { templates: ['app-nextjs'], answers: { repo: 'shop' } });
-  assert.deepEqual(
-    withTemplates([{ ...root, config: config({ ...root.config, answers: { tenant: 'acme' } }) }, nested]),
-    [{ problem: 'apps/a/PLEXUS.md: `repo` is neither reserved nor a question or read of a template it lists' }],
-  );
-  const sites = [{ ...root, config: config({ ...root.config, answers: { repo: 'shop' } }) }];
-  assert.deepEqual(strayKeys(sites, QUESTIONED), [], '`plx update` keeps it');
+  assert.deepEqual(withTemplates([root]), [{ problem: UNKNOWN_ROOT('repo') }]);
+  assert.deepEqual(strayKeys([root], QUESTIONED), [{ dir: '.', key: 'repo' }]);
+  const asked = bundle({ 'repo-turbo': 'questions:\n  tenant: {default: acme}\n  repo: {default: ""}\n' });
+  assert.deepEqual(findings(crossed([root], { templates: asked })), []);
 });
 
 // --- the marker against the templates this plx bundles -------------------------------------

@@ -38,7 +38,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { parse } from 'yaml';
 import { type Caches, startCaches } from './caches.ts';
-import { born, close, freePort, open, put, relock, sh, tryRun } from './helpers.ts';
+import { born, bornStacks, close, freePort, open, put, relock, sh, tryRun } from './helpers.ts';
 import { type Done, gitOk, of, type Step, walk } from './jobs.ts';
 
 const BROWSERS = join(import.meta.dirname, '..', 'node_modules', '.cache', 'ms-playwright');
@@ -92,14 +92,15 @@ before(async () => {
     PATH: `${bin}:${process.env.PATH}`,
   };
 
-  const repo = await born(join(here, 'web'), ['repo-turbo'], { tenant: 'acme', ci_strategy: 'byom' });
-  await born(join(repo, 'apps', 'web'), ['app-nextjs'], { name: '@acme/web', profile: 'stateless' });
+  const repo = await born(join(here, 'web'), ['repo-turbo'], { tenant: 'acme', repo: 'web', ci_strategy: 'byom' });
+  await born(join(repo, 'apps', 'web'), ['app-nextjs'], { name: '@acme/web' });
   await born(join(repo, 'e2e', 'web'), ['e2e-playwright'], { app: '@acme/web' });
   // A second suite of web: the template names a suite's package after its app, so this one is renamed.
   await born(join(repo, 'e2e', 'web2'), ['e2e-playwright'], { app: '@acme/web' });
   const second = join(repo, 'e2e', 'web2', 'package.json');
   writeFileSync(second, readFileSync(second, 'utf8').replace('"@acme/web-e2e"', '"@acme/web-e2e2"'));
-  await born(join(repo, 'apps', 'site'), ['app-nextjs'], { name: '@acme/site', profile: 'stateless' });
+  await born(join(repo, 'apps', 'site'), ['app-nextjs'], { name: '@acme/site' });
+  await bornStacks(repo, { web: { profile: 'stateless', apps: ['web', 'site'] } });
   await relock(repo);
   await sh('mise', ['exec', '--', 'pnpm', 'install', '--frozen-lockfile'], repo);
   await gitOk(repo, 'add', '-A');
