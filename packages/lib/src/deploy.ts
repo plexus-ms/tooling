@@ -9,11 +9,15 @@
 //      with a problem the loader reports is refused with the loader's words,
 //      among them a stack/ its root marker does not name, but for an app no
 //      stack uses; `plx doctor` reports them too. A checkout without a
-//      stack deploys nothing.
+//      stack is refused, for a deploy that deploys nothing is no success,
+//      and the refusal names every compose file inside an app, where stacks
+//      lived before.
 //   2. The records, from the inventory given (deployTargets.ts): a stack's
 //      record is the one whose `name` is the stack's and whose `environment`
 //      is the one deployed, and its file's plexus_deploy_target,
-//      ssh://<user>@<address>[:<port>], is where the stack goes.
+//      ssh://<user>@<address>[:<port>], is where the stack goes. Where no
+//      stack has a record, the run ends here: the summary names each stack,
+//      and the verb fails, for nothing was deployed; it needs no Ansible.
 //   3. The rendering: each compose.yaml with ${PLEXUS_TAG}, bare or with an
 //      error message, set to the commit (given, else the checkout's HEAD),
 //      and every app's image, `<name>:<commit>` then, replaced by
@@ -89,7 +93,8 @@ import {
 } from './deployTargets.ts';
 import { write } from './effects.ts';
 import { detailOf, ExecError, onInterrupt, render, TimeoutError } from './io.ts';
-import { loadStacks, type Stack, type StackProblem } from './stacks.ts';
+import { APPS_DIR } from './model.ts';
+import { isFile, loadStacks, type Stack, type StackProblem } from './stacks.ts';
 import { UsageError } from './version.ts';
 
 export interface DeployOptions {
@@ -177,17 +182,21 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
   const dir = options.dir ?? '.';
   const repo = await loadStacks(ctx, dir);
   refuseProblems(repo.problems);
+  if (repo.stacks.length === 0) throw new Error(await noStack(ctx, repo.root));
   const files = await readInventory(ctx, options.inventory);
-  if (repo.stacks.length === 0) {
-    ctx.say(`${repo.root} has no stack; nothing to deploy`);
-    return { environment, stacks: [], ok: true };
-  }
   const names = repo.stacks.map((s) => s.name);
   const { legs, untargeted } = deployLegs(
     targetsIn(selectDeployTargets(files), environment),
     names,
     recordsWithoutTarget(files, environment),
   );
+  const everyStack = (outcomes: StackOutcome[]) => withTheRest(outcomes, untargeted, names, environment);
+  if (legs.length === 0) {
+    const outcomes = everyStack([]);
+    report(ctx, outcomes);
+    if (untargeted.length === 0) ctx.done(`no stack has a record in ${environment}: nothing was deployed`, false);
+    return { environment, stacks: outcomes, ok: false };
+  }
 
   // The commit, read once and only where a stack's file needs it.
   let commit: Promise<string> | undefined;
@@ -214,7 +223,6 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
     else rmSync(scratch, { recursive: true, force: true });
     report(ctx, everyStack([...ran, ...running.map((leg) => interrupted(leg, environment))]));
   });
-  const everyStack = (outcomes: StackOutcome[]) => withTheRest(outcomes, untargeted, names, environment);
   try {
     await checkAnsible(ctx, scratch, options.version);
     await Promise.all(
@@ -281,6 +289,23 @@ const noTarget = ({ app: stack, files }: Untargeted, environment: string): Stack
   ok: false,
   line: `${stack}-${environment}: its record in ${files.join(' and ')} names no plexus_deploy_target`,
 });
+
+/**
+ * Why a checkout without a stack is refused, naming every compose file inside
+ * an app, where stacks lived before (`apps/<app>/compose.yaml` and
+ * `apps/<app>/docker/compose.yaml`).
+ */
+async function noStack(ctx: Context, root: string): Promise<string> {
+  const apps = await ctx.readDir(join(root, APPS_DIR)).catch(() => []);
+  const old: string[] = [];
+  for (const app of apps.filter((e) => e.directory).map((e) => e.name))
+    for (const path of [join(APPS_DIR, app, 'compose.yaml'), join(APPS_DIR, app, 'docker', 'compose.yaml')])
+      if (await isFile(ctx, join(root, path))) old.push(path);
+  const lines = [`${root} has no stack to deploy: a stack is stack/compose.yaml or stacks/<name>/compose.yaml`];
+  for (const path of old.sort())
+    lines.push(`${path} is a compose file inside an app, which no stack is: move it to stacks/<name>/compose.yaml`);
+  return lines.join('\n');
+}
 
 /** The loader's problems, but an app no stack uses, as one refusal. */
 function refuseProblems(problems: StackProblem[]): void {
