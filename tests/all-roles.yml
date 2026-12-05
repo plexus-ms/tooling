@@ -25,3 +25,4 @@
     - plexus.platform.deploy_user
     - plexus.platform.ingress
     - plexus.platform.secrets
+    - plexus.platform.stack
