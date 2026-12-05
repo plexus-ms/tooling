@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -61,7 +61,8 @@ exit 1
  * `$FAKE/<stack>-<environment>.yaml`, and the output of the default callback with the line of the task Result. The
  * result is `deployed`, `would deploy` under --check, or what `$FAKE/outcome.<stack>` says: a line of the playbook's
  * form, or `exit <code> <message>` for a run that ends before its Result. Where `$FAKE/together` lists stacks, each
- * run waits until every one of them runs, and a run that waited in vain says it ran alone.
+ * run waits until every one of them runs, and a run that waited in vain says it ran alone. Where `$FAKE/hang` exists,
+ * each run starts a sleep, writes its own pid and the sleep's to `$FAKE/pids.<stack>`, and waits for it.
  */
 const ANSIBLE = `printf '%s\\n' "$*" >> "$FAKE/ansible.log"
 check= syntax= name= environment= file= last=
@@ -87,6 +88,11 @@ cat "$file" > "$FAKE/$project.yaml"
 echo "PLAY [Deploy one environment of a stack] ****"
 echo "TASK [plexus.platform.stack : Check the variables] ($project) ****"
 : > "$FAKE/running.$name"
+if [ -f "$FAKE/hang" ]; then
+  sleep 60 &
+  echo "$$ $!" > "$FAKE/pids.$name"
+  wait
+fi
 if [ -f "$FAKE/together" ]; then
   waited=0
   while read -r other; do
@@ -581,6 +587,90 @@ test('the arguments after -- go to every run of the playbook, before the playboo
     (e: unknown) => e instanceof UsageError && /stack_wait_timeout=180/.test(e.message) && /--/.test(e.message),
   );
   assert.deepEqual(runs(g.fake), []);
+});
+
+// --- a run that is interrupted --------------------------------------------------------------------
+
+/** Whether a process of this pid is alive. */
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Polls `done` every 50 ms for up to ten seconds. */
+async function until(done: () => boolean): Promise<boolean> {
+  for (let i = 0; i < 200; i++) {
+    if (done()) return true;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return done();
+}
+
+/**
+ * `plx` as its own process, its stand-ins hanging in every run of the playbook, ended by `signal` sent to it alone
+ * once every run is under way: its exit, what it wrote to stderr, and the pids of every run and of what each started.
+ */
+async function interrupt(f: Fixture, signal: NodeJS.Signals, ...global: string[]) {
+  writeFileSync(join(f.fake, 'hang'), '');
+  const env: NodeJS.ProcessEnv = { ...process.env, FAKE: f.fake, PATH: `${join(f.fake, 'bin')}:${process.env.PATH}` };
+  for (const name of ['GITHUB_EVENT_NAME', 'GITHUB_REF_NAME', 'PLX_DRY_RUN', 'NODE_TEST_CONTEXT']) delete env[name];
+  const bin = fileURLToPath(new URL('../bin.ts', import.meta.url));
+  const child = spawn(process.execPath, [bin, ...global, ...staging(f)], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let err = '';
+  child.stderr.on('data', (chunk: Buffer) => {
+    err += chunk;
+  });
+  // Ended and all of stderr read: the child's 'close'.
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) =>
+    child.on('close', (code, signal) => r({ code, signal })),
+  );
+  const pidFiles = ['shop', 'admin', 'docs'].map((s) => join(f.fake, `pids.${s}`));
+  const started = await until(() => pidFiles.every((p) => existsSync(p) && readFileSync(p, 'utf8').includes(' ')));
+  const pids = started ? pidFiles.flatMap((p) => readFileSync(p, 'utf8').trim().split(' ').map(Number)) : [];
+  child.kill(signal);
+  // A plx that does not end by itself is ended, so that the test fails and does not hang.
+  const stuck = setTimeout(() => child.kill('SIGKILL'), 20_000);
+  const exit = await exited;
+  clearTimeout(stuck);
+  assert.ok(started, `every run started: ${err}`);
+  return { exit, err, pids };
+}
+
+for (const signal of ['SIGTERM', 'SIGINT'] as const)
+  test(`${signal} to plx alone stops every run of the playbook, says which stacks were interrupted, removes the files it handed over and exits non-zero`, async () => {
+    const f = fixture();
+    const { exit, err, pids } = await interrupt(f, signal);
+    const stopped = await until(() => pids.every((pid) => !alive(pid)));
+    // Whatever the verb left running ends with the test.
+    for (const pid of pids.filter(alive)) process.kill(pid, 'SIGKILL');
+    assert.ok(stopped, 'every run and what it started is stopped');
+    assert.ok(exit.signal !== null || (exit.code ?? 0) !== 0, `exit ${JSON.stringify(exit)}`);
+    assert.deepEqual(
+      summary(err).map((line) => line.replace(/: interrupted.*/, ': interrupted')),
+      ['✗ admin-staging: interrupted', '✗ docs-staging: interrupted', '✗ shop-staging: interrupted'],
+      err,
+    );
+    for (const call of runs(f.fake)) assert.equal(existsSync(handed(call)), false, `${handed(call)} is removed`);
+  });
+
+test('an interrupted dry run keeps the files it handed over and names where', async () => {
+  const f = fixture();
+  const { exit, err, pids } = await interrupt(f, 'SIGTERM', '-n');
+  await until(() => pids.every((pid) => !alive(pid)));
+  for (const pid of pids.filter(alive)) process.kill(pid, 'SIGKILL');
+  assert.ok(exit.signal !== null || (exit.code ?? 0) !== 0);
+  const kept = dirname(handed(runs(f.fake)[0] ?? ''));
+  assert.match(kept, /\/plx-deploy-[^/]+$/);
+  try {
+    assert.ok(existsSync(kept), `${kept} is kept`);
+    assert.ok(err.includes(`the compose files handed to the playbook are kept in ${kept}`), err);
+  } finally {
+    rmSync(kept, { recursive: true, force: true });
+  }
 });
 
 // --- against this machine's Docker daemon ---------------------------------------------------------
