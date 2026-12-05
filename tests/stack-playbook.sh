@@ -169,11 +169,11 @@ cmp -s "$work/v2.yaml" "$stacks/$run-shop-staging/compose.yaml" || fail "compose
 echo "✓ $case"
 
 case='a deploy whose migrate fails'
-compose "$web_v1" 'exit 3' >"$work/migrate-fails.yaml"
+compose "$web_v1" 'echo applying; echo no such table: orders >&2; exit 3' >"$work/migrate-fails.yaml"
 web_id=$(container staging web) worker_id=$(container staging worker)
 deploy staging "$work/migrate-fails.yaml"
 [ "$status" != 0 ] || fail "exit code 0"
-[[ $line == "$run-shop-staging: rolled back: "*migrate* ]] || fail "last line: $line"
+[[ $line == "$run-shop-staging: rolled back: "*"migrate exited 3: no such table: orders" ]] || fail "last line: $line"
 [ "$(container staging web)" = "$web_id" ] || fail "web was re-created"
 [ "$(container staging worker)" = "$worker_id" ] || fail "worker was re-created"
 cmp -s "$work/v2.yaml" "$stacks/$run-shop-staging/compose.yaml" || fail "compose.yaml is not the previous file"
