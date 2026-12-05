@@ -18,13 +18,15 @@
 //      error message, set to the commit (given, else the checkout's HEAD),
 //      and every app's image, `<name>:<commit>` then, replaced by
 //      `<name>@<digest>`, the digest the registry holds for it, read with
-//      Docker's buildx and Docker's login to the registry
-//      (`docker buildx imagetools inspect`); and the commit in place of
-//      ${PLEXUS_COMMIT_SHA} where the file uses it. An image pinned literally
-//      is left as written, so a stack without an app reads no registry. An
-//      app's image that does not resolve refuses the whole run before any
-//      host is reached. Each rendered file is written into a directory of the
-//      run's own under the system's temporary directory.
+//      Docker's buildx and Docker's login to the registry (`docker buildx
+//      imagetools inspect`); and the commit in place of ${PLEXUS_COMMIT_SHA}
+//      where the file uses it; where either is a whole unquoted value, the
+//      commit goes in double-quoted, so that YAML never reads it as a number.
+//      An image pinned literally is left as written, so a stack without an
+//      app reads no registry. An app's image that does not resolve refuses
+//      the whole run before any host is reached. Each rendered file is
+//      written into a directory of the run's own under the system's temporary
+//      directory.
 //   4. Ansible: `ansible-playbook --syntax-check plexus.platform.stack` once;
 //      ansible-playbook not on the PATH, or a playbook it cannot load (the
 //      collection, or its dependency community.docker, not where Ansible
