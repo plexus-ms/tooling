@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { parse } from 'yaml';
+import { generatedFrom, pathsOf, renderBundled, textOf } from './testing/bundled.ts';
+
+const render = (answers: Record<string, unknown> = {}) =>
+  renderBundled(['stack'], { tenant: 'acme', apps: 'shop', ...answers });
+
+/** The services of the rendered compose file. */
+const servicesOf = async (answers: Record<string, unknown> = {}) => {
+  const result = await render(answers);
+  assert.deepEqual(result.errors, []);
+  return parse(textOf(result, 'compose.yaml')).services as Record<string, Record<string, unknown>>;
+};
+
+const TAGGED = (app: string) => `ghcr.io/acme/${app}:\${PLEXUS_TAG:?set by the deploy}`;
+const LOOPBACK = '127.0.0.1:${PLEXUS_LOOPBACK_PORT:?set by the platform playbook}:3000';
+
+test('a stack is its compose file and its marker, both its own from birth, with nothing run at birth', async () => {
+  const result = await render();
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(pathsOf(result), ['PLEXUS.md', 'compose.yaml']);
+  for (const [path, origin] of result.files) assert.equal(origin.policy, 'born-once', path);
+  assert.deepEqual(result.birth, []);
+});
+
+test('the profile is stateless unless the stack says stateful, and the apps are kept in no answer', async () => {
+  assert.deepEqual((await render()).answers, { profile: 'stateless' });
+  assert.deepEqual((await render({ profile: 'stateful' })).answers, { profile: 'stateful' });
+  for (const profile of ['stateless-stack', 'both'])
+    assert.equal((await render({ profile })).errors[0]?.question, 'profile', profile);
+});
+
+test('the tenant is a read, which the stack cannot be rendered without', async () => {
+  const result = await renderBundled(['stack'], { apps: 'shop' });
+  assert.ok(result.errors.some((e) => e.template === 'stack' && /tenant/.test(e.message)));
+});
+
+test("an app's service runs its image under the deploy's tag, loads both env files, carries the tenant label and a healthcheck", async () => {
+  const { shop } = await servicesOf();
+  assert.equal(shop?.image, TAGGED('shop'));
+  assert.deepEqual(shop?.env_file, [{ path: '.env' }, { path: '.env.secret', required: false }]);
+  assert.deepEqual(shop?.labels, { 'plexus.tenant': 'acme' });
+  assert.deepEqual(shop?.ports, [LOOPBACK]);
+  const healthcheck = shop?.healthcheck as Record<string, unknown>;
+  assert.deepEqual((healthcheck.test as string[]).slice(0, 2), ['CMD', 'node']);
+  assert.equal(healthcheck.start_interval, '1s');
+});
+
+test('a stateless stack has no migrate service; a stateful one runs it on the first app’s image, under its profile alone', async () => {
+  assert.deepEqual(Object.keys(await servicesOf()), ['shop']);
+  const stateful = await servicesOf({ profile: 'stateful', apps: 'shop,admin' });
+  assert.deepEqual(Object.keys(stateful), ['shop', 'admin', 'migrate']);
+  assert.equal(stateful.migrate?.image, TAGGED('shop'));
+  assert.deepEqual(stateful.migrate?.profiles, ['migrate']);
+  assert.deepEqual(stateful.migrate?.labels, { 'plexus.tenant': 'acme' });
+  assert.equal(stateful.migrate?.healthcheck, undefined);
+  assert.match(textOf(await render({ profile: 'stateful' }), 'compose.yaml'), /named volume/);
+});
+
+test('of several apps each gets a service of its own, and the first alone publishes the loopback port', async () => {
+  const services = await servicesOf({ apps: ' shop , admin,api ' });
+  assert.deepEqual(Object.keys(services), ['shop', 'admin', 'api']);
+  assert.deepEqual(services.shop?.ports, [LOOPBACK]);
+  for (const app of ['admin', 'api']) {
+    assert.equal(services[app]?.image, TAGGED(app));
+    assert.equal(services[app]?.ports, undefined, app);
+    assert.ok(services[app]?.healthcheck, app);
+  }
+});
+
+test('a stack of no app, software the tenant does not build, starts with no service, also when stateful', async () => {
+  for (const profile of ['stateless', 'stateful']) {
+    const result = await renderBundled(['stack'], { tenant: 'acme', profile });
+    assert.deepEqual(result.errors, [], profile);
+    assert.deepEqual(parse(textOf(result, 'compose.yaml')).services, {}, profile);
+  }
+});
+
+test('an app is named as its directory under apps/ may be, once', async () => {
+  for (const apps of ['shop', 'shop-2,web.app,a_b', '0shop'])
+    assert.deepEqual((await render({ apps })).errors, [], apps);
+  for (const apps of ['Shop', '-shop', 'shop-', 'shop,', 'sh op', 'shop/web', 'shop,shop', 'shop,,admin']) {
+    const { errors } = await render({ apps });
+    assert.deepEqual(
+      errors.map((e) => e.question),
+      ['apps'],
+      apps,
+    );
+  }
+});
+
+test('the compose file says it was generated once and is the stack’s own', async () => {
+  const lines = generatedFrom(await render());
+  assert.deepEqual(
+    lines.map(([path]) => path),
+    ['compose.yaml'],
+  );
+  assert.match(lines[0]?.[1] ?? '', /^# Generated from plexus-ms\/tooling, templates\/stack, once:/);
+});
+
+test('the marker has no frontmatter, which plx writes, and says how an app joins and how a second stack comes', async () => {
+  const marker = textOf(await render({ profile: 'stateful' }), 'PLEXUS.md');
+  assert.ok(!marker.startsWith('---'));
+  assert.match(marker, /<registry>\/<owner>\/<app>:\$\{PLEXUS_TAG:\?set by the deploy\}/);
+  assert.match(marker, /plx new stacks\/<stack> stack -a apps=<app>/);
+  assert.match(marker, /`migrates: true`/);
+  assert.doesNotMatch(textOf(await render(), 'PLEXUS.md'), /migrates/);
+});

@@ -1,22 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parse } from 'yaml';
-import { renderCommitSha } from './deploy.ts';
 import { generatedFrom, pathsOf, renderBundled, textOf } from './testing/bundled.ts';
 
-const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
-
 const render = (answers: Record<string, unknown> = {}) =>
-  renderBundled(['app-nextjs'], { tenant: 'acme', name: '@acme/web', ...answers });
+  renderBundled(['app-nextjs'], { name: '@acme/web', ...answers });
 
-test('an app is rendered with its docker files and its source', async () => {
+test('an app is rendered with its Dockerfile and its source, and no compose file, which is its stack’s', async () => {
   const result = await render();
   assert.deepEqual(result.errors, []);
   assert.deepEqual(pathsOf(result), [
     '.gitignore',
     'PLEXUS.md',
     'docker/Dockerfile',
-    'docker/compose.yaml',
     'next.config.ts',
     'package.json',
     'postcss.config.mjs',
@@ -35,36 +30,30 @@ test('the app’s name is in its package.json, its page and its marker', async (
   assert.match(textOf(result, 'PLEXUS.md'), /^- `@acme\/api`, a Next\.js app/);
 });
 
-test('the tenant is a read: the label of the compose file carries it, and nothing owns it here', async () => {
-  const result = await render({ tenant: 'initech', profile: 'stateful' });
-  assert.equal(textOf(result, 'docker/compose.yaml').match(/plexus\.tenant: initech/g)?.length, 2);
+test('the app reads no answer of its repo: it renders without the tenant, which its stack carries', async () => {
+  const result = await render();
+  assert.deepEqual(result.errors, []);
   assert.ok(!('tenant' in result.answers));
-  assert.deepEqual(result.unused, []);
-});
-
-test('without the tenant, the render fails naming it', async () => {
-  const result = await renderBundled(['app-nextjs'], { name: '@acme/web' });
-  assert.ok(result.errors.some((e) => e.template === 'app-nextjs' && /tenant/.test(e.message)));
-  assert.equal(result.tree.size, 0);
+  assert.deepEqual((await render({ tenant: 'acme' })).unused, ['tenant']);
 });
 
 test('the name is required, and the error carries its help', async () => {
-  const result = await renderBundled(['app-nextjs'], { tenant: 'acme' });
+  const result = await renderBundled(['app-nextjs'], {});
   assert.equal(result.errors[0]?.question, 'name');
   assert.match(result.errors[0]?.message ?? '', /App name/);
 });
 
-test('the profile is stateless unless the app says stateful', async () => {
-  assert.equal((await render()).answers.profile, 'stateless');
-  const stateless = await render({ profile: 'stateless' });
-  assert.ok(!('migrate' in JSON.parse(textOf(stateless, 'package.json')).scripts));
-  assert.doesNotMatch(textOf(stateless, 'docker/compose.yaml'), /migrate/);
-  assert.doesNotMatch(textOf(stateless, 'PLEXUS.md'), /`migrate` and `seed`/);
-  const stateful = await render({ profile: 'stateful' });
-  const scripts = JSON.parse(textOf(stateful, 'package.json')).scripts;
+test('the app asks no profile, which is its stack’s, and carries migrate and seed only where it carries its stack’s migration', async () => {
+  const plain = await render();
+  assert.deepEqual(plain.answers, { name: '@acme/web', migrates: false });
+  assert.ok(!('migrate' in JSON.parse(textOf(plain, 'package.json')).scripts));
+  assert.doesNotMatch(textOf(plain, 'PLEXUS.md'), /`migrate` and `seed`/);
+  const migrating = await render({ migrates: true });
+  const scripts = JSON.parse(textOf(migrating, 'package.json')).scripts;
   assert.ok('migrate' in scripts && 'seed' in scripts);
-  assert.match(textOf(stateful, 'docker/compose.yaml'), /profiles: \["migrate"\]/);
-  assert.match(textOf(stateful, 'PLEXUS.md'), /`migrate` and `seed`/);
+  assert.match(scripts.migrate, /the migrate service of its stack's compose file/);
+  assert.match(textOf(migrating, 'PLEXUS.md'), /`migrate` and `seed`/);
+  assert.deepEqual((await render({ profile: 'stateful' })).unused, ['profile']);
 });
 
 test('the Dockerfile has one stage on the Debian slim base, which builds and installs nothing', async () => {
@@ -72,12 +61,6 @@ test('the Dockerfile has one stage on the Debian slim base, which builds and ins
   assert.equal(dockerfile.match(/^FROM /gm)?.length, 1);
   assert.match(dockerfile, /^FROM node:\d+-slim@sha256:[0-9a-f]{64}$/m);
   assert.doesNotMatch(dockerfile, /^RUN /m);
-});
-
-test('a profile is one of the two the app contract names', async () => {
-  for (const profile of ['stateless-app', 'stateful-app', 'both']) {
-    assert.equal((await render({ profile })).errors[0]?.question, 'profile', profile);
-  }
 });
 
 test('the source an author edits and the marker are written once, the rest is merged', async () => {
@@ -107,7 +90,7 @@ test('the publish script calls the image helper of plx-ci, and nothing else', as
 });
 
 test('the marker has no frontmatter, which plx writes', async () => {
-  assert.ok(!textOf(await render({ profile: 'stateful' }), 'PLEXUS.md').startsWith('---'));
+  assert.ok(!textOf(await render({ migrates: true }), 'PLEXUS.md').startsWith('---'));
 });
 
 test('no answers file is rendered, and no command is run at birth', async () => {
@@ -125,18 +108,4 @@ test('a generated file says its template lives in tooling', async () => {
       /^# Generated from plexus-ms\/tooling, templates\/app-nextjs(\.|: edit the template, never this file\.)$/,
       path,
     );
-});
-
-test('the compose file asks the deploy verb for the commit, by the placeholder it pins, and for nothing else in the environment of web', async () => {
-  for (const profile of ['stateless', 'stateful']) {
-    const compose = textOf(await render({ profile }), 'docker/compose.yaml');
-    const web = parse(compose).services.web;
-    assert.deepEqual(Object.keys(web.environment), ['NODE_ENV', 'PLEXUS_COMMIT_SHA'], profile);
-    assert.equal(web.environment.PLEXUS_COMMIT_SHA, '${PLEXUS_COMMIT_SHA:-}', profile);
-    assert.equal(
-      renderCommitSha(compose, SHA, 'c').match(new RegExp(`PLEXUS_COMMIT_SHA: "${SHA}"`))?.length,
-      1,
-      profile,
-    );
-  }
 });
