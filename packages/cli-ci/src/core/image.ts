@@ -15,14 +15,18 @@
 //      dependents, since Turbo folds the hashes of the tasks a build depends
 //      on into its own, and no other package's hash is read; the Turbo on the
 //      PATH, the repo's own, asking no remote cache), never from a file the
-//      build writes. It is the hash the build ran with, on a miss
-//      and on a hit, where two things hold. The dry run sees every variable
-//      the build's hash reads (the `env` of its turbo.json, the root's
+//      build writes. It is the hash the build ran with, on a miss and on a
+//      hit, where two things hold. The dry run sees every variable the
+//      build's hash reads (the `env` of its turbo.json, the root's
 //      `globalEnv`) as the build saw it, so it runs where the build ran: in
 //      the repo's mise environment, which sets PLX_PLATFORM, and outside any
 //      Turbo task, whose strict environment drops the variables the task does
 //      not name. And git ignores what the build writes, which would otherwise
 //      be an input of the hash it is keyed by; nothing here can check that.
+//      The key covers the Dockerfile and .dockerignore only while the app's
+//      Turbo `inputs` include them, which the default does: an app that
+//      narrows its `inputs` keeps its key when they change, and its old image
+//      is only tagged.
 //   3. the names: `<prefix>/<app>:build-<hash>` and `<prefix>/<app>:<commit>`
 //      (imageRef of @plexus-ms/lib, PLX-App), the commit the checkout's HEAD.
 //   4. the registry: where it holds build-<hash>, that manifest gets the
@@ -32,18 +36,33 @@
 //   5. the build, where it does not: build.ts, from apps/<app>/ as the build
 //      left it, pushing both tags.
 //
+// The step assumes that what apps/<app>/ holds is the output of the build
+// whose hash the dry run gives, and cannot check it. Where that does not
+// hold, the image is pushed under the hash all the same, and nothing says so:
+// where a source changed after the build, the hash is the new source's and
+// the output the old one's; where the dry run lacks a variable the build's
+// hash read, PLX_PLATFORM outside the mise environment, the hash is not the
+// build's. The repo's `publish` task is the call that makes it hold: in the
+// repo's mise environment Turbo's `publish` run builds every app, or replays
+// the build of its hash, and the step runs right after it, outside Turbo.
+// Turbo cannot be asked whether a build of the hash ran: in a job whose
+// trusted remote cache answers, the builds write no local cache, so the dry
+// run finds none of them.
+//
 // Every app is planned, its hash and its names found and the registry asked,
 // before the first image is made, so that what is missing is found with the
 // app named and before anything is pushed; after the run
 // `<prefix>/<app>:<commit>` resolves for every app, changed or not. A build
 // copies output made on this machine, which may run only where it was made,
 // so a machine other than Linux x64 is refused, naming the apps it would
-// build, before anything is made; a run that only tags runs anywhere. A repo
-// with no app does nothing, needs no registry named, and says so. The image's manifest holds one image
-// for linux/amd64, its config and its layers, and nothing else: no provenance,
-// no SBOM (build.ts). The registry is the one place that says whether an
-// image exists; nothing else is recorded, and that the image was tested
-// follows from the order of the job's steps.
+// build, before anything is made; a run that only tags runs anywhere. The
+// apps are made one after the other: where one fails, the images of the apps
+// before it stay pushed, and those after it are not made. A repo with no app
+// does nothing, needs no registry named, and says so. The image's manifest
+// holds one image for linux/amd64, its config and its layers, and nothing
+// else: no provenance, no SBOM (build.ts). The registry is the one place that
+// says whether an image exists; nothing else is recorded, and that the image
+// was tested follows from the order of the job's steps.
 import { join } from 'node:path';
 import type { Context } from '@plexus-ms/lib';
 import { imageRef, loadStacks, run, UsageError } from '@plexus-ms/lib';
