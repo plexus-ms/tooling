@@ -26,7 +26,6 @@ const COMMON = [
   'PLEXUS.md',
   'ansible-playbookw',
   'ansible.cfg',
-  'apps/.gitkeep',
   'hk.pkl',
   'inventory/group_vars/all.yml',
   'inventory/group_vars/platform.yml',
@@ -126,6 +125,9 @@ test('the marker is written once, and without frontmatter, which plx writes', as
   const result = await render();
   assert.equal(result.files.get('PLEXUS.md')?.policy, 'born-once');
   assert.match(textOf(result, 'PLEXUS.md'), /^- The operations repo of `acme`/);
+  // Third-party software is stacks of no app, as plx deploy reads them; nothing is under apps/.
+  assert.match(textOf(result, 'PLEXUS.md'), /`stacks\/<name>\/`.*`stack\/`/);
+  assert.doesNotMatch(textOf(result, 'PLEXUS.md'), /apps\//);
   for (const [path, origin] of result.files) if (path !== 'PLEXUS.md') assert.equal(origin.policy, 'merge', path);
 });
 

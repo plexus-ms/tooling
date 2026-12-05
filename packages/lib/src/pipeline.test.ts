@@ -85,6 +85,28 @@ const what = (step: Step): string => (step.uses ? step.uses.replace(/@.*/, '') :
 
 const stepsOf = (job: Job | undefined): string[] => (job?.steps ?? []).map(what);
 
+/**
+ * The step of a job deploy that installs what plx deploy runs: Ansible, which brings community.docker, and the
+ * collection plexus.platform at the Plexus version `version`, where Ansible looks for the later steps.
+ */
+const ansibleStep = (version: string) =>
+  `mise use -g python@3.14 uv 'ansible[uvx=true]@latest'
+echo "ANSIBLE_COLLECTIONS_PATH=$RUNNER_TEMP/collections" >> "$GITHUB_ENV"
+ANSIBLE_COLLECTIONS_PATH=$RUNNER_TEMP/collections ansible-galaxy collection install 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,${version}'
+`;
+
+/** A workflow's text without the line that installs the collection, the one line of a tenant's workflow that names plexus-ms/tooling. */
+const withoutCollection = (text: string): string =>
+  text
+    .split('\n')
+    .filter(
+      (line) =>
+        !/ansible-galaxy collection install 'git\+https:\/\/github\.com\/plexus-ms\/tooling\.git#\/ansible\/platform\/,/.test(
+          line,
+        ),
+    )
+    .join('\n');
+
 const needsOf = (job: Job | undefined): string[] => [job?.needs ?? []].flat();
 
 /** The runner a job asks for: the forge's under `github`, the slot of `label` under `byom`. */
@@ -135,7 +157,7 @@ test('an app repo’s three workflows each hold the job repo in full: checkout, 
   }
 });
 
-test('on_push deploys after the job repo, in a job of its own: checkout, mise, setup, the operations repo, plx deploy', async () => {
+test('on_push deploys after the job repo, in a job of its own: checkout, mise, setup, the operations repo, Ansible, plx deploy', async () => {
   for (const answers of SHAPES) {
     const deploy = (await appRepo(answers)).on_push.workflow.jobs.deploy;
     assert.deepEqual(needsOf(deploy), ['repo']);
@@ -145,8 +167,14 @@ test('on_push deploys after the job repo, in a job of its own: checkout, mise, s
       `mise use -g node@24 'npm:@plexus-ms/cli[allow_low_downloads=true]@${CURRENT}' 'npm:@plexus-ms/cli-ci[allow_low_downloads=true]@${CURRENT}'`,
       'plx-ci setup deploy --overlay none',
       'actions/checkout',
+      ansibleStep(CURRENT),
       'plx deploy --inventory operations/inventory',
     ]);
+    // Ansible is installed outside the checkout, as plx is.
+    for (const step of [deploy?.steps?.[2], deploy?.steps?.[5]]) {
+      assert.equal(step?.['working-directory'], '${{ runner.temp }}');
+      assert.deepEqual(step?.env, { MISE_SYSTEM_SHIMS_DIR: '${{ runner.temp }}/mise-system-shims' });
+    }
     assert.equal(deploy?.steps?.[3]?.id, 'setup');
     // The tenant's operations repo, with the token that setup minted for it alone.
     assert.deepEqual(deploy?.steps?.[4]?.with, {
@@ -220,8 +248,8 @@ test('the Plexus version is named in the job deploy of on_push and in no other w
   for (const name of ['on_commit', 'on_pr'] as const)
     assert.ok(!textOf(result, `.github/workflows/${name}.yml`).includes(VERSION), name);
   const push = textOf(result, '.github/workflows/on_push.yml');
-  assert.equal(push.split(VERSION).length - 1, 2, 'plx and plx-ci, in one line');
-  assert.doesNotMatch(push, /plexus-ms\/tooling/);
+  assert.equal(push.split(VERSION).length - 1, 3, 'plx and plx-ci, in one line, and the collection');
+  assert.doesNotMatch(withoutCollection(push), /plexus-ms\/tooling/);
 });
 
 test('setup alone is handed the service account token where the repo answers ci_service_account, and no workflow mentions it where it does not', async () => {
@@ -239,11 +267,11 @@ test('setup alone is handed the service account token where the repo answers ci_
   }
 });
 
-test('the job repo’s setup is handed the job’s own token, for the forge’s registries; the job deploy’s is not', async () => {
+test('every setup is handed the job’s own token, for the forge’s registries: the job deploy’s reads the digests with it', async () => {
   const workflows = await appRepo();
   for (const name of APP)
     assert.equal(workflows[name].workflow.jobs.repo?.steps?.[2]?.env?.GITHUB_TOKEN, '${{ github.token }}', name);
-  assert.equal(workflows.on_push.workflow.jobs.deploy?.steps?.[3]?.env?.GITHUB_TOKEN, undefined);
+  assert.equal(workflows.on_push.workflow.jobs.deploy?.steps?.[3]?.env?.GITHUB_TOKEN, '${{ github.token }}');
 });
 
 test('the server-actions key reaches the build and publish steps alone, from the setup step’s output', async () => {
@@ -308,7 +336,7 @@ test('on_commit and on_pr start no run for a change to nothing but Markdown; on_
   assert.deepEqual(on_push.workflow.on, { push: { branches: ['main', 'develop'] }, workflow_dispatch: null });
 });
 
-test('the job repo of on_push writes packages, and nothing else of an app repo writes anything', async () => {
+test('the job repo of on_push writes packages, the job deploy reads them, and nothing else of an app repo writes anything', async () => {
   for (const private_packages_scope of ['', '@acme']) {
     const { on_commit, on_pr, on_push } = await appRepo({ private_packages_scope });
     const read = private_packages_scope ? { contents: 'read', packages: 'read' } : { contents: 'read' };
@@ -318,7 +346,7 @@ test('the job repo of on_push writes packages, and nothing else of an app repo w
     }
     assert.deepEqual(on_push.workflow.permissions, { contents: 'read' });
     assert.deepEqual(on_push.workflow.jobs.repo?.permissions, { contents: 'read', packages: 'write' });
-    assert.equal(on_push.workflow.jobs.deploy?.permissions, undefined);
+    assert.deepEqual(on_push.workflow.jobs.deploy?.permissions, { contents: 'read', packages: 'read' });
   }
 });
 
@@ -421,7 +449,7 @@ test.before(async () => {
   updates = await readTree(join(templatesRoot(), 'updates'));
 });
 
-test('no workflow of an app repo names plexus-ms/tooling, and only on_push, in its job deploy, a Plexus version, whatever the answers', () => {
+test('no workflow of an app repo names plexus-ms/tooling but to install the collection, and only on_push, in its job deploy, a Plexus version, whatever the answers', () => {
   const shapes = distinct({ ...CHOICES['repo-turbo'], publishes_packages: [false] }, (answers: Answers) =>
     renderAt([repoTurbo], answers),
   );
@@ -429,7 +457,7 @@ test('no workflow of an app repo names plexus-ms/tooling, and only on_push, in i
   for (const { answers, result } of shapes)
     for (const name of APP) {
       const text = textOf(result, `.github/workflows/${name}.yml`);
-      assert.doesNotMatch(text, /plexus-ms\/tooling/, `${name} ${JSON.stringify(answers)}`);
+      assert.doesNotMatch(withoutCollection(text), /plexus-ms\/tooling/, `${name} ${JSON.stringify(answers)}`);
       assert.equal(text.includes(CURRENT), name === 'on_push', `${name} and ${CURRENT}`);
     }
 });

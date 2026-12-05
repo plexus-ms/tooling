@@ -1,5 +1,5 @@
 // The workflows of an operations repo, rendered in full (§§ 1, 2 and 6 PLX-Delivery): on_commit and on_pr hold the
-// job repo, which runs `test`; deploy.yml holds the job deploy, which deploys every app under apps/. No machine here
+// job repo, which runs `test`; deploy.yml holds the job deploy, which deploys every stack of the repo. No machine here
 // runs a workflow: this file reads the rendered YAML, actionlint (pipeline.test.ts) checks it, and
 // newborns/repo-operations.test.ts runs the steps of a newborn operations repo.
 import assert from 'node:assert/strict';
@@ -52,6 +52,28 @@ async function operations(answers: Answers = {}, version?: string): Promise<Reco
 /** A step in one line: the action it uses, without its ref, or the command it runs. */
 const what = (step: Step): string => (step.uses ? step.uses.replace(/@.*/, '') : (step.run ?? ''));
 const stepsOf = (job: Job | undefined): string[] => (job?.steps ?? []).map(what);
+
+/**
+ * The step of a job deploy that installs what plx deploy runs: Ansible, which brings community.docker, and the
+ * collection plexus.platform at the Plexus version `version`, where Ansible looks for the later steps.
+ */
+const ansibleStep = (version: string) =>
+  `mise use -g python@3.14 uv 'ansible[uvx=true]@latest'
+echo "ANSIBLE_COLLECTIONS_PATH=$RUNNER_TEMP/collections" >> "$GITHUB_ENV"
+ANSIBLE_COLLECTIONS_PATH=$RUNNER_TEMP/collections ansible-galaxy collection install 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,${version}'
+`;
+
+/** A workflow's text without the line that installs the collection, the one line of a tenant's workflow that names plexus-ms/tooling. */
+const withoutCollection = (text: string): string =>
+  text
+    .split('\n')
+    .filter(
+      (line) =>
+        !/ansible-galaxy collection install 'git\+https:\/\/github\.com\/plexus-ms\/tooling\.git#\/ansible\/platform\/,/.test(
+          line,
+        ),
+    )
+    .join('\n');
 
 /** The runner a job asks for: the forge's under `github`, the slot of `label` under `byom`. */
 const runner = (strategy: string, label: string) =>
@@ -118,7 +140,7 @@ test('deploy.yml holds one job and no matrix, and runs on a delivery slot under 
 test('deploy.yml keeps its triggers and its permissions, and can be started by hand', async () => {
   const { workflow } = (await operations()).deploy;
   assert.deepEqual(Object.keys(workflow.on), ['push', 'workflow_dispatch']);
-  assert.deepEqual(workflow.on.push, { branches: ['main'], paths: ['apps/**'] });
+  assert.deepEqual(workflow.on.push, { branches: ['main'], paths: ['stack/**', 'stacks/**'] });
   assert.deepEqual(workflow.permissions, { contents: 'read' });
   assert.equal(workflow.jobs.deploy?.permissions, undefined);
 });
@@ -132,7 +154,10 @@ test('setup of the job deploy follows the checkout, runs in its root, and alone 
   assert.match(steps[0]?.uses ?? '', /^actions\/checkout@/);
   const setup = steps.find((step) => step.id === 'setup');
   assert.equal(setup?.['working-directory'], undefined);
-  assert.deepEqual(setup?.env, { OP_SERVICE_ACCOUNT_TOKEN: '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}' });
+  assert.deepEqual(setup?.env, {
+    GITHUB_TOKEN: '${{ github.token }}',
+    OP_SERVICE_ACCOUNT_TOKEN: '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}',
+  });
   for (const step of steps) if (step !== setup) assert.equal(step.env?.OP_SERVICE_ACCOUNT_TOKEN, undefined, what(step));
   assert.equal(
     (await operations()).on_commit.text.includes('OP_SERVICE_ACCOUNT_TOKEN'),
@@ -141,7 +166,7 @@ test('setup of the job deploy follows the checkout, runs in its root, and alone 
   );
 });
 
-test('the job deploy is the checkout, mise without an install, the install of plx and plx-ci, setup, and the verb', async () => {
+test('the job deploy is the checkout, mise without an install, the install of plx and plx-ci, setup, Ansible, and the verb with the repo’s own inventory', async () => {
   for (const answers of SHAPES) {
     const result = await renderBundled(['repo-operations'], { tenant: 'acme', ...answers }, VERSION);
     const deploy = (parse(textOf(result, '.github/workflows/deploy.yml')) as Workflow).jobs.deploy;
@@ -154,14 +179,17 @@ test('the job deploy is the checkout, mise without an install, the install of pl
         'jdx/mise-action',
         `mise use -g node@24 ${tool('cli')} ${tool('cli-ci')}`,
         `plx-ci setup deploy --overlay ${answers.ci_overlay}`,
-        'plx deploy --environment production',
+        ansibleStep(VERSION),
+        'plx deploy --environment production --inventory inventory',
         ...leave,
       ],
       JSON.stringify(answers),
     );
     assert.equal(deploy?.steps?.[3]?.id, 'setup');
+    assert.equal(deploy?.steps?.[4]?.['working-directory'], '${{ runner.temp }}');
+    assert.deepEqual(deploy?.steps?.[4]?.env, { MISE_SYSTEM_SHIMS_DIR: '${{ runner.temp }}/mise-system-shims' });
     // The input reaches the tool through the environment, where plx reads it by its value: a push has none.
-    assert.deepEqual(deploy?.steps?.[4]?.env, { PLX_DRY_RUN: '${{ inputs.dry_run }}' });
+    assert.deepEqual(deploy?.steps?.[5]?.env, { PLX_DRY_RUN: '${{ inputs.dry_run }}' });
   }
 });
 
@@ -184,7 +212,7 @@ test('the deploy is never cancelled and is queued: one run at a time, the newest
   assert.deepEqual(workflow.jobs.deploy?.concurrency, { group: 'deploy-production', 'cancel-in-progress': false });
 });
 
-test('no workflow of an operations repo but the housekeeping’s names plexus-ms/tooling, and only deploy.yml names a Plexus version', async () => {
+test('no workflow of an operations repo but the housekeeping’s names plexus-ms/tooling, but to install the collection, and only deploy.yml names a Plexus version', async () => {
   for (const answers of SHAPES)
     for (const housekeeping of [false, true]) {
       const result = await renderBundled(['repo-operations'], { tenant: 'acme', ...answers, housekeeping }, VERSION);
@@ -202,7 +230,7 @@ test('no workflow of an operations repo but the housekeeping’s names plexus-ms
       for (const path of workflows) {
         const text = textOf(result, path);
         if (path.endsWith('housekeeping.yml')) continue;
-        assert.doesNotMatch(text, /plexus-ms\/tooling/, path);
+        assert.doesNotMatch(withoutCollection(text), /plexus-ms\/tooling/, path);
         assert.equal(text.includes(VERSION), path.endsWith('deploy.yml'), path);
       }
     }
