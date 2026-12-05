@@ -11,7 +11,7 @@
 // returned as `marker`. An app is a directory under `apps/` that holds a
 // `Dockerfile`.
 //
-// The repo's name is the `repo` key of its root `PLEXUS.md`, a non-empty
+// The repo's name is the `repo` key (REPO_KEY) of its root `PLEXUS.md`, a non-empty
 // string, and never the name of the directory at `root`: a checkout in a
 // worktree or under another name is the same repo. Where `stack/` exists and
 // the root marker has no such key, the repo's name is unknown, so `stack/` has
@@ -53,6 +53,9 @@ import type { Context } from './context.ts';
 import { MARKER_FILE, splitFrontmatter } from './marker.ts';
 import { APPS_DIR } from './model.ts';
 import { isDirectory } from './overview.ts';
+
+/** The key of the root marker that names the repo; a key of the marker's own, no question of a template. */
+export const REPO_KEY = 'repo';
 
 /** The one tag variable of a compose file's own images. */
 export const TAG_VARIABLE = '${PLEXUS_TAG}';
@@ -126,7 +129,7 @@ const PROJECT_NAME = /^[a-z0-9][a-z0-9_-]*$/;
  */
 export async function loadStacks(ctx: Context, rootGiven: string): Promise<RepoStacks> {
   const root = resolve(rootGiven);
-  const repoKey = (await readMarker(ctx, join(root, MARKER_FILE)))?.repo;
+  const repoKey = (await readMarker(ctx, join(root, MARKER_FILE)))?.[REPO_KEY];
   const repoName = typeof repoKey === 'string' && repoKey !== '' ? repoKey : undefined;
   const single = await isDirectory(ctx, join(root, 'stack'));
   const several = await isDirectory(ctx, join(root, 'stacks'));

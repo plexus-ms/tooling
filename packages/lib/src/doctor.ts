@@ -29,6 +29,9 @@
 // file is the one the verb reads (`readComposeFile`, compose.ts):
 // `docker/compose.yaml` in the app's directory, else `compose.yaml` there.
 //
+// Also of no requirement, and no deviation silences it: a repo with `stack/`
+// whose root marker has no `repo` key, which names it (stacks.ts, `no-repo-name`).
+//
 // Also of no requirement, and no deviation silences them: the checks of the
 // markers as configuration (sites.ts, `markerConfig` below). The root marker's
 // `version` equals the repo's `plx` pin (and is set where any marker lists
@@ -102,7 +105,7 @@ import { crossedOver, type Directory, hasMarker, isOperations, type Kind } from 
 import { appsOf, directoryAt, overview } from './overview.ts';
 import { findSites, type MarkerSite, siteAnswers } from './sites.ts';
 import { type Bundled, bundledAt, templateFindings } from './siteTemplates.ts';
-import type { RepoStacks } from './stacks.ts';
+import { loadStacks, type RepoStacks } from './stacks.ts';
 import { bundledIndex } from './standardIndex.ts';
 import { resolvedAnswers } from './sync.ts';
 import { templatesRoot } from './templatesRoot.ts';
@@ -470,6 +473,10 @@ function oldStrategyNames(sites: readonly MarkerSite[]): string[] {
   });
 }
 
+/** The repo's name is the root marker's `repo` (stacks.ts): a finding of no requirement where `stack/` has none. */
+const repoNaming = (repo: RepoFacts): string[] =>
+  (repo.stacks?.problems ?? []).filter((p) => p.code === 'no-repo-name').map((p) => p.message);
+
 function versionOfRoot(repo: RepoFacts): string[] {
   const sites = repo.sites ?? [];
   const root = sites.find((s) => s.dir === '.')?.config;
@@ -554,6 +561,7 @@ function diagnoseUnit(unit: Facts, known: Set<string>): UnitReport {
       problem: `\`${unit.retiredDisplayVersionIn}\` still uses PLEXUS_DISPLAY_VERSION, which the deploy verb refuses: remove it`,
     });
   if (unit.kind !== 'app') {
+    for (const problem of repoNaming(unit)) findings.push({ problem });
     for (const file of unit.conflicted ?? []) findings.push({ problem: `\`${file}\` holds a conflict marker` });
     for (const problem of markerConfig(unit)) findings.push({ problem });
   }
@@ -716,6 +724,7 @@ async function readRepo(
     });
   const conflicted = tracked === undefined ? undefined : await filesWithConflictMarkers(ctx, dir.path);
   const sites = tracked !== undefined && crossedOver(tracked) ? await readSites(ctx, dir.path) : undefined;
+  const stacks = await loadStacks(ctx, dir.path);
   return {
     kind,
     ...(tracked !== undefined && !crossedOver(tracked) ? { uncrossed: true as const } : {}),
@@ -726,6 +735,7 @@ async function readRepo(
     tracked,
     ...(conflicted?.length ? { conflicted } : {}),
     apps: [],
+    stacks,
     ...(dir.pin ? { pin: dir.pin } : {}),
     ...sites,
     ...(sites?.sites ? await templateFacts(sites.sites, plxVersion) : {}),

@@ -1481,9 +1481,10 @@ test('`repo` is a key of the root marker with no template to ask it; a nested ma
   const root = site('.', { version: '0.131.0', templates: ['repo-turbo'], answers: { tenant: 'acme', repo: 'shop' } });
   assert.deepEqual(withTemplates([root]), []);
   const nested = site('apps/a', { templates: ['app-nextjs'], answers: { repo: 'shop' } });
-  assert.deepEqual(withTemplates([root, nested]), [
-    { problem: 'apps/a/PLEXUS.md: `repo` is neither reserved nor a question or read of a template it lists' },
-  ]);
+  assert.deepEqual(
+    withTemplates([{ ...root, config: config({ ...root.config, answers: { tenant: 'acme' } }) }, nested]),
+    [{ problem: 'apps/a/PLEXUS.md: `repo` is neither reserved nor a question or read of a template it lists' }],
+  );
   const sites = [{ ...root, config: config({ ...root.config, answers: { repo: 'shop' } }) }];
   assert.deepEqual(strayKeys(sites, QUESTIONED), [], '`plx update` keeps it');
 });
