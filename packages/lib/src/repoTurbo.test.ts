@@ -63,6 +63,7 @@ test('the answers of a plain app repo are the questions’ defaults', async () =
   const result = await render();
   assert.deepEqual(result.answers, {
     tenant: 'acme',
+    repo: '',
     publishes_packages: false,
     private_packages_scope: '',
     ci_strategy: 'github',
@@ -118,6 +119,17 @@ test('the tenant is required, and the error carries its help', async () => {
   assert.equal(result.errors.length, 1);
   assert.equal(result.errors[0]?.question, 'tenant');
   assert.match(result.errors[0]?.message ?? '', /Tenant slug/);
+});
+
+test('the repo is named by an answer, empty until given, and a given name is a Compose project name', async () => {
+  for (const repo of ['', 'shop', 'shop-2', 'shop_web', '0shop'])
+    assert.deepEqual((await render({ repo })).errors, [], repo);
+  for (const repo of ['Shop', '-shop', '_shop', 'shop.web', 'sh op', 'shop/web']) {
+    const { errors } = await render({ repo });
+    assert.equal(errors.length, 1, repo);
+    assert.equal(errors[0]?.question, 'repo', repo);
+    assert.match(errors[0]?.message ?? '', /A Compose project name/);
+  }
 });
 
 test('a private packages scope is empty or like @acme', async () => {

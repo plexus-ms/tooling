@@ -81,6 +81,7 @@ test('no file holds anything of the registry pair or its question', async () => 
 test('the answers are the questions’ defaults, and the org follows the tenant', async () => {
   assert.deepEqual((await render()).answers, {
     tenant: 'acme',
+    repo: '',
     github_org: 'acme',
     infrastructure: false,
     ci_strategy: 'github',
@@ -99,6 +100,15 @@ test('the tenant is required, and the error carries its help', async () => {
     ['tenant', 'github_org', 'ci_state_key'],
   );
   assert.match(result.errors[0]?.message ?? '', /Tenant slug/);
+});
+
+test('the repo is named by an answer, empty until given, and a given name is a Compose project name', async () => {
+  assert.deepEqual((await render({ repo: 'operations' })).errors, []);
+  const { errors } = await render({ repo: 'Operations' });
+  assert.deepEqual(
+    errors.map((e) => e.question),
+    ['repo'],
+  );
 });
 
 test('only a choice of the question is an answer', async () => {
