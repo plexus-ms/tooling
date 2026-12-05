@@ -363,6 +363,9 @@ deploy staging ''
 [ "$status" != 0 ] || fail "no compose file: exit code 0"
 [[ $line == "the stack: failed: "* ]] || fail "no compose file: last line: $line"
 cmp -s "$work/in-place.yaml" "$stacks/$run-shop-staging/compose.yaml" || fail "compose.yaml was written"
+echo "✓ $case"
+
+case='an invalid stack or environment name'
 for name in "$run-Shop staging" "$run-shop pre-view" "$run-shop Staging"; do
   set -- $name
   mkdir -p "$stacks/$1-$2" && touch "$stacks/$1-$2/.env"
