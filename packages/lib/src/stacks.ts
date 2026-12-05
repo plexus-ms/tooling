@@ -20,13 +20,14 @@
 // the name the key gives where it has one.
 //
 // A compose file names the image of each app as `<registry>/<app>:${PLEXUS_TAG}`
-// (TAG_VARIABLE). That image name is the whole mapping from a service to its
+// (TAG_VARIABLE), or with an error message, `${PLEXUS_TAG:?…}`, which compose
+// shows to whoever runs the file unrendered. That image name is the whole mapping from a service to its
 // app: `apps` lists the services whose image has the tag variable and names an
 // app of the repo, `pinned` those whose image does not have it. The repo's
 // registry prefixes are the paths before the last segment of every image with
 // the tag variable in any of its compose files; no environment variable or
-// other file is read for it. A tag other than exactly the tag variable, such
-// as `${PLEXUS_TAG:-dev}`, makes the image a literal pin. A service that has
+// other file is read for it. Any other tag, such as `${PLEXUS_TAG:-dev}`,
+// makes the image a literal pin. A service that has
 // no `image:` (it only builds) is not seen. `include` is not followed and an
 // `extends` that names a `file:` is read as written, so the services they
 // bring are not seen; an app that only they use is reported as unused.
@@ -57,7 +58,7 @@ import { isDirectory } from './overview.ts';
 /** The key of the root marker that names the repo; a key of the marker's own, no question of a template. */
 export const REPO_KEY = 'repo';
 
-/** The one tag variable of a compose file's own images. */
+/** The tag variable of a compose file's own images, bare; the loader also reads it with an error message (`TAGGED`). */
 export const TAG_VARIABLE = '${PLEXUS_TAG}';
 
 /** A service that runs an image of one of the repo's apps. */
@@ -221,7 +222,7 @@ async function stackAt(
 }
 
 /** A service's image as written, and what it names: the registry path before its last segment, the name, and whether the tag is the tag variable. */
-interface Image {
+export interface Image {
   service: string;
   image: string;
   prefix: string;
@@ -229,12 +230,16 @@ interface Image {
   tagged: boolean;
 }
 
-function parseImage(service: string, image: string): Image {
-  const slash = image.lastIndexOf('/');
-  const last = image.slice(slash + 1);
-  const tagged = last.endsWith(`:${TAG_VARIABLE}`);
-  const name = tagged ? last.slice(0, -TAG_VARIABLE.length - 1) : (last.split(/[:@]/)[0] ?? last);
-  return { service, image, prefix: slash < 0 ? '' : image.slice(0, slash), name, tagged };
+/** The tag variable ending an image, bare or with an error message. */
+const TAGGED = /:\$\{PLEXUS_TAG(?::\?[^}]*)?\}$/;
+
+export function parseImage(service: string, image: string): Image {
+  const tagged = TAGGED.test(image);
+  const base = tagged ? image.replace(TAGGED, '') : image;
+  const slash = base.lastIndexOf('/');
+  const last = base.slice(slash + 1);
+  const name = tagged ? last : (last.split(/[:@]/)[0] ?? last);
+  return { service, image, prefix: slash < 0 ? '' : base.slice(0, slash), name, tagged };
 }
 
 /** The images of a compose file's services, in its order; a service that builds or names no image has none. */
