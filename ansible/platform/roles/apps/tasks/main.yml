@@ -10,7 +10,10 @@
   ansible.builtin.assert:
     that:
       - plexus_apps | rejectattr('environment', 'defined') | list | length == 0
-    fail_msg: "Every record in plexus_apps names its environment; the host dir is <name>-<environment> (§ 3 PLX-Platform)."
+    fail_msg: >-
+      {% set missing = plexus_apps | rejectattr('environment', 'defined') | map(attribute='name', default='?') | list -%}
+      plexus_apps: the record{{ 's' if missing | length > 1 else '' }} '{{ missing | join("', '") }}'
+      name{{ '' if missing | length > 1 else 's' }} no environment; every record names one, for example environment: production
 
 - name: Assert app names are unique per tenant and environment
   ansible.builtin.assert:
