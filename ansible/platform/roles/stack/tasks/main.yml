@@ -101,15 +101,16 @@
 
         # The module says only "Unknown error" where migrate fails; the line
         # says how it exited and the last line it wrote. The module returns
-        # migrate's stdout as stdout, and Compose's lines of progress (" Container
-        # <name> Created ") followed by migrate's stderr as stderr: the last line
-        # is taken from stderr without those, else from stdout.
+        # migrate's stdout as stdout, and as stderr Compose's own lines, of
+        # progress (" Container <name> Created ") and of warning
+        # (time="…" level=warning msg="…"), among migrate's stderr: the last
+        # line is taken from stderr without Compose's, else from stdout.
         - name: Check that migrate succeeded
           when: stack_migrate is not skipped and stack_migrate.rc | default(1) != 0
           vars:
             stack_migrate_said: >-
               {{ (stack_migrate.stderr | default('')).splitlines()
-                 | reject('match', '^ (Container|Network|Volume|Image) \S+ ') | map('trim') | select | list
+                 | reject('match', '^ (Container|Network|Volume|Image) \S+ |^time="[^"]*" level=') | map('trim') | select | list
                  or (stack_migrate.stdout | default('')).splitlines() | map('trim') | select | list }}
           ansible.builtin.fail:
             msg: >-
