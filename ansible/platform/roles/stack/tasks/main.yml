@@ -76,28 +76,35 @@
       ansible.builtin.set_fact:
         stack_written: "{{ stack_changed }}"
 
-    - name: Pull the images
-      when: stack_changed
-      community.docker.docker_compose_v2_pull:
-        project_src: "{{ stack_dir }}"
-        project_name: "{{ stack_project }}"
+    # A dry run stops here: Compose would run against the file in place,
+    # which the dry run has not replaced.
+    - name: Pull, migrate and bring the stack up
+      when: not ansible_check_mode
+      block:
+        - name: Pull the images
+          when: stack_changed
+          community.docker.docker_compose_v2_pull:
+            project_src: "{{ stack_dir }}"
+            project_name: "{{ stack_project }}"
 
-    - name: Run the service migrate
-      when: stack_changed and 'migrate' in stack_services
-      community.docker.docker_compose_v2_run:
-        project_src: "{{ stack_dir }}"
-        project_name: "{{ stack_project }}"
-        service: migrate
-        cleanup: true
-        tty: false
-        interactive: false
+        - name: Run the service migrate
+          when: stack_changed and 'migrate' in stack_services
+          community.docker.docker_compose_v2_run:
+            project_src: "{{ stack_dir }}"
+            project_name: "{{ stack_project }}"
+            service: migrate
+            cleanup: true
+            tty: false
+            interactive: false
 
-    - name: Bring the stack up
-      ansible.builtin.include_tasks: up.yml
+        - name: Bring the stack up
+          ansible.builtin.include_tasks: up.yml
 
     - name: Note that the environment is deployed
       ansible.builtin.set_fact:
-        stack_outcome: "{{ 'deployed' if stack_changed or stack_up is changed else 'unchanged' }}"
+        stack_outcome: >-
+          {{ ('would deploy' if stack_changed else 'unchanged') if ansible_check_mode
+             else ('deployed' if stack_changed or stack_up is changed else 'unchanged') }}
 
   rescue:
     - name: Note why the deploy failed
@@ -154,4 +161,4 @@
 - name: Result
   ansible.builtin.debug:
     msg: "{{ stack_project | default('the stack') }}: {{ stack_outcome }}"
-  failed_when: stack_outcome not in ['deployed', 'unchanged']
+  failed_when: stack_outcome not in ['deployed', 'unchanged', 'would deploy']
