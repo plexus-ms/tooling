@@ -382,3 +382,23 @@ deploy profiled "$work/oneshot.yaml"
 [ "$line" = "$run-shop-profiled: deployed" ] || fail "last line: $line"
 [ -z "$(docker ps -q --filter "label=com.docker.compose.project=$run-shop-profiled")" ] || fail "containers left running"
 echo "✓ $case"
+
+# The lowest community.docker the collection's galaxy.yml accepts runs a
+# whole deploy, migrate among it: where Ansible already has a version in the
+# range, as the ansible package brings one, ansible-galaxy installs no other,
+# so the lowest is what a job or a person may run with. It comes from Galaxy
+# once per run, before the collections path, and the case says so and passes
+# where it cannot be fetched.
+case='a deploy with the lowest community.docker the collection accepts'
+lowest=$(sed -n 's/^ *community\.docker: *">=\([0-9.]*\)".*/\1/p' ansible/platform/galaxy.yml)
+[ -n "$lowest" ] || fail "ansible/platform/galaxy.yml names no lowest community.docker"
+if ansible-galaxy collection install --no-deps -p "$work/lowest" "community.docker:==$lowest" </dev/null >"$work/out" 2>&1; then
+  environment lowest
+  ANSIBLE_COLLECTIONS_PATH="$work/lowest:$ANSIBLE_COLLECTIONS_PATH" deploy lowest "$work/v1.yaml"
+  [ "$status" = 0 ] || fail "community.docker $lowest: exit code $status"
+  [ "$line" = "$run-shop-lowest: deployed" ] || fail "community.docker $lowest: last line: $line"
+  [ "$(migrations lowest)" = 1 ] || fail "community.docker $lowest: migrate ran $(migrations lowest) times"
+  echo "✓ $case ($lowest)"
+else
+  echo "stack-playbook: community.docker $lowest could not be fetched from Galaxy; $case skipped"
+fi

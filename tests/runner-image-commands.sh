@@ -25,7 +25,7 @@
 # holds a `base` command, or a package or a step really brings its command,
 # which only the second form shows; and the tools a repo pins and mise installs per job (plx, turbo,
 # a repo's own node, pnpm or PostgreSQL), which are the repo's and not the
-# image's.
+# image's, and Ansible, which the job deploy installs for plx deploy.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

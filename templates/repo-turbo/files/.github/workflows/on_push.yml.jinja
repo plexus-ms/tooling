@@ -65,7 +65,7 @@ jobs:
 {% endraw %}{% else %}{% raw %}name: on_push
 
 # Generated from templates/repo-turbo of @plexus-ms/cli: edit the template, never this file.
-# On a push to main or develop: the job repo runs test, build, e2e and publish, then the job deploy deploys every app.
+# On a push to main or develop: the job repo runs test, build, e2e and publish, then the job deploy deploys every stack.
 
 on:
   # No paths filter: a branch created at a known commit pushes no files and would start nothing.
@@ -125,6 +125,10 @@ jobs:
     concurrency:
       group: on_push-deploy-${{ github.ref }}
       cancel-in-progress: false
+    # The digests of the apps' images are read from the forge's registry with the job's own token.
+    permissions:
+      contents: read
+      packages: read
     # The job holds the deploy key and runs nothing of the repo's code: mise ignores every config file of the
     # checkout, and installs plx and what it runs on from the versions named here.
     # The install step runs outside the checkout, whose file tasks mise would have to trust; the action puts no
@@ -144,8 +148,9 @@ jobs:
         env:
           MISE_SYSTEM_SHIMS_DIR: ${{ runner.temp }}/mise-system-shims
         run: mise use -g node@{% endraw %}{{ node_version }}{% raw %} 'npm:@plexus-ms/cli[allow_low_downloads=true]@{% endraw %}{{ _plexus_version }}{% raw %}' 'npm:@plexus-ms/cli-ci[allow_low_downloads=true]@{% endraw %}{{ _plexus_version }}{% raw %}'
-      - id: setup{% endraw %}{% if ci_service_account %}{% raw %}
+      - id: setup
         env:
+          GITHUB_TOKEN: ${{ github.token }}{% endraw %}{% if ci_service_account %}{% raw %}
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}{% endraw %}{% endif %}
         run: plx-ci setup deploy --overlay {{ ci_overlay }}{% raw %}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -153,7 +158,20 @@ jobs:
           repository: ${{ github.repository_owner }}/operations
           token: ${{ steps.setup.outputs.operations-token }}
           path: operations
-      - run: plx deploy --inventory operations/inventory{% endraw %}
+      # Ansible, at the major the collection is tested with, and the collection plexus.platform at the Plexus version of
+      # the plx above, which plx deploy runs the stack playbook of, with the community.docker its galaxy.yml names where
+      # Ansible's own is older: installed outside the checkout as plx is, the collection where the verb's Ansible looks.
+      - working-directory: ${{ runner.temp }}
+        env:
+          MISE_SYSTEM_SHIMS_DIR: ${{ runner.temp }}/mise-system-shims
+        run: mise use -g python@3.14 uv 'ansible[uvx=true]@15'
+      - working-directory: ${{ runner.temp }}
+        env:
+          ANSIBLE_COLLECTIONS_PATH: ${{ runner.temp }}/collections
+        run: ansible-galaxy collection install 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,{% endraw %}{{ _plexus_version }}{% raw %}'
+      - env:
+          ANSIBLE_COLLECTIONS_PATH: ${{ runner.temp }}/collections
+        run: plx deploy --inventory operations/inventory{% endraw %}
 {%- if ci_overlay == 'netbird' %}{% raw %}
       - if: ${{ always() && steps.setup.outputs.joined == 'true' }}
         run: sudo netbird down || true{% endraw %}

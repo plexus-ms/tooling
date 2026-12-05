@@ -1,19 +1,19 @@
-// The one reader of an app's compose file (§ 2 PLX-App), for every verb that
-// looks into one: the deploy verb reads the app service's healthcheck from it
-// before it reaches a host, and doctor runs the compose checks of PLX-App
-// over it. It reads what compose would read as far as plain YAML goes, with
-// anchors and merge keys resolved, and `${…}` interpolation left as written.
-// A service that `extends` another service of the same file is read merged
-// with it, through a chain of such services (`resolveExtends`); services that
-// extend each other in a cycle are an error naming them, as compose refuses
-// them. Not read: the files an `include` names, whose presence is recorded so
-// that a reader can say what it did not read, and a service an `extends`
-// takes from another file (`file:`), where the chain stops and the service is
-// read as written. Where the merge differs from compose's: a list both sides
-// give is de-duplicated by value as written, where compose first normalizes
-// it (so `.env` and `./.env` are two entries to both, while `"3000"` and
-// `3000` are one port to both), and volumes and devices are not merged by
-// their target in the container, as compose merges them.
+// The one reader of a stack's compose file (§ 2 PLX-Stack), for every verb
+// that looks into one: the stack loader reads its services' images from it,
+// the deploy verb the images of its apps, and doctor runs the compose checks
+// of PLX-Stack over it. It reads what compose would read as far as plain YAML
+// goes, with anchors and merge keys resolved, and `${…}` interpolation left as
+// written. A service that `extends` another service of the same file is read
+// merged with it, through a chain of such services (`resolveExtends`);
+// services that extend each other in a cycle are an error naming them, as
+// compose refuses them. Not read: the files an `include` names, whose presence
+// is recorded so that a reader can say what it did not read, and a service an
+// `extends` takes from another file (`file:`), where the chain stops and the
+// service is read as written. Where the merge differs from compose's: a list
+// both sides give is de-duplicated by value as written, where compose first
+// normalizes it (so `.env` and `./.env` are two entries to both, while
+// `"3000"` and `3000` are one port to both), and volumes and devices are not
+// merged by their target in the container, as compose merges them.
 import { parse } from 'yaml';
 import { UsageError } from './version.ts';
 
@@ -26,12 +26,6 @@ export interface Compose {
   /** The file has a top-level `include`, whose files are not read. */
   includes?: true;
 }
-
-/**
- * The app service: the one the deploy verb reads the live image and the
- * health status from (§ 6 PLX-Delivery), named `web` by convention.
- */
-export const APP_SERVICE = 'web';
 
 export const isMapping = (value: unknown): value is Mapping =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -55,53 +49,14 @@ export function parseCompose(text: string, path: string): Compose {
 }
 
 /**
- * The deploy verb's placeholder for the image ref (§ 3 PLX-App), in any
- * spelling `${PLEXUS_DEPLOYMENT_IMAGE…}`: the verb pins every one of them to
- * the same ref, so two spellings name the same image.
- */
-export const IMAGE_PLACEHOLDER = /\$\{PLEXUS_DEPLOYMENT_IMAGE(:[^}]*)?\}/g;
-
-/**
  * The deploy verb's placeholder for the commit sha, the commit a deployment
- * was started from, in any spelling `${PLEXUS_COMMIT_SHA…}`. Optional on both
- * sides: a file without it ignores a commit sha given, and a file with it and
- * none given is left to compose, whose default the spelling names
- * (`${PLEXUS_COMMIT_SHA:-}`).
+ * was started from, in any spelling `${PLEXUS_COMMIT_SHA…}`: the verb pins
+ * the commit in place of every one, and a file without one is given none.
+ * Where nothing pins it, as in development, compose's default applies
+ * (`${PLEXUS_COMMIT_SHA:-}`). `$${PLEXUS_COMMIT_SHA}` is compose's escape for
+ * the literal text, and no placeholder.
  */
-export const COMMIT_SHA_PLACEHOLDER = /\$\{PLEXUS_COMMIT_SHA(:[^}]*)?\}/g;
-
-/**
- * Whether a compose text interpolates the display-version variable the deploy
- * verb pins no more, in either of compose's forms: `${NAME…}` with a default,
- * an error or none, and `$NAME`; `$$` escapes the dollar. The one definition:
- * the deploy verb refuses such a file, and `plx doctor` reports it first.
- * The text is read as text, so a comment that spells the form counts.
- */
-export const holdsRetiredDisplayVersion = (text: string): boolean =>
-  /(?<!\$)\$(\{PLEXUS_DISPLAY_VERSION[}:?+-]|PLEXUS_DISPLAY_VERSION(?![A-Za-z0-9_]))/.test(text);
-
-/** Where an app's run shape is, in the order the deploy verb reads, relative to the app's source directory. */
-const COMPOSE_FILES = ['docker/compose.yaml', 'compose.yaml'] as const;
-
-/**
- * The first of COMPOSE_FILES that can be read under `source`, with its path
- * relative to `source`; none where neither can. The one choice of file: the
- * deploy verb deploys it, and `plx doctor` reports the placeholder in it.
- */
-export async function readComposeFile(
-  read: (path: string) => Promise<string>,
-  source: string,
-): Promise<{ path: string; text: string } | undefined> {
-  for (const path of COMPOSE_FILES) {
-    try {
-      return { path, text: await read(`${source}/${path}`) };
-    } catch {}
-  }
-  return undefined;
-}
-
-/** An image as the deploy verb will run it: every spelling of the placeholder as one. */
-export const normalImage = (image: string): string => image.replace(IMAGE_PLACEHOLDER, '${PLEXUS_DEPLOYMENT_IMAGE}');
+export const COMMIT_SHA_PLACEHOLDER = /(?<!\$)\$\{PLEXUS_COMMIT_SHA(:[^}]*)?\}/g;
 
 /** Lists compose concatenates when a service extends another, dropping duplicates; any other list of the service replaces the base's. */
 const CONCATENATED = new Set([
@@ -184,12 +139,6 @@ function merge(base: Mapping, service: Mapping): Mapping {
     else merged[key] = value;
   }
   return merged;
-}
-
-/** The app service's healthcheck as the file spells it, if it declares one that is a mapping. */
-export function healthcheckOf(compose: Compose): Mapping | undefined {
-  const check = compose.services[APP_SERVICE]?.healthcheck;
-  return isMapping(check) ? check : undefined;
 }
 
 /** Compose's truthy spellings of a boolean, any case, quoted or not: `true`, `yes`, `y`, `on`. */

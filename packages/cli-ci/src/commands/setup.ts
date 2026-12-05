@@ -94,9 +94,11 @@
 //      client ID and the repo.
 //   6. Say where the App's credentials or the vault were read.
 //   7. Log in, each file 0600 in a directory 0700 under RUNNER_TEMP:
-//        repo       publishing images: to the forge's image registry with the
-//                   job's own token (GITHUB_TOKEN as GITHUB_ACTOR), in a
-//                   Docker config of the job's own, which buildx reads
+//        repo       publishing images, and deploy: to the forge's image
+//        deploy     registry with the job's own token (GITHUB_TOKEN as
+//                   GITHUB_ACTOR), in a Docker config of the job's own, which
+//                   buildx reads: the images are pushed with it, and plx
+//                   deploy reads their digests with it
 //        all but    with `--private-packages`, to the forge's package registry
 //        deploy     with the job's own token, in a user-level npmrc; a repo
 //                   job with `--publishes github` too, and its npmrc maps the

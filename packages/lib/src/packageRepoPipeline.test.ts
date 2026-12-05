@@ -314,11 +314,18 @@ const withoutPublish = (text: string) => text.replace(/^\[tasks\.publish\]\n[\s\
 const uncommented = (text: string) =>
   text.replace(/^ {6}# The publish run builds where the cache has no build, and that build needs the key\.\n/m, '');
 
+/**
+ * An on_push.yml without its job deploy, which runs the stack playbook since, and the line of its header that says
+ * what that job deploys; pipeline.test.ts holds the job.
+ */
+const withoutDeploy = (text: string) =>
+  text.replace(/^ {2}deploy:\n[\s\S]*$/m, '').replace(/, then the job deploy deploys every (app|stack)\.$/m, '');
+
 /** The file at `path` of a render, as far as an app repo's render still holds it to the earlier one. */
 const held = (path: string, text: string) =>
-  path === 'mise.toml' ? withoutPublish(text) : path.endsWith('on_push.yml') ? uncommented(text) : text;
+  path === 'mise.toml' ? withoutPublish(text) : path.endsWith('on_push.yml') ? withoutDeploy(uncommented(text)) : text;
 
-test('an app repo’s three workflows but the comment on the key of its publish step, and its mise.toml but its publish, render as they did at the last version whose package repos called the reusable workflows', () => {
+test('an app repo’s three workflows but the comment on the key of its publish step and the job deploy, and its mise.toml but its publish, render as they did at the last version whose package repos called the reusable workflows', () => {
   const shapes = distinct({ ...CHOICES['repo-turbo'], publishes_packages: [false] }, (answers: Answers) =>
     renderAt([repoTurbo, updates], answers),
   );

@@ -28,36 +28,19 @@ export {
   readChangeset,
   workspaceGlobs,
 } from './changeset.ts';
-export {
-  type Compose,
-  declaresHealthcheck,
-  healthcheckOf,
-  type Mapping,
-  parseCompose,
-} from './compose.ts';
+export { type Compose, declaresHealthcheck, type Mapping, parseCompose } from './compose.ts';
 export { filesWithConflictMarkers, hasConflictMarkers, hasUnmergedEntries } from './conflicts.ts';
 export { type Consumer, expectedBranch, findRepos } from './consumers.ts';
 export { Context, type Options } from './context.ts';
 export {
-  type AppOutcome,
-  type AppRepoEnvironment,
-  type Deploy,
   type DeployOptions,
-  defaultAppDir,
+  type DeployOutcome,
+  type DeployRun,
   deploy,
-  deployEnvironment,
-  describeDeploy,
-  type EnvironmentDeploy,
-  type EnvironmentOptions,
   imagePrefix,
   imageRef,
-  isOperationsRepo,
-  type OperationsEnvironment,
-  q as shellQuote,
   renderCommitSha,
-  renderCompose,
-  type Shown,
-  unreadableMarker,
+  type StackOutcome,
 } from './deploy.ts';
 export {
   DEFAULT_ENVIRONMENT,
@@ -65,7 +48,6 @@ export {
   type Deployment,
   type DeployTargets,
   deployLegs,
-  deploymentSlug,
   ENVIRONMENT_BRANCHES,
   type EnvironmentTargets,
   environmentOf,
@@ -76,7 +58,6 @@ export {
   selectDeployTargets,
   targetsIn,
   type Untargeted,
-  untargetedError,
 } from './deployTargets.ts';
 export {
   type AppFacts,
@@ -141,6 +122,7 @@ export {
   type GitFacet,
   isNotable,
   isOperations,
+  isOperationsRepo,
   type Kind,
   shortRemote,
   type Unit,

@@ -1,16 +1,16 @@
 {% raw %}name: deploy
 
 # Generated from templates/repo-operations of @plexus-ms/cli: edit the template, never this file.
-# On a push to main that changes apps/, or started by hand, where it can be run dry: the job deploy deploys every third-party app of the repo into production.
+# On a push to main that changes a stack, or started by hand, where it can be run dry: the job deploy deploys every stack of the repo, each of third-party software, into production.
 
 on:
   push:
     branches: [main]
-    paths: ['apps/**']
+    paths: ['stack/**', 'stacks/**']
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Print every line the deploys would run, and change no host
+        description: Run each stack’s playbook in check mode, which changes no host
         type: boolean
         default: false
 
@@ -45,11 +45,24 @@ jobs:
         run: mise use -g node@24 'npm:@plexus-ms/cli[allow_low_downloads=true]@{% endraw %}{{ _plexus_version }}{% raw %}' 'npm:@plexus-ms/cli-ci[allow_low_downloads=true]@{% endraw %}{{ _plexus_version }}{% raw %}'
       - id: setup
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
         run: plx-ci setup deploy --overlay {% endraw %}{{ ci_overlay }}{% raw %}
+      # Ansible, at the major the collection is tested with, and the collection plexus.platform at the Plexus version of
+      # the plx above, which plx deploy runs the stack playbook of, with the community.docker its galaxy.yml names where
+      # Ansible's own is older: installed outside the checkout as plx is, the collection where the verb's Ansible looks.
+      - working-directory: ${{ runner.temp }}
+        env:
+          MISE_SYSTEM_SHIMS_DIR: ${{ runner.temp }}/mise-system-shims
+        run: mise use -g python@3.14 uv 'ansible[uvx=true]@15'
+      - working-directory: ${{ runner.temp }}
+        env:
+          ANSIBLE_COLLECTIONS_PATH: ${{ runner.temp }}/collections
+        run: ansible-galaxy collection install 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,{% endraw %}{{ _plexus_version }}{% raw %}'
       - env:
+          ANSIBLE_COLLECTIONS_PATH: ${{ runner.temp }}/collections
           PLX_DRY_RUN: ${{ inputs.dry_run }}
-        run: plx deploy --environment production{% endraw %}
+        run: plx deploy --environment production --inventory inventory{% endraw %}
 {%- if ci_overlay == 'netbird' %}{% raw %}
       - if: ${{ always() && steps.setup.outputs.joined == 'true' }}
         run: sudo netbird down || true{% endraw %}

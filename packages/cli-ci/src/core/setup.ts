@@ -177,16 +177,7 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
       variables.PLX_TURBO_SHARED_TOKEN = await vault.read(`op://${vaultName}/turbo-cache/shared-token`);
       variables.PLX_TURBO_TRUSTED_TOKEN = await vault.read(`op://${vaultName}/turbo-cache/trusted-token`);
     }
-    if (images) {
-      const docker = join(temp, 'docker');
-      // The forge masks its token, not the token encoded.
-      const auth = Buffer.from(`${need('GITHUB_ACTOR', env)}:${need('GITHUB_TOKEN', env)}`).toString('base64');
-      mask(ctx, auth);
-      plan.push(
-        ...login(join(docker, 'config.json'), `${JSON.stringify({ auths: { [IMAGE_REGISTRY]: { auth } } })}\n`),
-      );
-      variables.DOCKER_CONFIG = docker;
-    }
+    if (images) variables.DOCKER_CONFIG = imageLogin(ctx, env, temp, plan);
   } else if (permissions) {
     // plx update asks the forge for the versions and opens its pull request with gh; found or installed before the
     // token is minted, so that a runner that cannot have it fails before any token exists.
@@ -216,6 +207,8 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
       run('ssh-add', ['-'], { input: sshKey, env: { SSH_AUTH_SOCK: socket } }),
     );
     variables.SSH_AUTH_SOCK = socket;
+    // plx deploy reads the digest of each app's image from the registry.
+    variables.DOCKER_CONFIG = imageLogin(ctx, env, temp, plan);
   }
   // Before it publishes, `changeset publish` asks the registry of each package's scope which versions exist: a
   // package repo that publishes to the forge's registry has its scope, the owner's in lower case as that registry
@@ -374,6 +367,20 @@ function hand(ctx: Context, what: string, file: () => string, values: Record<str
     if (value.includes('\n')) throw new Error(`${name} spans lines, and ${what} take one line each`);
     appendFileSync(path, `${name}=${value}\n`);
   }
+}
+
+/**
+ * The login to the forge's image registry with the job's own token, in a
+ * Docker config of the job's own, which buildx reads: its steps added to
+ * `plan`, and the directory for DOCKER_CONFIG returned.
+ */
+function imageLogin(ctx: Context, env: NodeJS.ProcessEnv, temp: string, plan: Plan): string {
+  const docker = join(temp, 'docker');
+  // The forge masks its token, not the token encoded.
+  const auth = Buffer.from(`${need('GITHUB_ACTOR', env)}:${need('GITHUB_TOKEN', env)}`).toString('base64');
+  mask(ctx, auth);
+  plan.push(...login(join(docker, 'config.json'), `${JSON.stringify({ auths: { [IMAGE_REGISTRY]: { auth } } })}\n`));
+  return docker;
 }
 
 /** A login of the job's own: `content` at `path`, 0600 in a directory 0700, so that no other user reads it. */
