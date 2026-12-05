@@ -349,14 +349,20 @@ async function doctorOf(target: string): Promise<{ findings: string[]; units: nu
 
 /**
  * What the doctor still finds while the app's Dockerfile is at docker/Dockerfile, where the template renders it
- * today: no app `web`, so its stack names an image of no app. Both go once the template renders apps/<app>/Dockerfile.
+ * today: no app `<app>`, and each service on its image runs an image of no app. All of them go once the template
+ * renders apps/<app>/Dockerfile.
  */
-const DOCKERFILE = (...apps: string[]) => [
-  ...apps.map((app) => `apps/${app}: no apps/${app}/Dockerfile`),
-  ...apps.map(
-    (app) =>
-      `stack: service \`${app}\` runs \`ghcr.io/acme/${app}:\${PLEXUS_TAG:?set by the deploy}\`, which names no app of the repo`,
+const DOCKERFILE = (services: Record<string, string>, migrate?: string) => [
+  ...[...new Set(Object.values(services))].map((app) => `apps/${app}: no apps/${app}/Dockerfile`),
+  ...Object.entries(services).map(
+    ([service, app]) =>
+      `stack: shop: service \`${service}\` runs \`ghcr.io/acme/${app}:\${PLEXUS_TAG:?set by the deploy}\`, and apps/${app} has no Dockerfile`,
   ),
+  ...(migrate === undefined
+    ? []
+    : [
+        `stack: the \`migrate\` service runs \`ghcr.io/acme/${migrate}:\${PLEXUS_TAG:?set by the deploy}\`, not the image of an app of the stack`,
+      ]),
 ];
 
 test('a repo from repo-turbo with updates beside it, an app from app-nextjs and a stack from stack in it: the trees and the markers, and the newborn repo passes the doctor', async () => {
@@ -402,7 +408,7 @@ test('a repo from repo-turbo with updates beside it, an app from app-nextjs and 
   const app = await nested(join(target, 'apps', 'web'), ['app-nextjs'], { name: 'web' });
   assert.equal(app.kind, 'app');
   const appMarker = text(target, 'apps/web/PLEXUS.md');
-  assert.match(appMarker, /^---\ntemplates: \[app-nextjs\]\nname: web\nmigrates: false\n---\n\n/);
+  assert.match(appMarker, /^---\ntemplates: \[app-nextjs\]\nmigrates: false\nname: web\n---\n\n/);
   assert.ok(!appMarker.includes('version'));
   assert.ok(!appMarker.includes('tenant'));
   assert.ok(!appMarker.includes('profile'));
@@ -429,7 +435,7 @@ test('a repo from repo-turbo with updates beside it, an app from app-nextjs and 
   );
 
   const report = await doctorOf(target);
-  assert.deepEqual(report.findings, DOCKERFILE('web'));
+  assert.deepEqual(report.findings, DOCKERFILE({ web: 'web' }));
   assert.equal(report.units, 3);
 });
 
@@ -439,7 +445,7 @@ test('a stateful stack whose app carries the migration passes the doctor as born
   await nested(join(target, 'stack'), ['stack'], { apps: 'web', profile: 'stateful' });
   assert.match(text(target, 'apps/web/PLEXUS.md'), /\nmigrates: true\n/);
   assert.match(text(target, 'stack/PLEXUS.md'), /\nprofile: stateful\n/);
-  assert.deepEqual((await doctorOf(target)).findings, DOCKERFILE('web'));
+  assert.deepEqual((await doctorOf(target)).findings, DOCKERFILE({ web: 'web', migrate: 'web' }, 'web'));
 });
 
 test('a second app joins the stack by a service the person writes, as the stackâ€™s marker says', async () => {
@@ -455,7 +461,7 @@ test('a second app joins the stack by a service the person writes, as the stackâ
     .replace('/web:', '/admin:')
     .replace(/ {4}ports:\n {6}- .*\n/, '');
   write(target, { 'stack/compose.yaml': `${compose}${admin}` });
-  assert.deepEqual((await doctorOf(target)).findings.sort(), DOCKERFILE('admin', 'web').sort());
+  assert.deepEqual((await doctorOf(target)).findings.sort(), DOCKERFILE({ web: 'web', admin: 'admin' }).sort());
 });
 
 // The version the repo is on is the running plx's: the bundled templates are that version's.

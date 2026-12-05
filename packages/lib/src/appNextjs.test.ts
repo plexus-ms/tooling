@@ -51,7 +51,7 @@ test('the app asks no profile, which is its stack’s, and carries migrate and s
   const migrating = await render({ migrates: true });
   const scripts = JSON.parse(textOf(migrating, 'package.json')).scripts;
   assert.ok('migrate' in scripts && 'seed' in scripts);
-  assert.match(scripts.migrate, /the migrate service of its stack's compose file/);
+  assert.match(scripts.migrate, /the migrate service in the compose file of its stack/);
   assert.match(textOf(migrating, 'PLEXUS.md'), /`migrate` and `seed`/);
   assert.deepEqual((await render({ profile: 'stateful' })).unused, ['profile']);
 });

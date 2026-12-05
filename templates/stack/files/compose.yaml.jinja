@@ -1,18 +1,23 @@
-services:
-  web:
-    image: ${PLEXUS_DEPLOYMENT_IMAGE:?rendered by the deploy verb}
+# Generated from plexus-ms/tooling, templates/stack, once: the stack's own from then on, which no update touches.
+# Every service of the stack, in all its environments (PLX-Stack); an app's healthcheck asks app-nextjs's /healthz.
+{%- set names = apps.split(',') | map('trim') | reject('equalto', '') | list %}
+services:{% if not names %} {}{% endif %}
+{%- for app in names %}
+{%- if not loop.first %}
+{% endif %}
+  {{ app }}:
+    image: ghcr.io/{{ tenant }}/{{ app }}:${PLEXUS_TAG:?set by the deploy}
     restart: unless-stopped
     environment:
       NODE_ENV: production
-      # The commit the deployment was started from, pinned by the deploy verb; empty where none is handed over.
-      PLEXUS_COMMIT_SHA: ${PLEXUS_COMMIT_SHA:-}
     env_file:
       - path: .env
-        required: false
       - path: .env.secret
         required: false
+{%- if loop.first %}
     ports:
       - "127.0.0.1:${PLEXUS_LOOPBACK_PORT:?set by the platform playbook}:3000"
+{%- endif %}
     labels:
       plexus.tenant: {{ tenant }}
     healthcheck:
@@ -26,10 +31,11 @@ services:
       retries: 3
       start_period: 60s
       start_interval: 1s
-{%- if profile == "stateful" %}
+{%- endfor %}
+{%- if profile == "stateful" and names %}
 
   migrate:
-    image: ${PLEXUS_DEPLOYMENT_IMAGE:?rendered by the deploy verb}
+    image: ghcr.io/{{ tenant }}/{{ names[0] }}:${PLEXUS_TAG:?set by the deploy}
     profiles: ["migrate"]
     # npm, not pnpm: the image holds node and the directory the app's build leaves, and nothing else.
     entrypoint: ["npm", "run", "migrate"]
@@ -37,12 +43,11 @@ services:
       NODE_ENV: production
     env_file:
       - path: .env
-        required: false
       - path: .env.secret
         required: false
     labels:
       plexus.tenant: {{ tenant }}
 
-  # Data services go here, each a dependency of web and migrate, with its data in a named volume,
-  # never in a bind-mounted directory (§ 9.1 PLX-App).
+  # Data services go here, each a dependency of the services that use it, with its data in a named volume, never in
+  # a bind-mounted directory (§ 9.1 PLX-Stack).
 {%- endif %}
