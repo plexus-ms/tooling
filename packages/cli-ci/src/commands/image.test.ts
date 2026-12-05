@@ -379,3 +379,82 @@ test('an app whose Dockerfile is still in docker/ is no app: at the root it is n
   assert.equal(one.status, 2);
   assert.match(one.stderr, /website is no app.*apps\/website\/Dockerfile/);
 });
+
+const pushed = (calls: Call[]) => calls.filter((c) => c.args[1] === 'build' || c.args[2] === 'create');
+
+test('at the root, a key missing for a pruned app is refused before any image is made, and names the app', () => {
+  const { root } = checkout();
+  const fake = fakeDocker(root);
+  const ran = plxCi(root, ['image'], fake.bin, { GITHUB_REPOSITORY: 'acme/web' });
+  assert.equal(ran.status, 2);
+  assert.match(ran.stderr, /apps\/solver.*NEXT_SERVER_ACTIONS_ENCRYPTION_KEY is empty/);
+  assert.deepEqual(pushed(fake.calls()), []);
+  assert.deepEqual(fake.held(), {});
+});
+
+test('at the root, no key is needed for a pruned app whose image the registry holds', () => {
+  const { root } = checkout();
+  const fake = fakeDocker(root, {
+    holds: [`ghcr.io/acme/solver:build-${SOLVER}`, `ghcr.io/acme/website:build-${HASH}`],
+  });
+  const ran = plxCi(root, ['image'], fake.bin, { GITHUB_REPOSITORY: 'acme/web' });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.deepEqual(builds(fake.calls()), []);
+});
+
+test('at the root, an app without a build hash is named, and nothing is made before it is found', () => {
+  const { root } = checkout();
+  rmSync(join(root, 'apps/solver/.next/BUILD_ID'));
+  const fake = fakeDocker(root);
+  const ran = plxCi(root, ['image'], fake.bin, ROOT_ENV);
+  assert.equal(ran.status, 1);
+  assert.match(ran.stderr, /apps\/solver.*BUILD_ID/);
+  assert.deepEqual(pushed(fake.calls()), []);
+});
+
+test('at the root, a pruned app without a package.json is named', () => {
+  const { root } = checkout();
+  rmSync(join(root, 'apps/solver/package.json'));
+  const fake = fakeDocker(root, { holds: [`ghcr.io/acme/website:build-${HASH}`] });
+  const ran = plxCi(root, ['image'], fake.bin, ROOT_ENV);
+  assert.equal(ran.status, 2);
+  assert.match(ran.stderr, /apps\/solver\/package\.json/);
+  assert.deepEqual(builds(fake.calls()), []);
+});
+
+test('a checkout whose own path ends in apps/<name> is still the root', () => {
+  const { root } = checkout();
+  const base = mkdtempSync(join(tmpdir(), 'plx-ci-image-'));
+  dirs.push(base);
+  mkdirSync(join(base, 'apps'));
+  const moved = join(base, 'apps', 'myrepo');
+  renameSync(root, moved);
+  const fake = fakeDocker(base, {
+    holds: [`ghcr.io/acme/website:build-${HASH}`, `ghcr.io/acme/solver:build-${SOLVER}`],
+  });
+  const ran = plxCi(moved, ['image'], fake.bin, { GITHUB_REPOSITORY: 'acme/web' });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(ran.stdout.trim().split('\n').length, 2);
+});
+
+test('--pruned names one app’s mode and is refused at the root', () => {
+  const { root } = checkout();
+  const fake = fakeDocker(root);
+  const ran = plxCi(root, ['image', '--pruned'], fake.bin, ROOT_ENV);
+  assert.equal(ran.status, 2);
+  assert.match(ran.stderr, /--pruned/);
+  assert.deepEqual(fake.calls(), []);
+});
+
+test('outside a checkout it is a usage error, at a would-be root and in a would-be app directory', () => {
+  const base = mkdtempSync(join(tmpdir(), 'plx-ci-image-'));
+  dirs.push(base);
+  write(join(base, 'apps/shop/Dockerfile'), 'FROM scratch\n');
+  const fake = fakeDocker(base);
+  for (const cwd of [base, join(base, 'apps', 'shop')]) {
+    const ran = plxCi(cwd, ['image'], fake.bin, { GITHUB_REPOSITORY: 'acme/web' });
+    assert.equal(ran.status, 2, ran.stderr);
+    assert.match(ran.stderr, /checkout/);
+  }
+  assert.deepEqual(fake.calls(), []);
+});
