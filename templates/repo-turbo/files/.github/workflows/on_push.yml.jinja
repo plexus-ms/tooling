@@ -158,13 +158,13 @@ jobs:
           repository: ${{ github.repository_owner }}/operations
           token: ${{ steps.setup.outputs.operations-token }}
           path: operations
-      # Ansible, which brings community.docker, and the collection plexus.platform at the Plexus version of the plx above,
-      # which plx deploy runs the stack playbook of: installed outside the checkout as plx is, the collection where the
-      # verb's Ansible looks.
+      # Ansible, at the major the collection is tested with, and the collection plexus.platform at the Plexus version of
+      # the plx above, which plx deploy runs the stack playbook of, with the community.docker its galaxy.yml names where
+      # Ansible's own is older: installed outside the checkout as plx is, the collection where the verb's Ansible looks.
       - working-directory: ${{ runner.temp }}
         env:
           MISE_SYSTEM_SHIMS_DIR: ${{ runner.temp }}/mise-system-shims
-        run: mise use -g python@3.14 uv 'ansible[uvx=true]@latest'
+        run: mise use -g python@3.14 uv 'ansible[uvx=true]@15'
       - working-directory: ${{ runner.temp }}
         env:
           ANSIBLE_COLLECTIONS_PATH: ${{ runner.temp }}/collections
