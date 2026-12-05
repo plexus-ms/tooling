@@ -7,17 +7,25 @@
         stack_dir: "{{ stack_root }}/{{ stack_name }}-{{ stack_environment }}"
         stack_compose: "{{ stack_compose_file | ansible.builtin.realpath }}"
 
-    - name: Read the services the compose file declares
+    - name: Read the compose file
       ansible.builtin.set_fact:
-        stack_services: "{{ (lookup('ansible.builtin.file', stack_compose) | from_yaml).services | default({}) }}"
+        stack_text: "{{ lookup('ansible.builtin.file', stack_compose, rstrip=false) }}"
 
     - name: Look for the compose.yaml in place
       ansible.builtin.stat:
         path: "{{ stack_dir }}/compose.yaml"
+        checksum_algorithm: sha1
       register: stack_present
 
+    # Nothing to pull or migrate where the file is the one in place: Compose
+    # re-creates nothing then, and the run reports no change.
+    - name: Compare the compose file with the one in place
+      ansible.builtin.set_fact:
+        stack_changed: "{{ not stack_present.stat.exists or stack_present.stat.checksum != stack_text | hash('sha1') }}"
+        stack_services: "{{ (stack_text | from_yaml).services | default({}) }}"
+
     - name: Keep the compose.yaml in place as the previous copy
-      when: stack_present.stat.exists
+      when: stack_changed and stack_present.stat.exists
       ansible.builtin.copy:
         src: "{{ stack_dir }}/compose.yaml"
         dest: "{{ stack_dir }}/compose.yaml.prev"
@@ -25,22 +33,24 @@
         mode: "0640"
 
     - name: Write compose.yaml
+      when: stack_changed
       ansible.builtin.copy:
         src: "{{ stack_compose }}"
         dest: "{{ stack_dir }}/compose.yaml"
         mode: "0640"
 
-    - name: Note that a failure from here on is rolled back
+    - name: Note that a failure from here on is undone
       ansible.builtin.set_fact:
-        stack_written: true
+        stack_written: "{{ stack_changed }}"
 
     - name: Pull the images
+      when: stack_changed
       community.docker.docker_compose_v2_pull:
         project_src: "{{ stack_dir }}"
         project_name: "{{ stack_project }}"
 
     - name: Run the service migrate
-      when: "'migrate' in stack_services"
+      when: stack_changed and 'migrate' in stack_services
       community.docker.docker_compose_v2_run:
         project_src: "{{ stack_dir }}"
         project_name: "{{ stack_project }}"
@@ -54,7 +64,7 @@
 
     - name: Note that the environment is deployed
       ansible.builtin.set_fact:
-        stack_outcome: deployed
+        stack_outcome: "{{ 'deployed' if stack_changed or stack_up is changed else 'unchanged' }}"
 
   rescue:
     - name: Note why the deploy failed
@@ -111,4 +121,4 @@
 - name: Result
   ansible.builtin.debug:
     msg: "{{ stack_project | default(stack_name ~ '-' ~ stack_environment) }}: {{ stack_outcome }}"
-  failed_when: stack_outcome is not match('deployed$')
+  failed_when: stack_outcome not in ['deployed', 'unchanged']

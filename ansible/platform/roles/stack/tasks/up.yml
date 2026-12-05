@@ -21,3 +21,4 @@
     remove_orphans: true
     wait: true
     wait_timeout: "{{ stack_wait_timeout }}"
+  register: stack_up
