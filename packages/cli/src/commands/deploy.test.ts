@@ -67,8 +67,8 @@ exit 1
  * result is `deployed`, `would deploy` under --check, or what `$FAKE/outcome.<stack>` says: a line of the playbook's
  * form, or `exit <code> <message>` for a run that ends before its Result. Where `$FAKE/together` lists stacks, each
  * run waits until every one of them runs, and a run that waited in vain says it ran alone. Where `$FAKE/hang` exists,
- * each run starts a sleep, writes its own pid and the sleep's to `$FAKE/pids.<stack>`, and waits for it.
- * `$FAKE/earlier.<stack>` is the message of a task before Result, and `$FAKE/code.<stack>` the exit code instead of
+ * each run starts a sleep, writes its own pid and the sleep's to `$FAKE/pids.<stack>`, and waits for it; where
+ * `$FAKE/hang-check` exists, the syntax check does the same with `$FAKE/pids.check`. `$FAKE/earlier.<stack>` is the message of a task before Result, and `$FAKE/code.<stack>` the exit code instead of
  * the Result's.
  */
 const ANSIBLE = `printf '%s\\n' "$*" >> "$FAKE/ansible.log"
@@ -87,6 +87,11 @@ for a in "$@"; do
 done
 if [ -n "$syntax" ]; then
   [ -f "$FAKE/no-collection" ] && { echo "[ERROR]: the playbook: plexus.platform.stack could not be found" >&2; exit 1; }
+  if [ -f "$FAKE/hang-check" ]; then
+    sleep 60 &
+    echo "$$ $!" > "$FAKE/pids.check"
+    wait
+  fi
   echo "playbook: plexus.platform.stack"
   exit 0
 fi
@@ -558,6 +563,35 @@ test('only the image of a service that runs an app is pinned: a literal pin that
 
 // --- what refuses a run before any host is reached ------------------------------------------------
 
+for (const [how, compose, where] of [
+  [
+    'through a merge key',
+    'x-base: &base\n  image: ghcr.io/acme/shop:${PLEXUS_TAG}\nservices:\n  web:\n    <<: *base\n',
+    'its image comes through the merge key `<<: *base`',
+  ],
+  [
+    'as an alias of the whole service',
+    'x-web: &web\n  image: ghcr.io/acme/shop:${PLEXUS_TAG}\nservices:\n  web: *web\n',
+    'the service is the alias `*web`',
+  ],
+])
+  test(`an app's image a service takes ${how} is not pinned by its digest, so the run is refused, naming the stack, the service and where the image comes from`, async () => {
+    const f = fixture();
+    put(f.repo, stack('shop', compose));
+    await assert.rejects(
+      plx(staging(f), f.fake),
+      (e: unknown) =>
+        e instanceof Error &&
+        e.message.includes(
+          `shop: the service \`web\` would run \`ghcr.io/acme/shop:${SHA}\`, not an image pinned by its digest`,
+        ) &&
+        e.message.includes(where) &&
+        e.message.includes('write the image in the service itself') &&
+        /no stack was deployed/.test(e.message),
+    );
+    assert.equal(existsSync(join(f.fake, 'ansible.log')), false, 'no playbook ran');
+  });
+
 test('an app image that does not resolve refuses the whole run before any host is reached, naming the image and the stack', async () => {
   const f = fixture();
   writeFileSync(join(f.fake, 'registry'), `ghcr.io/acme/shop:${SHA} ${SHOP_DIGEST}\n`);
@@ -719,8 +753,8 @@ async function until(done: () => boolean): Promise<boolean> {
  * `plx` as its own process, its stand-ins hanging in every run of the playbook, ended by `signal` sent to it alone
  * once every run is under way: its exit, what it wrote to stderr, and the pids of every run and of what each started.
  */
-async function interrupt(f: Fixture, signal: NodeJS.Signals, ...global: string[]) {
-  writeFileSync(join(f.fake, 'hang'), '');
+async function interrupt(f: Fixture, signal: NodeJS.Signals, global: string[] = [], during: 'runs' | 'check' = 'runs') {
+  writeFileSync(join(f.fake, during === 'runs' ? 'hang' : 'hang-check'), '');
   const env: NodeJS.ProcessEnv = { ...process.env, FAKE: f.fake, PATH: `${join(f.fake, 'bin')}:${process.env.PATH}` };
   for (const name of ['GITHUB_EVENT_NAME', 'GITHUB_REF_NAME', 'PLX_DRY_RUN', 'NODE_TEST_CONTEXT']) delete env[name];
   const bin = fileURLToPath(new URL('../bin.ts', import.meta.url));
@@ -733,7 +767,7 @@ async function interrupt(f: Fixture, signal: NodeJS.Signals, ...global: string[]
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) =>
     child.on('close', (code, signal) => r({ code, signal })),
   );
-  const pidFiles = ['shop', 'admin', 'docs'].map((s) => join(f.fake, `pids.${s}`));
+  const pidFiles = (during === 'runs' ? ['shop', 'admin', 'docs'] : ['check']).map((s) => join(f.fake, `pids.${s}`));
   const started = await until(() => pidFiles.every((p) => existsSync(p) && readFileSync(p, 'utf8').includes(' ')));
   const pids = started ? pidFiles.flatMap((p) => readFileSync(p, 'utf8').trim().split(' ').map(Number)) : [];
   child.kill(signal);
@@ -762,9 +796,26 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const)
     for (const call of runs(f.fake)) assert.equal(existsSync(handed(call)), false, `${handed(call)} is removed`);
   });
 
+test('a plx deploy stopped during the syntax check stops it and says that no host was reached', async () => {
+  const f = fixture();
+  const { exit, err, pids } = await interrupt(f, 'SIGTERM', [], 'check');
+  const stopped = await until(() => pids.every((pid) => !alive(pid)));
+  for (const pid of pids.filter(alive)) process.kill(pid, 'SIGKILL');
+  assert.ok(stopped, 'the syntax check and what it started are stopped');
+  assert.ok(exit.signal !== null || (exit.code ?? 0) !== 0, `exit ${JSON.stringify(exit)}`);
+  const line = 'interrupted: plx was stopped before the playbook ran; no host was reached';
+  assert.deepEqual(
+    summary(err),
+    ['admin', 'docs', 'shop'].map((s) => `✗ ${s}-staging: ${line}`),
+    err,
+  );
+  assert.doesNotMatch(err, /mid-deploy|cannot load/);
+  assert.deepEqual(runs(f.fake), []);
+});
+
 test('an interrupted dry run keeps the files it handed over and names where', async () => {
   const f = fixture();
-  const { exit, err, pids } = await interrupt(f, 'SIGTERM', '-n');
+  const { exit, err, pids } = await interrupt(f, 'SIGTERM', ['-n']);
   await until(() => pids.every((pid) => !alive(pid)));
   for (const pid of pids.filter(alive)) process.kill(pid, 'SIGKILL');
   assert.ok(exit.signal !== null || (exit.code ?? 0) !== 0);
