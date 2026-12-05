@@ -346,6 +346,17 @@ test('an app that is no workspace package with a name and a build script is refu
   }
 });
 
+test('inside a Turbo task, whose environment lacks what the build’s hash reads, it is refused before anything is asked', () => {
+  const { root } = checkout();
+  const fake = fakes(root, { holds: BOTH });
+  // Turbo sets TURBO_HASH in every task it runs, and hands the task only the variables the task names.
+  const ran = plxCi(root, ['image'], fake.bin, { ...ENV, TURBO_HASH: '5a7e2c41d09b8f36' });
+  assert.equal(ran.status, 2, ran.stderr);
+  assert.match(ran.stderr, /Turbo task/);
+  assert.deepEqual(fake.calls(), []);
+  assert.deepEqual(fake.dryRuns(), []);
+});
+
 test('outside a checkout it is a usage error', () => {
   const base = mkdtempSync(join(tmpdir(), 'plx-ci-image-'));
   dirs.push(base);
