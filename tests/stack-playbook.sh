@@ -334,3 +334,10 @@ for name in "$run-Shop staging" "$run-shop pre-view" "$run-shop Staging"; do
   [ ! -e "$stacks/$1-$2/compose.yaml" ] || fail "$1-$2: compose.yaml was written"
 done
 echo "✓ $case"
+
+case='a deploy that leaves no service to start'
+deploy profiled "$work/oneshot.yaml"
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-shop-profiled: deployed" ] || fail "last line: $line"
+[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$run-shop-profiled")" ] || fail "containers left running"
+echo "✓ $case"
