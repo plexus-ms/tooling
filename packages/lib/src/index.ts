@@ -29,7 +29,6 @@ export {
   workspaceGlobs,
 } from './changeset.ts';
 export {
-  APP_SERVICE,
   type Compose,
   declaresHealthcheck,
   healthcheckOf,

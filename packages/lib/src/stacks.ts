@@ -1,6 +1,6 @@
-// The stacks of a repo: the one place that knows where they live. `plx doctor`,
-// `plx-ci` and `plx deploy` all read them through `loadStacks` and never look
-// for a compose file themselves.
+// The stacks of a repo: the one place that knows where they live. A tool that
+// needs a repo's stacks calls `loadStacks` and does not look for a compose
+// file itself.
 //
 // A stack is one compose file of zero or more apps and other services, the
 // unit of deployment. A repo holds one stack at `stack/compose.yaml`, which
@@ -21,7 +21,11 @@
 // app of the repo, `pinned` those whose image does not have it. The repo's
 // registry prefixes are the paths before the last segment of every image with
 // the tag variable in any of its compose files; no environment variable or
-// other file is read for it.
+// other file is read for it. A tag other than exactly the tag variable, such
+// as `${PLEXUS_TAG:-dev}`, makes the image a literal pin. A service that has
+// no `image:` (it only builds) is not seen. `include` is not followed and an
+// `extends` that names a `file:` is read as written, so the services they
+// bring are not seen; an app that only they use is reported as unused.
 //
 // What the loader reports as a problem, and never throws:
 //   both-layouts          `stack/` and `stacks/` are both present
@@ -32,14 +36,17 @@
 //                         with a letter or digit)
 //   bad-compose           a `compose.yaml` that is not YAML compose can read
 //   unused-app            an app that no stack uses
-//   unknown-app           a service, however tagged, whose image is in a
-//                         registry prefix of the repo and names no app
+//   unknown-app           a service whose image carries the tag variable and
+//                         names no app, or whose pinned image is in a registry
+//                         prefix of the repo and names no app
 // Both layouts are read when both are present, and a directory without a
 // compose file is still a stack, so that every problem is found in one run.
 import { basename, join, relative, resolve } from 'node:path';
 import { type Compose, parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
 import { MARKER_FILE, splitFrontmatter } from './marker.ts';
+import { APPS_DIR } from './model.ts';
+import { isDirectory } from './overview.ts';
 
 /** The one tag variable of a compose file's own images. */
 export const TAG_VARIABLE = '${PLEXUS_TAG}';
@@ -106,38 +113,58 @@ export interface StackProblem {
 /** What Compose accepts of a project name, and so of a stack's name: lowercase letters, digits, `-` and `_`, starting with a letter or digit. */
 const PROJECT_NAME = /^[a-z0-9][a-z0-9_-]*$/;
 
-/** The repo at `root`, with its name taken from the name of the directory unless `name` is given. */
-export async function loadStacks(ctx: Context, root: string, name?: string): Promise<RepoStacks> {
-  const repoName = name ?? basename(resolve(root));
-  const problems: StackProblem[] = [];
+/**
+ * The repo at `root`, which is resolved once, so every path returned is
+ * absolute. Its name is the name of that directory unless `name` is given.
+ */
+export async function loadStacks(ctx: Context, rootGiven: string, name?: string): Promise<RepoStacks> {
+  const root = resolve(rootGiven);
+  const repoName = name ?? basename(root);
   const single = await isDirectory(ctx, join(root, 'stack'));
+  const several = await isDirectory(ctx, join(root, 'stacks'));
   const names = await directories(ctx, join(root, 'stacks'));
   const apps = await appsOf(ctx, root);
-  const found: StackProblem[] = [];
-  const read: { stack: Stack; images: Image[] }[] = [];
-  if (single) read.push(await stackAt(ctx, join(root, 'stack'), repoName, apps, found));
-  for (const dir of names) read.push(await stackAt(ctx, join(root, 'stacks', dir), dir, apps, found));
-  const stacks = read.map((r) => r.stack);
-  if (single && (await isDirectory(ctx, join(root, 'stacks'))))
-    problems.push({ code: 'both-layouts', message: 'the repo has both stack/ and stacks/; it has one or the other' });
+  const composeProblems: StackProblem[] = [];
+  const read: Read[] = [];
+  if (single) read.push(await stackAt(ctx, join(root, 'stack'), repoName, apps, composeProblems));
+  for (const dir of names) read.push(await stackAt(ctx, join(root, 'stacks', dir), dir, apps, composeProblems));
+  const layoutProblems: StackProblem[] = [];
+  if (single && several)
+    layoutProblems.push({
+      code: 'both-layouts',
+      message: 'the repo has both stack/ and stacks/; it has one or the other',
+    });
   if (names.length === 1)
-    problems.push({
+    layoutProblems.push({
       code: 'lone-stack-directory',
       message: `stacks/${names[0]} is the only directory under stacks/; a repo with one stack holds it at stack/`,
       stack: names[0],
     });
-  for (const stack of stacks) {
+  for (const { stack, hasCompose } of read) {
     const where = relative(root, stack.dir);
     if (!PROJECT_NAME.test(stack.name))
-      problems.push({
+      layoutProblems.push({
         code: 'bad-name',
         message: `${where}: \`${stack.name}\` is no Compose project name (lowercase letters, digits, - and _, starting with a letter or digit)`,
         stack: stack.name,
       });
-    if (!(await isFile(ctx, stack.compose)))
-      problems.push({ code: 'no-compose', message: `${where} has no compose.yaml`, stack: stack.name });
+    if (!hasCompose)
+      layoutProblems.push({ code: 'no-compose', message: `${where} has no compose.yaml`, stack: stack.name });
   }
-  return { root, name: repoName, apps, stacks, problems: [...problems, ...found, ...meetings(apps, read)] };
+  return {
+    root,
+    name: repoName,
+    apps,
+    stacks: read.map((r) => r.stack),
+    problems: [...layoutProblems, ...composeProblems, ...appImageProblems(apps, read)],
+  };
+}
+
+/** A stack as read, with the images of its services and whether its compose file could be read at all. */
+interface Read {
+  stack: Stack;
+  images: Image[];
+  hasCompose: boolean;
 }
 
 async function stackAt(
@@ -146,7 +173,7 @@ async function stackAt(
   name: string,
   apps: string[],
   problems: StackProblem[],
-): Promise<{ stack: Stack; images: Image[] }> {
+): Promise<Read> {
   const entries = new Set((await ctx.readDir(dir)).map((e) => e.name));
   const marker = entries.has(MARKER_FILE) ? await readMarker(ctx, join(dir, MARKER_FILE)) : undefined;
   const file = join(dir, 'compose.yaml');
@@ -173,7 +200,7 @@ async function stackAt(
     ...(marker === undefined ? {} : { marker }),
     ...used,
   };
-  return { stack, images };
+  return { stack, images, hasCompose: text !== undefined };
 }
 
 /** A service's image as written, and what it names: the registry path before its last segment, the name, and whether the tag is the tag variable. */
@@ -210,22 +237,24 @@ function usedBy(images: Image[], apps: string[]): Pick<Stack, 'apps' | 'pinned'>
 }
 
 /**
- * The problems of how the repo's images and apps meet. The repo's registry
- * prefixes are those of the images that carry the tag variable, read from the
- * compose files alone; a service of one of them whose image name is no app is
- * unknown, however it is tagged.
+ * The problems of how the repo's images and apps meet. A service whose image
+ * carries the tag variable and names no app is unknown, whatever its registry
+ * path. A pinned image is unknown only where it lies in a registry prefix of
+ * the repo, which is the path before the last segment of an image with the tag
+ * variable, read from the compose files alone; so a third party's image is no
+ * problem.
  */
-function meetings(apps: string[], read: { stack: Stack; images: Image[] }[]): StackProblem[] {
+function appImageProblems(apps: string[], read: Read[]): StackProblem[] {
   const prefixes = new Set(
     read.flatMap(({ images }) => images.filter((i) => i.tagged && i.prefix).map((i) => i.prefix)),
   );
   const problems: StackProblem[] = [];
   for (const { stack, images } of read)
-    for (const { service, image, prefix, name } of images)
-      if (prefixes.has(prefix) && !apps.includes(name))
+    for (const { service, image, prefix, name, tagged } of images)
+      if (!apps.includes(name) && (tagged || prefixes.has(prefix)))
         problems.push({
           code: 'unknown-app',
-          message: `${stack.name}: service \`${service}\` runs \`${image}\` of the repo's registry, and apps/${name} has no Dockerfile`,
+          message: `${stack.name}: service \`${service}\` runs \`${image}\`, and apps/${name} has no Dockerfile`,
           stack: stack.name,
         });
   const used = new Set(read.flatMap(({ stack }) => stack.apps.map((a) => a.app)));
@@ -237,8 +266,8 @@ function meetings(apps: string[], read: { stack: Stack; images: Image[] }[]): St
 /** The names of the directories under `apps/` that hold a Dockerfile, in order. */
 async function appsOf(ctx: Context, root: string): Promise<string[]> {
   const found: string[] = [];
-  for (const name of await directories(ctx, join(root, 'apps'))) {
-    if (await isFile(ctx, join(root, 'apps', name, 'Dockerfile'))) found.push(name);
+  for (const name of await directories(ctx, join(root, APPS_DIR))) {
+    if (await isFile(ctx, join(root, APPS_DIR, name, 'Dockerfile'))) found.push(name);
   }
   return found;
 }
@@ -253,12 +282,6 @@ async function readMarker(ctx: Context, path: string): Promise<Record<string, un
 
 const isFile = (ctx: Context, path: string): Promise<boolean> =>
   ctx.readFile(path).then(
-    () => true,
-    () => false,
-  );
-
-const isDirectory = async (ctx: Context, path: string): Promise<boolean> =>
-  await ctx.readDir(path).then(
     () => true,
     () => false,
   );
