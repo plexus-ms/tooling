@@ -252,3 +252,28 @@ deploy empty "$work/empty.yaml"
 [ "$status" = 0 ] || fail "exit code $status, run again"
 [ "$line" = "$run-shop-empty: unchanged" ] || fail "last line, run again: $line"
 echo "✓ $case"
+
+# shape <environment> <compose file>: deployed twice, migrate runs once and the stack comes up healthy.
+shape() {
+  deploy "$1" "$2"
+  [ "$status" = 0 ] || fail "exit code $status"
+  [ "$line" = "$run-shop-$1: deployed" ] || fail "last line: $line"
+  [ "$(health_of "$1" web)" = healthy ] || fail "web is not healthy"
+  [ "$(migrations "$1")" = 1 ] || fail "migrate ran $(migrations "$1") times"
+  deploy "$1" "$2"
+  [ "$status" = 0 ] || fail "exit code $status, run again"
+  [ "$line" = "$run-shop-$1: unchanged" ] || fail "last line, run again: $line"
+  [ "$(migrations "$1")" = 1 ] || fail "migrate ran $(migrations "$1") times, run again"
+}
+
+case='a migrate behind the profile migrate'
+environment profiled
+migrate_more='    profiles: ["migrate"]' compose "$web_v1" >"$work/profiled.yaml"
+shape profiled "$work/profiled.yaml"
+echo "✓ $case"
+
+case='a service that depends on the completion of migrate'
+environment ordered
+web_more='    depends_on: {migrate: {condition: service_completed_successfully}}' compose "$web_v1" >"$work/ordered.yaml"
+shape ordered "$work/ordered.yaml"
+echo "✓ $case"
