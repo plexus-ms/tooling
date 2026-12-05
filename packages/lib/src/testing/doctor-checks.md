@@ -1,7 +1,7 @@
 <!--
 A copy of the sentences below each requirements block of the contract pages
 that name the requirements `plx doctor` checks (§ 1.3 PLX), verbatim, from
-`contracts/repo.md` and `contracts/app.md` of the compendium. doctor.test.ts
+`contracts/repo.md`, `contracts/app.md` and `contracts/stack.md` of the compendium. doctor.test.ts
 holds the names in them equal to the names CHECKS carries; with PLX_COMPENDIUM
 set to a compendium checkout it reads the pages themselves instead.
 -->
@@ -14,18 +14,20 @@ set to a compendium checkout it reads the pages themselves instead.
 
 `plx doctor` checks `PLX-App/Marker`.
 
-`plx doctor` checks of `PLX-App/Compose` that `docker/compose.yaml` exists and declares the app service, and of `PLX-App/TenantLabel` that every service carries a `plexus.tenant` label with a value, not that the value is the tenant's slug.
+`plx doctor` checks of `PLX-App/Dockerfile` that every app has the file.
 
-`plx doctor` checks `PLX-App/EnvFileLoad` on the app service, `PLX-App/ImageRef` for a built app, and of `PLX-App/NoCommittedValues` that the source repo tracks no `.env` and no `.env.secret`.
+`plx doctor` checks `PLX-Stack/Marker`.
 
-`plx doctor` checks of `PLX-App/SinglePort` that the app service publishes exactly one port, not that it speaks plain HTTP, and checks `PLX-App/LoopbackPort`.
+`plx doctor` checks `PLX-Stack/Layout` and `PLX-Stack/AppInStack`; of `PLX-Stack/Compose` that every stack has its `compose.yaml`; of `PLX-Stack/ImageRef` that every image naming an app of the repo has that form, with or without an error message, and every other image holds no interpolation; and of `PLX-Stack/TenantLabel` that every service carries a `plexus.tenant` label with a value, not that the value is the tenant's slug.
 
-`plx doctor` checks of `PLX-App/Healthcheck` that the app service declares a `healthcheck` with a test of its own that is not disabled.
+`plx doctor` checks `PLX-Stack/EnvFileLoad` on the service that publishes the loopback port and on every service that runs the image of one of the stack's apps, and of `PLX-Stack/NoCommittedValues` that the repo tracks no `.env` and no `.env.secret`.
 
-`plx doctor` checks of `PLX-App/Dockerfile` that a built app has the file.
+`plx doctor` checks of `PLX-Stack/SinglePort` that exactly one service binds `PLEXUS_LOOPBACK_PORT`, in exactly one port mapping, not that it speaks plain HTTP, and checks `PLX-Stack/LoopbackPort`.
 
-`plx doctor` checks `PLX-App/Stateless/NoState`.
+`plx doctor` checks of `PLX-Stack/Healthcheck` that each of those services declares a `healthcheck` with a test of its own that is not disabled.
 
-`plx doctor` checks of `PLX-App/Stateful/MigrateService` that a `migrate` service under `profiles: ["migrate"]` runs on the app service's image.
+`plx doctor` checks `PLX-Stack/Stateless/NoState`.
 
-`plx doctor` checks of `PLX-App/Stateful/Seed`, where the app is a JS app, that its `package.json` has a `seed` script.
+`plx doctor` checks of `PLX-Stack/Stateful/MigrateService` that a `migrate` service under `profiles: ["migrate"]` runs the image of one of the stack's apps.
+
+`plx doctor` checks of `PLX-Stack/Stateful/Seed`, where the app whose image `migrate` runs is a JS app, that its `package.json` has a `seed` script.
