@@ -307,7 +307,10 @@ test('no workflow of a package repo names plexus-ms/tooling or the Plexus versio
   }
 });
 
-test('an app repo’s three workflows and its mise.toml render as they did at the last version whose package repos called the reusable workflows', () => {
+/** A mise.toml without its task publish, which in an app repo makes every app's image since. */
+const withoutPublish = (text: string) => text.replace(/^\[tasks\.publish\]\n[\s\S]*?(?=^\[)/m, '');
+
+test('an app repo’s three workflows and its mise.toml but its publish render as they did at the last version whose package repos called the reusable workflows', () => {
   const shapes = distinct({ ...CHOICES['repo-turbo'], publishes_packages: [false] }, (answers: Answers) =>
     renderAt([repoTurbo, updates], answers),
   );
@@ -321,6 +324,10 @@ test('an app repo’s three workflows and its mise.toml render as they did at th
       '.github/workflows/on_push.yml',
       'mise.toml',
     ])
-      assert.equal(textOf(result, path), textOf(then, path), `${path} ${JSON.stringify(answers)}`);
+      assert.equal(
+        path === 'mise.toml' ? withoutPublish(textOf(result, path)) : textOf(result, path),
+        path === 'mise.toml' ? withoutPublish(textOf(then, path)) : textOf(then, path),
+        `${path} ${JSON.stringify(answers)}`,
+      );
   }
 });

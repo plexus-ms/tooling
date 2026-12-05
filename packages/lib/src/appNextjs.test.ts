@@ -9,9 +9,10 @@ test('an app is rendered with its Dockerfile and its source, and no compose file
   const result = await render();
   assert.deepEqual(result.errors, []);
   assert.deepEqual(pathsOf(result), [
+    '.dockerignore',
     '.gitignore',
+    'Dockerfile',
     'PLEXUS.md',
-    'docker/Dockerfile',
     'next.config.ts',
     'package.json',
     'postcss.config.mjs',
@@ -65,10 +66,24 @@ test('a profile left in the marker from before the stacks is read, and a statefu
 });
 
 test('the Dockerfile has one stage on the Debian slim base, which builds and installs nothing', async () => {
-  const dockerfile = textOf(await render(), 'docker/Dockerfile');
+  const dockerfile = textOf(await render(), 'Dockerfile');
   assert.equal(dockerfile.match(/^FROM /gm)?.length, 1);
   assert.match(dockerfile, /^FROM node:\d+-slim@sha256:[0-9a-f]{64}$/m);
   assert.doesNotMatch(dockerfile, /^RUN /m);
+});
+
+test('the image copies the directory the build leaves from the app’s directory, and the context holds nothing else', async () => {
+  const result = await render();
+  assert.deepEqual(
+    textOf(result, 'Dockerfile')
+      .split('\n')
+      .filter((line) => /^(COPY|ADD) /.test(line)),
+    ['COPY --chown=node:node .next/standalone /repo'],
+  );
+  const ignored = textOf(result, '.dockerignore')
+    .split('\n')
+    .filter((line) => line && !line.startsWith('#'));
+  assert.deepEqual(ignored, ['*', '!.next/standalone']);
 });
 
 test('the source an author edits and the marker are written once, the rest is merged', async () => {
@@ -80,21 +95,18 @@ test('the source an author edits and the marker are written once, the rest is me
 
 test('the marker names the verbs an app has, what its test script runs, and what its build leaves', async () => {
   const marker = textOf(await render(), 'PLEXUS.md');
-  for (const verb of ['dev', 'build', 'check', 'test', 'e2e', 'publish'])
-    assert.match(marker, new RegExp(`mise :${verb} <app>`));
+  for (const verb of ['dev', 'build', 'check', 'test', 'e2e']) assert.match(marker, new RegExp(`mise :${verb} <app>`));
+  // The repo's publish makes every app's image, and takes no app.
+  assert.match(marker, /`mise :publish`/);
   assert.doesNotMatch(marker, /verify/);
   assert.match(marker, /`node --test`.*\*\*\/\*\.test\.\{cts,mts,ts\}/);
   assert.match(marker, /static files and `public\/`/);
 });
 
-test('the publish script calls the image helper of plx-ci, and nothing else', async () => {
-  for (const profile of ['stateless', 'stateful'])
-    assert.equal(
-      JSON.parse(textOf(await render({ profile }), 'package.json')).scripts.publish,
-      'plx-ci image',
-      profile,
-    );
-  assert.match(textOf(await render(), 'PLEXUS.md'), /`publish` script.*`plx-ci image`/);
+test('an app has no publish script: the repo’s publish makes its image with plx-ci image at the root', async () => {
+  for (const migrates of [false, true])
+    assert.ok(!('publish' in JSON.parse(textOf(await render({ migrates }), 'package.json')).scripts), String(migrates));
+  assert.match(textOf(await render(), 'PLEXUS.md'), /no `publish` script.*`plx-ci image`/);
 });
 
 test('the marker has no frontmatter, which plx writes', async () => {
