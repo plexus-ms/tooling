@@ -163,7 +163,8 @@ export async function appsOf(ctx: Context, repo: string): Promise<AppsRead> {
 /** Entries in code-unit order of their names, as `Array.prototype.sort` orders strings. */
 const byName = (a: DirEntry, b: DirEntry): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
-const isDirectory = (ctx: Context, path: string): Promise<boolean> =>
+/** Whether a directory can be read at `path`. */
+export const isDirectory = (ctx: Context, path: string): Promise<boolean> =>
   ctx.readDir(path).then(
     () => true,
     () => false,
