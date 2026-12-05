@@ -210,13 +210,18 @@ deploy qa "$work/v1.yaml"
 echo "✓ $case"
 
 case='a dry run (--check)'
-web_id=$(container staging web)
+web_id=$(container staging web) worker_id=$(container staging worker)
+cp "$stacks/$run-shop-staging/compose.yaml.prev" "$work/prev.yaml"
 deploy staging "$work/v1.yaml" --check --diff
 [ "$status" = 0 ] || fail "exit code $status"
 [ "$line" = "$run-shop-staging: would deploy" ] || fail "last line: $line"
 grep -q '^-    image: '"$web_v2"'$' "$work/out" || fail "no diff of compose.yaml"
 cmp -s "$work/v2.yaml" "$stacks/$run-shop-staging/compose.yaml" || fail "compose.yaml was written"
+cmp -s "$work/prev.yaml" "$stacks/$run-shop-staging/compose.yaml.prev" || fail "compose.yaml.prev was written"
 [ "$(container staging web)" = "$web_id" ] || fail "web was re-created"
+[ "$(container staging worker)" = "$worker_id" ] || fail "worker was re-created"
+! sed -n '/Pull the images\]/,/^$/p; /Bring the stack up\]/,/^$/p' "$work/out" | grep -q '^\(ok\|changed\|included\):' ||
+  fail "a Compose task ran"
 echo "✓ $case"
 
 case='a stack whose only service is migrate'
@@ -276,4 +281,46 @@ case='a service that depends on the completion of migrate'
 environment ordered
 web_more='    depends_on: {migrate: {condition: service_completed_successfully}}' compose "$web_v1" >"$work/ordered.yaml"
 shape ordered "$work/ordered.yaml"
+echo "✓ $case"
+
+case='a deploy that drops a service'
+compose "$web_v2" | sed '/^  worker:/,/^  migrate:/{/^  migrate:/!d}' >"$work/no-worker.yaml"
+web_id=$(container staging web)
+deploy staging "$work/no-worker.yaml"
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-shop-staging: deployed" ] || fail "last line: $line"
+[ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$run-shop-staging" --filter label=com.docker.compose.service=worker)" ] ||
+  fail "worker is still there"
+[ "$(container staging web)" = "$web_id" ] || fail "web was re-created"
+echo "✓ $case"
+
+case='a change of .env alone'
+web_id=$(container staging web)
+printf 'GREETING=hello\n' >>"$stacks/$run-shop-staging/.env"
+deploy staging "$work/no-worker.yaml"
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-shop-staging: deployed" ] || fail "last line: $line"
+[ "$(container staging web)" != "$web_id" ] || fail "web was not re-created"
+[ "$(health_of staging web)" = healthy ] || fail "web is not healthy"
+echo "✓ $case"
+
+case='a deploy of the file in place that fails'
+cp "$stacks/$run-shop-staging/compose.yaml.prev" "$work/prev.yaml"
+printf 'HEALTH=bad\n' >>"$stacks/$run-shop-staging/.env"
+deploy staging "$work/no-worker.yaml"
+[ "$status" != 0 ] || fail "exit code 0"
+[[ $line == "$run-shop-staging: failed: "*unhealthy* ]] || fail "last line: $line"
+cmp -s "$work/no-worker.yaml" "$stacks/$run-shop-staging/compose.yaml" || fail "compose.yaml was changed"
+cmp -s "$work/prev.yaml" "$stacks/$run-shop-staging/compose.yaml.prev" || fail "compose.yaml.prev was changed"
+echo "✓ $case"
+
+case='an invalid stack or environment name'
+for name in "$run-Shop staging" "$run-shop pre-view" "$run-shop Staging"; do
+  set -- $name
+  mkdir -p "$stacks/$1-$2" && touch "$stacks/$1-$2/.env"
+  stack=$1 deploy "$2" "$work/v1.yaml"
+  [ "$status" != 0 ] || fail "$1-$2: exit code 0"
+  [[ $line == "the stack: failed: "* ]] || fail "$1-$2: last line: $line"
+  [ ! -e "$stacks/$1-$2/compose.yaml" ] || fail "$1-$2: compose.yaml was written"
+done
 echo "✓ $case"
