@@ -175,3 +175,13 @@ deploy preview "$work/broken.yaml"
 [ -z "$(docker ps -q --filter "label=com.docker.compose.project=$run-shop-preview")" ] || fail "containers left running"
 [ ! -e "$stacks/$run-shop-preview/compose.yaml" ] || fail "compose.yaml left in place"
 echo "✓ $case"
+
+case='a deploy in which nothing changed'
+web_id=$(container staging web) worker_id=$(container staging worker)
+deploy staging "$work/v2.yaml"
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-shop-staging: unchanged" ] || fail "last line: $line"
+grep -q 'localhost *: ok=[0-9]* *changed=0 ' "$work/out" || fail "a task reported a change"
+[ "$(container staging web)" = "$web_id" ] || fail "web was re-created"
+[ "$(container staging worker)" = "$worker_id" ] || fail "worker was re-created"
+echo "✓ $case"
