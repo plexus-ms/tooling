@@ -339,7 +339,8 @@ test('an app that is no workspace package with a name and a build script is refu
     write(join(root, 'apps/shop/Dockerfile'), 'FROM scratch\n');
     if (manifest) write(join(root, 'apps/shop/package.json'), manifest);
     const fake = fakes(root, { holds: BOTH });
-    const ran = plxCi(root, ['image'], fake.bin, ENV);
+    // Neither IMAGE_PREFIX nor GITHUB_REPOSITORY: the app is refused before where the images live is asked.
+    const ran = plxCi(root, ['image'], fake.bin);
     assert.equal(ran.status, 2, `${what}: ${ran.stderr}`);
     assert.match(ran.stderr, /apps\/shop.*apps\/shop\/package\.json with a name and a build script/, what);
     assert.deepEqual(fake.calls(), [], what);
