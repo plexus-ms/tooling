@@ -5,7 +5,9 @@
 //
 //   1. the apps: the directories under apps/ with a Dockerfile at
 //      apps/<app>/Dockerfile, as the stack loader of @plexus-ms/lib finds
-//      them, each a workspace package, apps/<app>/package.json with a name.
+//      them. Each must be a workspace package, apps/<app>/package.json with a
+//      name and a `build` script, whose build output git ignores; an app with
+//      no such package is refused, named, before anything is asked or made.
 //   2. the hashes: Turbo's hash of each app's build task, from one dry run
 //      for every app (`turbo run build --dry=json --filter=<package>...`, the
 //      Turbo on the PATH, the repo's own, asking no remote cache), never from
@@ -40,7 +42,7 @@
 // follows from the order of the job's steps.
 import { join } from 'node:path';
 import type { Context } from '@plexus-ms/lib';
-import { imageRef, loadStacks, run } from '@plexus-ms/lib';
+import { imageRef, loadStacks, run, UsageError } from '@plexus-ms/lib';
 import { build } from './build.ts';
 import { imageDigest } from './registry.ts';
 
@@ -66,10 +68,31 @@ export interface Image {
   digest?: string;
 }
 
-/** The name of an app's package, apps/<app>/package.json: what Turbo calls it. */
+/**
+ * The name of an app's package, apps/<app>/package.json, what Turbo calls it; an app that is no workspace package
+ * with a name and a `build` script is refused.
+ */
 async function packageOf(ctx: Context, root: string, app: string): Promise<string> {
-  const { name } = JSON.parse(await ctx.readFile(join(root, 'apps', app, 'package.json'))) as { name?: string };
-  return name ?? '';
+  const refused = (why: string) =>
+    new UsageError(
+      `apps/${app}: ${why}; an app is a workspace package, apps/${app}/package.json with a name and a build script, which the image's key is the hash of`,
+    );
+  let text: string;
+  try {
+    text = await ctx.readFile(join(root, 'apps', app, 'package.json'));
+  } catch {
+    throw refused('there is no package.json');
+  }
+  let pkg: { name?: unknown; scripts?: { build?: unknown } };
+  try {
+    pkg = JSON.parse(text);
+  } catch {
+    throw refused('its package.json is no JSON');
+  }
+  if (typeof pkg.name !== 'string' || !pkg.name) throw refused('its package.json has no name');
+  if (typeof pkg.scripts?.build !== 'string' || !pkg.scripts.build)
+    throw refused('its package.json has no build script');
+  return pkg.name;
 }
 
 /** Turbo's hash of each package's build, by the package's name, from one dry run that asks no remote cache. */
