@@ -19,6 +19,9 @@
 // is absent. A repo with `stacks/` or with no stack needs no `repo` key, and has
 // the name the key gives where it has one.
 //
+// `RepoStacks.prefixes` lists the registry prefixes, so that a tool can tell a pinned image of
+// the repo's own registry from a third party's.
+//
 // A compose file names the image of each app as `<registry>/<app>:${PLEXUS_TAG}`
 // (TAG_VARIABLE), or with an error message, `${PLEXUS_TAG:?…}`, which compose
 // shows to whoever runs the file unrendered. That image name is the whole mapping from a service to its
@@ -100,6 +103,8 @@ export interface RepoStacks {
   name?: string;
   /** The names of the repo's apps: the directories under `apps/` that have a Dockerfile. */
   apps: string[];
+  /** The registry paths of the repo's own images: those before the last segment of every image with the tag variable, in order; a pinned image under one is the repo's. */
+  prefixes: string[];
   stacks: Stack[];
   problems: StackProblem[];
 }
@@ -119,6 +124,8 @@ export interface StackProblem {
   message: string;
   /** The stack it concerns, where it concerns one. */
   stack?: string;
+  /** The app it concerns, where it concerns one (`unused-app`). */
+  app?: string;
 }
 
 /** What Compose accepts of a project name, and so of a stack's name: lowercase letters, digits, `-` and `_`, starting with a letter or digit. */
@@ -150,7 +157,10 @@ export async function loadStacks(ctx: Context, rootGiven: string): Promise<RepoS
   if (single && repoName === undefined)
     layoutProblems.push({
       code: 'no-repo-name',
-      message: `the repo has stack/, whose name is the repo's, and the root ${MARKER_FILE} has no \`repo\` key naming it`,
+      message:
+        repoKey === undefined
+          ? `the repo has stack/, whose name is the repo's, and the root ${MARKER_FILE} has no \`repo\` key naming it`
+          : `the repo has stack/, whose name is the repo's, and the \`repo\` key of the root ${MARKER_FILE} is not a name: it is a non-empty string`,
     });
   if (names.length === 1)
     layoutProblems.push({
@@ -173,6 +183,7 @@ export async function loadStacks(ctx: Context, rootGiven: string): Promise<RepoS
     root,
     ...(repoName === undefined ? {} : { name: repoName }),
     apps,
+    prefixes: registryPrefixes(read),
     stacks: read.map((r) => r.stack),
     problems: [...layoutProblems, ...composeProblems, ...appImageProblems(apps, read)],
   };
@@ -267,9 +278,7 @@ function usedBy(images: Image[], apps: string[]): Pick<Stack, 'apps' | 'pinned'>
  * problem.
  */
 function appImageProblems(apps: string[], read: Read[]): StackProblem[] {
-  const prefixes = new Set(
-    read.flatMap(({ images }) => images.filter((i) => i.tagged && i.prefix).map((i) => i.prefix)),
-  );
+  const prefixes = new Set(registryPrefixes(read));
   const problems: StackProblem[] = [];
   for (const { stack, images } of read)
     for (const { service, image, prefix, name, tagged } of images)
@@ -281,9 +290,14 @@ function appImageProblems(apps: string[], read: Read[]): StackProblem[] {
         });
   const used = new Set(read.flatMap(({ stack }) => stack.apps.map((a) => a.app)));
   for (const app of apps)
-    if (!used.has(app)) problems.push({ code: 'unused-app', message: `apps/${app} is used by no stack` });
+    if (!used.has(app)) problems.push({ code: 'unused-app', message: `apps/${app} is used by no stack`, app });
   return problems;
 }
+
+/** The registry paths of the images that carry the tag variable, without repeats, in the order found. */
+const registryPrefixes = (read: Read[]): string[] => [
+  ...new Set(read.flatMap(({ images }) => images.filter((i) => i.tagged && i.prefix).map((i) => i.prefix))),
+];
 
 /** The names of the directories under `apps/` that hold a Dockerfile, in order. */
 async function appsOf(ctx: Context, root: string): Promise<string[]> {

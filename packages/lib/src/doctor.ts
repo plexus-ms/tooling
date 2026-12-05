@@ -23,7 +23,7 @@
 // says the new one. Findings are reported, never fixed.
 //
 // What binds a stack is read from the compose file by service, and no service
-// name is special but `migrate`: the checks of the app run on the services that
+// name is special but `migrate`: the checks of a stack's apps run on the services that
 // bind PLEXUS_LOOPBACK_PORT, in any spelling of the variable, and on those the
 // loader maps to an app; the healthcheck check excepts `migrate`. An image
 // names an app by the loader's rule (stacks.ts, `parseImage`); what that rule
@@ -210,6 +210,8 @@ export interface StackFacts {
   apps: StackApp[];
   /** The names of the repo's apps. */
   repoApps: string[];
+  /** The registry paths of the repo's own images, which the loader finds (`RepoStacks.prefixes`). */
+  registries: string[];
   /** The loader's problems with this stack. */
   problems: StackProblem[];
   /** The `package.json` of each app the stack runs, by app name; an app without one has no entry. */
@@ -342,10 +344,8 @@ function envFileLoad(compose: Compose, stack: StackFacts): string[] {
 function imageRef(compose: Compose, stack: StackFacts): string[] {
   const problems = stack.problems.filter(({ code }) => code === 'unknown-app').map((p) => p.message);
   for (const [service, { image }] of Object.entries(compose.services)) {
-    if (typeof image !== 'string') {
-      problems.push(`service \`${service}\` names no image: a stack runs images, it builds none`);
-      continue;
-    }
+    // A service that builds and names no image is not checked: the page's sentence does not cover it.
+    if (typeof image !== 'string') continue;
     const parsed = parseImage(service, image);
     const app = stack.repoApps.includes(parsed.name);
     if (parsed.tagged) {
@@ -353,7 +353,7 @@ function imageRef(compose: Compose, stack: StackFacts): string[] {
         problems.push(
           `service \`${service}\` runs \`${image}\`, not \`<registry>/<owner>/${parsed.name}:${TAG_VARIABLE}\``,
         );
-    } else if (app && parsed.prefix.includes('/'))
+    } else if (app && stack.registries.includes(parsed.prefix))
       problems.push(
         `service \`${service}\`: image \`${image}\` names the app \`${parsed.name}\` and is not tagged \`${TAG_VARIABLE}\``,
       );
@@ -367,7 +367,9 @@ function imageRef(compose: Compose, stack: StackFacts): string[] {
 
 /** A tracked `.env` or `.env.secret` of a repo that has a stack. */
 function noCommittedValues(repo: RepoFacts): string[] {
-  if ((repo.stacks?.stacks.length ?? 0) === 0) return [];
+  // A stack the loader could not name (`no-repo-name`) is a stack all the same.
+  const unnamed = repo.stacks?.problems.some((p) => p.code === 'no-repo-name');
+  if ((repo.stacks?.stacks.length ?? 0) === 0 && !unnamed) return [];
   return (repo.tracked ?? [])
     .filter((f) => /(^|\/)\.env(\.secret)?$/.test(f))
     .map((f) => `the source repo tracks \`${f}\``);
@@ -627,7 +629,7 @@ function versionOfRoot(repo: RepoFacts): string[] {
 // --- the diagnosis --------------------------------------------------------------
 
 export interface Finding {
-  /** The requirement's name, e.g. `PLX-App/LoopbackPort`; none for a conflict marker or a compose file holding the retired display-version variable, which belong to no requirement. */
+  /** The requirement's name, e.g. `PLX-Stack/LoopbackPort`; none for the findings that belong to no requirement: a conflict marker, a repo with no name, a stack name that is no project name, a marker as configuration, a compose file holding the retired display-version variable. */
   requirement?: string;
   problem: string;
 }
@@ -833,15 +835,37 @@ async function readUnits(
   return facts;
 }
 
-/** The compose files at the repo's root and in its apps, where the layout before stacks had them. */
+/** The names a compose file of a stack goes by; `compose.dev.yaml` is none of them. */
+const COMPOSE_NAMES = new Set(['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml']);
+
+/**
+ * The compose files at the repo's root and at any depth under its apps, where
+ * the layout before stacks had them, sorted; `node_modules` and directories
+ * that start with a dot are not searched.
+ */
 async function oldComposeFiles(ctx: Context, root: string, apps: string[]): Promise<string[]> {
   const found: string[] = [];
-  for (const file of ['compose.yaml', ...apps.flatMap((a) => [`${a}/compose.yaml`, `${a}/docker/compose.yaml`])])
-    if (await isFile(ctx, join(root, file))) found.push(file);
-  return found;
+  const walk = async (dir: string, deep: boolean) => {
+    for (const entry of await ctx.readDir(join(root, dir)).catch(() => [])) {
+      const path = dir === '.' ? entry.name : `${dir}/${entry.name}`;
+      if (!entry.directory && COMPOSE_NAMES.has(entry.name)) found.push(path);
+      else if (deep && entry.directory && entry.name !== 'node_modules' && !entry.name.startsWith('.'))
+        await walk(path, true);
+    }
+  };
+  await walk('.', false);
+  for (const app of apps) await walk(app, true);
+  return found.sort();
 }
 
-/** A stack the loader found, with its marker, its compose file and the `package.json` of each app it runs. */
+/**
+ * A stack the loader found, with its marker, its compose file and the
+ * `package.json` of each app it runs. The loader returns the marker's
+ * frontmatter only and the compose file's images only, and reports a missing
+ * or broken one as no marker; the checks need the marker's body, its
+ * deviations and the reason a marker cannot be read, and the parsed services,
+ * so each of the two files is read here once more, and nowhere else.
+ */
 async function readStack(ctx: Context, repo: RepoFacts, stack: Stack, base: string): Promise<StackFacts> {
   const loaded = repo.stacks;
   const root = loaded?.root ?? '';
@@ -881,6 +905,7 @@ async function readStack(ctx: Context, repo: RepoFacts, stack: Stack, base: stri
     ...(compose ? { compose } : {}),
     apps: stack.apps,
     repoApps: loaded?.apps ?? [],
+    registries: loaded?.prefixes ?? [],
     problems: (loaded?.problems ?? []).filter((p) => p.stack === stack.name),
     packageJsons,
   };
@@ -1084,7 +1109,7 @@ async function readApp(ctx: Context, dir: Directory, path: string, inRepo: strin
   const name = basename(inRepo);
   // A stack the loader could not name is not read, so it cannot be said whether it runs the app.
   if (stacks?.apps.includes(name) && !stacks.problems.some((p) => p.code === 'no-repo-name'))
-    app.inStack = stacks.stacks.some((s) => s.apps.some((a) => a.app === name));
+    app.inStack = !stacks.problems.some((p) => p.code === 'unused-app' && p.app === name);
   // The file the deploy verb would read (readComposeFile), which holds the placeholder or not.
   const verbs = await readComposeFile((path) => ctx.readFile(path), dir.path);
   if (verbs !== undefined && holdsRetiredDisplayVersion(verbs.text))
@@ -1139,7 +1164,7 @@ function hostPortOf(port: unknown): string | undefined {
   return parts.length >= 2 ? parts[parts.length - 2] : undefined;
 }
 
-/** The app service's port as the platform binds it: the loopback address, its host port, one container port, over TCP (HTTP). */
+/** A port that binds the loopback variable, as the platform binds it: the loopback address, its host port, one container port, over TCP (HTTP). */
 function isLoopback(port: unknown): boolean {
   if (isMapping(port))
     return (

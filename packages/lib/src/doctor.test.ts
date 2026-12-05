@@ -1756,7 +1756,9 @@ test('PLX-Stack/ImageRef: a third party image that shares an app’s name is no 
 test('PLX-Stack/ImageRef: an app’s image has a registry and an owner', async () => {
   const run = async (image: string) =>
     (
-      await webReport((web) => withStack(web, { 'compose.yaml': SITE_WEB.replace('ghcr.io/acme/site:', `${image}:`) }))
+      await webReport((web) =>
+        withStack(web, { 'compose.yaml': compose(SITE_WEB.replace('ghcr.io/acme/site:', `${image}:`)) }),
+      )
     ).text('stack', 'PLX-Stack/ImageRef');
   assert.deepEqual(await run('ghcr.io/acme/site'), []);
   for (const bad of ['site', 'ghcr.io/site'])
@@ -1826,7 +1828,7 @@ test('two stacks: what is wrong with one is reported on it and not on the other'
   assert.deepEqual(of('stacks/a'), []);
   assert.deepEqual(
     of('stacks/b').map((f) => f.requirement),
-    ['PLX-Stack/ImageRef', 'PLX-Stack/TenantLabel'],
+    ['PLX-Stack/ImageRef', 'PLX-Stack/TenantLabel', 'PLX-Stack/TenantLabel'],
   );
 });
 
