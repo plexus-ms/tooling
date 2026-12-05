@@ -6,9 +6,10 @@
 # IDs unused at this run are kept in STATE, and the ones that were in it from
 # the run before are removed. `docker image prune --all` has no such rule: its
 # `until` filter reads when an image was built, not when it was last used, so
-# it would take the image a deploy has just replaced, which `plx deploy` rolls
-# back to from the host's cache. Here that image was in use at the run before
-# and stays for a day at least. Without STATE nothing is removed at this run.
+# it would take the image a deploy has just replaced, which the stack playbook
+# (plexus.platform.stack) rolls back to from the host's cache. Here that image
+# was in use at the run before and stays for a day at least. Without STATE
+# nothing is removed at this run.
 set -eu
 export LC_ALL=C
 state=${STATE:-/var/lib/docker-image-prune/unused}
