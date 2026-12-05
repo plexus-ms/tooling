@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, test } from 'node:test';
 import { UsageError } from '@plexus-ms/lib';
-import { buildProgram } from '../program.ts';
+import { buildProgram, version } from '../program.ts';
 
 const SHA = 'c0ffee0123456789abcdef0123456789abcdef01';
 const SHOP_DIGEST = `sha256:${'a'.repeat(64)}`;
@@ -391,4 +391,90 @@ test('in the human mode plx deploy prints no result on stdout, and with --json t
     result.stacks.map((s) => `${s.stack} ${s.outcome}`),
     ['admin deployed', 'docs deployed', 'shop deployed'],
   );
+});
+
+// --- what refuses a run before any host is reached ------------------------------------------------
+
+test('an app image that does not resolve refuses the whole run before any host is reached, naming the image and the stack', async () => {
+  const f = fixture();
+  writeFileSync(join(f.fake, 'registry'), `ghcr.io/acme/shop:${SHA} ${SHOP_DIGEST}\n`);
+  await assert.rejects(
+    plx(staging(f), f.fake),
+    (e: unknown) =>
+      e instanceof Error &&
+      e.message.includes(`ghcr.io/acme/admin:${SHA}, an image of the stack admin, does not resolve`) &&
+      e.message.includes('not found') &&
+      /no stack was deployed/.test(e.message),
+  );
+  assert.equal(existsSync(join(f.fake, 'ansible.log')), false, 'no playbook ran');
+});
+
+test('a repo whose stack/ its root marker does not name is refused, naming the key to set; with it the stack has the repo’s name', async () => {
+  const f = fixture();
+  const one = join(f.root, 'one');
+  put(one, {
+    'PLEXUS.md': '---\ntemplates: [repo-turbo]\n---\n',
+    'apps/shop/Dockerfile': 'FROM scratch\n',
+    'stack/PLEXUS.md': '---\nprofile: stateless\n---\n',
+    'stack/compose.yaml': SHOP_COMPOSE,
+  });
+  const args = ['deploy', '-e', 'staging', '--inventory', f.inv, '--commit', SHA, '-C', one];
+  await assert.rejects(
+    plx(args, f.fake),
+    (e: unknown) => e instanceof UsageError && /stack\//.test(e.message) && /`repo: <the repo’s name>`/.test(e.message),
+  );
+  assert.equal(existsSync(join(f.fake, 'ansible.log')), false);
+  put(one, { 'PLEXUS.md': '---\ntemplates: [repo-turbo]\nrepo: shop\n---\n' });
+  const err = await plx(args, f.fake);
+  assert.deepEqual(summary(err), ['✓ shop-staging: deployed']);
+});
+
+test('a repo whose stacks the loader finds a problem with is refused with every problem, but for an app no stack uses', async () => {
+  const f = fixture();
+  put(f.repo, {
+    'stacks/blog/compose.yaml': 'services: [not, a, mapping\n',
+    'apps/unused/Dockerfile': 'FROM scratch\n',
+  });
+  await assert.rejects(
+    plx(staging(f), f.fake),
+    (e: unknown) =>
+      e instanceof UsageError && /blog/.test(e.message) && /plx doctor/.test(e.message) && !/unused/.test(e.message),
+  );
+  assert.equal(existsSync(join(f.fake, 'ansible.log')), false);
+});
+
+/** A repo of the stacks docs and wiki, which have no app, and its inventory. */
+function operations(f: Fixture): string[] {
+  const ops = join(f.root, 'operations');
+  put(ops, {
+    ...stack('docs', DOCS_COMPOSE),
+    ...stack('wiki', DOCS_COMPOSE),
+    'inventory/host_vars/b.yml': record('ssh://deploy@b.example.com', 'docs', 'wiki'),
+  });
+  return ['deploy', '-e', 'staging', '--inventory', join(ops, 'inventory'), '-C', ops];
+}
+
+test('without ansible-playbook on the PATH the run is refused, saying what to install', async () => {
+  const f = fixture();
+  const bare = fakes(join(f.root, 'no-ansible'), ['docker']);
+  await assert.rejects(
+    plx(operations(f), bare, {}, true),
+    (e: unknown) =>
+      e instanceof Error && /ansible-playbook is not on the PATH/.test(e.message) && /Ansible/.test(e.message),
+  );
+});
+
+test('without the collection where Ansible looks the run is refused, saying how to install it at this plx’s version', async () => {
+  const f = fixture();
+  writeFileSync(join(f.fake, 'no-collection'), '');
+  await assert.rejects(
+    plx(operations(f), f.fake),
+    (e: unknown) =>
+      e instanceof Error &&
+      e.message.includes('plexus.platform.stack could not be found') &&
+      e.message.includes(
+        `ansible-galaxy collection install 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,${version}'`,
+      ),
+  );
+  assert.deepEqual(runs(f.fake), []);
 });
