@@ -166,3 +166,12 @@ deploy staging "$work/migrate-fails.yaml"
 [ "$(container staging worker)" = "$worker_id" ] || fail "worker was re-created"
 cmp -s "$work/v2.yaml" "$stacks/$run-shop-staging/compose.yaml" || fail "compose.yaml is not the previous file"
 echo "✓ $case"
+
+case='a first deploy that fails'
+environment preview
+deploy preview "$work/broken.yaml"
+[ "$status" != 0 ] || fail "exit code 0"
+[[ $line == "$run-shop-preview: failed: "*unhealthy* ]] || fail "last line: $line"
+[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$run-shop-preview")" ] || fail "containers left running"
+[ ! -e "$stacks/$run-shop-preview/compose.yaml" ] || fail "compose.yaml left in place"
+echo "✓ $case"
