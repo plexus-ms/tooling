@@ -67,7 +67,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseDocument, visit } from 'yaml';
+import { isAlias, isScalar, parseDocument, visit } from 'yaml';
 import { COMMIT_SHA_PLACEHOLDER, parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
 import {
@@ -241,11 +241,11 @@ async function renderStack(
   stack: Stack,
   commitOf: () => Promise<string>,
 ): Promise<{ text: string } | { unresolved: string[] }> {
-  let text = await ctx.readFile(stack.compose);
-  const needsCommit = stack.apps.length > 0 || /\$\{PLEXUS_(TAG|COMMIT_SHA)\b/.test(text);
-  if (!needsCommit) return { text };
+  const original = await ctx.readFile(stack.compose);
+  const needsCommit = stack.apps.length > 0 || /(?<!\$)\$\{PLEXUS_(TAG|COMMIT_SHA)\b/.test(original);
+  if (!needsCommit) return { text: original };
   const commit = await commitOf();
-  const { services } = parseCompose(text, stack.compose);
+  const { services } = parseCompose(original, stack.compose);
   const written = [...new Set(stack.apps.map(({ service }) => String(services[service]?.image)))];
   const pins = await Promise.all(
     written.map(async (image) => {
@@ -259,9 +259,33 @@ async function renderStack(
     .filter((p) => p.why !== undefined)
     .map((p) => `${p.ref}, an image of the stack ${stack.name}, does not resolve: ${p.why}`);
   if (unresolved.length > 0) return { unresolved };
-  for (const pin of pins) text = text.replaceAll(pin.image, pin.pinned);
-  text = pinPlaceholder(text, TAG_VARIABLE, commit, stack.compose);
+  const pinnedOf = new Map(pins.map((p) => [p.image, p.pinned]));
+  const text = pinPlaceholder(pinImages(original, stack, pinnedOf), TAG_VARIABLE, commit, stack.compose);
   return { text: renderCommitSha(text, commit, stack.compose) };
+}
+
+/**
+ * `text` with the value of the `image:` key of every service the loader names
+ * as running an app replaced by its pin from `pinnedOf`, quoted as it was;
+ * every other byte stays as it is. A service without an `image:` of its own,
+ * one that takes it from a service it extends, is left to that service.
+ */
+function pinImages(text: string, stack: Stack, pinnedOf: Map<string, string>): string {
+  const doc = parseDocument(text);
+  const values: [number, number, string][] = [];
+  for (const { service } of stack.apps) {
+    const node = doc.getIn(['services', service, 'image'], true);
+    if (!(isScalar(node) || isAlias(node)) || !node.range) continue;
+    const pinned = pinnedOf.get(String(isAlias(node) ? node.resolve(doc)?.toJSON() : node.value));
+    if (pinned === undefined) continue;
+    const style = isScalar(node) ? node.type : undefined;
+    const value = style === 'QUOTE_DOUBLE' ? JSON.stringify(pinned) : style === 'QUOTE_SINGLE' ? `'${pinned}'` : pinned;
+    values.push([node.range[0], node.range[1], value]);
+  }
+  let out = text;
+  for (const [start, end, value] of values.sort((a, b) => b[0] - a[0]))
+    out = `${out.slice(0, start)}${value}${out.slice(end)}`;
+  return out;
 }
 
 /** The digest the registry holds for `ref`, as Docker's buildx reads it with Docker's login, or why there is none. */
