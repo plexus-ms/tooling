@@ -275,13 +275,14 @@ test('any other answer of the registry is an error too, though its text says “
   assert.deepEqual(fake.held(), {});
 });
 
-test('a repo without apps does nothing and passes', () => {
+test('a repo without apps does nothing and passes, also where no registry is named, as on a developer’s machine', () => {
   const root = mkdtempSync(join(tmpdir(), 'plx-ci-image-'));
   dirs.push(root);
   write(join(root, 'package.json'), '{}');
   execFileSync('git', ['init', '-q'], { cwd: root });
   const fake = fakes(root);
-  const ran = plxCi(root, ['image'], fake.bin, ENV);
+  // Neither IMAGE_PREFIX nor GITHUB_REPOSITORY: the repo's publish verb runs the step in every app repo.
+  const ran = plxCi(root, ['image'], fake.bin);
   assert.equal(ran.status, 0, ran.stderr);
   assert.equal(ran.stdout, '');
   assert.match(ran.stderr, /no app/);
