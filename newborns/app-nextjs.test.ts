@@ -8,13 +8,13 @@
 // An app's `build`, run by the repo's verb, leaves one directory that serves
 // the whole app wherever it lies, started as the standalone server, and is
 // what the build task's cache holds; the server-actions key a job sets reaches
-// the build through Turbo and lies in that directory. The image built from that
-// directory alone holds it and nothing else, and becomes healthy under the app's
-// compose file, a stateful app migrated first from what the directory holds;
-// that needs docker.
-// The repo's `publish` pushes that image to a registry on loopback under
+// the build through Turbo and lies in that directory. The image built with the
+// app's Dockerfile from the app's directory holds that directory and nothing
+// else, and becomes healthy under the app's compose file, a stateful app
+// migrated first from what the directory holds; that needs docker.
+// The repo's `publish` pushes every app's image to a registry on loopback under
 // build-<hash> and the commit, and after a commit that changes no input of the
-// build only adds the new commit's tag to it; that needs docker too.
+// builds only adds the new commit's tag to each; that needs docker too.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -225,9 +225,9 @@ for (const profile of PROFILES) {
     const tag = `plx-newborn-${profile}:${id}`;
     // Limits for every container, on a machine others share; the build runs nothing and needs none.
     const limits = { cpus: 4, mem_limit: '6g', pids_limit: 1000 };
-    // As the Dockerfile's header says: the directory is the context.
-    const dockerfile = join(app, 'docker', 'Dockerfile');
-    await sh('docker', ['build', '--build-arg', `APP=${profile}`, '-f', dockerfile, '-t', tag, output(profile)], repo);
+    // As the Dockerfile's header says: the app's directory is the context, of which .dockerignore lets in the output.
+    const dockerfile = join(app, 'Dockerfile');
+    await sh('docker', ['build', '--build-arg', `APP=${profile}`, '-f', dockerfile, '-t', tag, app], repo);
     try {
       const config = JSON.parse(await sh('docker', ['image', 'inspect', '--format', '{{json .Config}}', tag], here));
       assert.equal(config.User, 'node');
@@ -275,7 +275,7 @@ for (const profile of PROFILES) {
   });
 }
 
-test("publish pushes the image of the app's output under build-<hash> and the commit, and a commit that changes no input of the build only tags it", async () => {
+test("publish pushes every app's image under build-<hash> and the commit, and a commit that changes no input of the builds only tags them", async () => {
   // The forge's registry: one on loopback, and a Docker config of the test's own, which holds no login.
   const limits = ['--cpus', '4', '--memory', '6g', '--pids-limit', '1000'];
   const started = await sh('docker', ['run', '-d', '--rm', ...limits, '-p', '127.0.0.1::5000', 'registry:2'], here);
@@ -295,23 +295,33 @@ test("publish pushes the image of the app's output under build-<hash> and the co
   };
   try {
     const first = await commit('-m', 'the app');
-    const pushed = await tryRun('mise', ['run', 'publish', 'stateless'], repo, env);
+    const pushed = await tryRun('mise', ['run', 'publish'], repo, env);
     assert.ok(pushed.ok, pushed.output);
-    const { build } = await hashes('stateless');
-    const image = `${registry}/acme/stateless`;
-    assert.match(pushed.output, new RegExp(`${image}:build-${build} is missing, building it from the build output`));
-    const built = await digest(`${image}:build-${build}`);
-    assert.equal(await digest(`${image}:${first}`), built);
+    const built: Record<string, string> = {};
+    const builds: Record<string, string> = {};
+    for (const app of PROFILES) {
+      // The key is the hash Turbo gives the app's build in mise's environment, the one the build ran with.
+      const { build } = await hashes(app);
+      builds[app] = build ?? '';
+      const image = `${registry}/acme/${app}`;
+      assert.match(pushed.output, new RegExp(`${image}:build-${build} is missing, building it from apps/${app}`));
+      built[app] = await digest(`${image}:build-${build}`);
+      assert.equal(await digest(`${image}:${first}`), built[app]);
+    }
 
     const second = await commit('--allow-empty', '-m', 'nothing the build reads');
-    const tagged = await tryRun('mise', ['run', 'publish', 'stateless'], repo, env);
+    const tagged = await tryRun('mise', ['run', 'publish'], repo, env);
     assert.ok(tagged.ok, tagged.output);
-    assert.match(tagged.output, new RegExp(`${image}:build-${build} is there already, tagging it ${second}`));
     assert.doesNotMatch(tagged.output, /buildx build|building it/);
-    assert.equal(await digest(`${image}:${second}`), built);
+    for (const app of PROFILES) {
+      const image = `${registry}/acme/${app}`;
+      assert.match(tagged.output, new RegExp(`${image}:build-${builds[app]} is there already, tagging it ${second}`));
+      assert.equal(await digest(`${image}:${second}`), built[app]);
+    }
   } finally {
     await tryRun('docker', ['rm', '-f', container], here);
-    await tryRun('sh', ['-c', `docker image ls -q '${registry}/acme/stateless' | xargs -r docker image rm -f`], here);
+    for (const app of PROFILES)
+      await tryRun('sh', ['-c', `docker image ls -q '${registry}/acme/${app}' | xargs -r docker image rm -f`], here);
   }
 });
 
