@@ -6,9 +6,9 @@
 // and no health logic of its own. In order:
 //
 //   1. The stacks, from the checkout (`loadStacks`, stacks.ts). A checkout
-//      whose stack/ its root marker does not name is refused, naming the key
-//      to set; so is one with any other problem the loader reports but an app
-//      no stack uses, as `plx doctor` reports them too. A checkout without a
+//      with a problem the loader reports is refused with the loader's words,
+//      among them a stack/ its root marker does not name, but for an app no
+//      stack uses; `plx doctor` reports them too. A checkout without a
 //      stack deploys nothing.
 //   2. The records, from the inventory given (deployTargets.ts): a stack's
 //      record is the one whose `name` is the stack's and whose `environment`
@@ -222,16 +222,11 @@ const noTarget = ({ app: stack, files }: Untargeted, environment: string): Stack
   line: `${stack}-${environment}: its record in ${files.join(' and ')} names no plexus_deploy_target`,
 });
 
-/**
- * The loader's problems, but an app no stack uses, as one refusal: a stack/
- * without a name says which key names it.
- */
+/** The loader's problems, but an app no stack uses, as one refusal. */
 function refuseProblems(problems: StackProblem[]): void {
   const blocking = problems.filter((p) => p.code !== 'unused-app');
   if (blocking.length === 0) return;
-  const lines = blocking.map((p) =>
-    p.code === 'no-repo-name' ? `${p.message}; set \`repo: <the repo’s name>\` in its frontmatter` : p.message,
-  );
+  const lines = blocking.map((p) => p.message);
   throw new UsageError(`${lines.join('\n')}\nno stack was deployed; plx doctor reports the same`);
 }
 
