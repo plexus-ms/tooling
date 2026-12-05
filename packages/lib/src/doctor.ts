@@ -42,14 +42,6 @@
 // one per file, whatever the marker lists; it names no requirement, and
 // nothing excludes a file from it.
 //
-// Also of no requirement, and no deviation silences it: an app whose compose
-// file still interpolates the display-version variable the deploy verb no
-// longer pins (`holdsRetiredDisplayVersion`, compose.ts, the very test by which the verb refuses)
-// is a failing finding of the app, one per file, which says to remove it. The
-// file is the one the verb reads (`readComposeFile`, compose.ts):
-// `docker/compose.yaml` in the app's directory, else `compose.yaml` there.
-// While the verb reads that place, the layout check reports the file as well.
-//
 // Also of no requirement, and no deviation silences it: a repo with `stack/`
 // whose root marker has no `repo` key, which names it (stacks.ts, `no-repo-name`).
 //
@@ -102,12 +94,10 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import {
   type Compose,
   declaresHealthcheck,
-  holdsRetiredDisplayVersion,
   isMapping,
   labelsOf,
   type Mapping,
   parseCompose,
-  readComposeFile,
   truthy,
 } from './compose.ts';
 import { filesWithConflictMarkers } from './conflicts.ts';
@@ -189,8 +179,6 @@ export interface AppFacts {
   marker: MarkerRead;
   /** Whether a stack of the repo runs the app's image; absent where the loader does not know the app, or cannot tell. */
   inStack?: boolean;
-  /** The compose file the deploy verb would read, relative to the repo, when it holds the retired display-version variable. */
-  retiredDisplayVersionIn?: string;
   /** Whether `Dockerfile` exists in the app's directory. */
   dockerfile: boolean;
 }
@@ -629,7 +617,7 @@ function versionOfRoot(repo: RepoFacts): string[] {
 // --- the diagnosis --------------------------------------------------------------
 
 export interface Finding {
-  /** The requirement's name, e.g. `PLX-Stack/LoopbackPort`; none for the findings that belong to no requirement: a conflict marker, a repo with no name, a stack name that is no project name, a marker as configuration, a compose file holding the retired display-version variable. */
+  /** The requirement's name, e.g. `PLX-Stack/LoopbackPort`; none for the findings that belong to no requirement: a conflict marker, a repo with no name, a stack name that is no project name, a marker as configuration. */
   requirement?: string;
   problem: string;
 }
@@ -692,10 +680,6 @@ function diagnoseUnit(unit: Facts, known: Set<string>): UnitReport {
     if (deviations.includes(name)) continue;
     for (const problem of run(c, unit, profile)) findings.push({ requirement: name, problem });
   }
-  if (unit.kind === 'app' && unit.retiredDisplayVersionIn)
-    findings.push({
-      problem: `\`${unit.retiredDisplayVersionIn}\` still uses PLEXUS_DISPLAY_VERSION, which the deploy verb refuses: remove it`,
-    });
   if (isRepo(unit)) {
     for (const problem of repoNaming(unit)) findings.push({ problem });
     for (const file of unit.conflicted ?? []) findings.push({ problem: `\`${file}\` holds a conflict marker` });
@@ -1110,10 +1094,6 @@ async function readApp(ctx: Context, dir: Directory, path: string, inRepo: strin
   // A stack the loader could not name is not read, so it cannot be said whether it runs the app.
   if (stacks?.apps.includes(name) && !stacks.problems.some((p) => p.code === 'no-repo-name'))
     app.inStack = !stacks.problems.some((p) => p.code === 'unused-app' && p.app === name);
-  // The file the deploy verb would read (readComposeFile), which holds the placeholder or not.
-  const verbs = await readComposeFile((path) => ctx.readFile(path), dir.path);
-  if (verbs !== undefined && holdsRetiredDisplayVersion(verbs.text))
-    app.retiredDisplayVersionIn = join(inRepo, verbs.path);
   return app;
 }
 

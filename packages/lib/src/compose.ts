@@ -1,19 +1,19 @@
 // The one reader of a stack's compose file (§ 2 PLX-Stack), for every verb
 // that looks into one: the stack loader reads its services' images from it,
 // the deploy verb the images of its apps, and doctor runs the compose checks
-// of PLX-Stack over it. It reads what compose would read as far as plain YAML goes, with
-// anchors and merge keys resolved, and `${…}` interpolation left as written.
-// A service that `extends` another service of the same file is read merged
-// with it, through a chain of such services (`resolveExtends`); services that
-// extend each other in a cycle are an error naming them, as compose refuses
-// them. Not read: the files an `include` names, whose presence is recorded so
-// that a reader can say what it did not read, and a service an `extends`
-// takes from another file (`file:`), where the chain stops and the service is
-// read as written. Where the merge differs from compose's: a list both sides
-// give is de-duplicated by value as written, where compose first normalizes
-// it (so `.env` and `./.env` are two entries to both, while `"3000"` and
-// `3000` are one port to both), and volumes and devices are not merged by
-// their target in the container, as compose merges them.
+// of PLX-Stack over it. It reads what compose would read as far as plain YAML
+// goes, with anchors and merge keys resolved, and `${…}` interpolation left as
+// written. A service that `extends` another service of the same file is read
+// merged with it, through a chain of such services (`resolveExtends`);
+// services that extend each other in a cycle are an error naming them, as
+// compose refuses them. Not read: the files an `include` names, whose presence
+// is recorded so that a reader can say what it did not read, and a service an
+// `extends` takes from another file (`file:`), where the chain stops and the
+// service is read as written. Where the merge differs from compose's: a list
+// both sides give is de-duplicated by value as written, where compose first
+// normalizes it (so `.env` and `./.env` are two entries to both, while
+// `"3000"` and `3000` are one port to both), and volumes and devices are not
+// merged by their target in the container, as compose merges them.
 import { parse } from 'yaml';
 import { UsageError } from './version.ts';
 
@@ -56,36 +56,6 @@ export function parseCompose(text: string, path: string): Compose {
  * (`${PLEXUS_COMMIT_SHA:-}`).
  */
 export const COMMIT_SHA_PLACEHOLDER = /\$\{PLEXUS_COMMIT_SHA(:[^}]*)?\}/g;
-
-/**
- * Whether a compose text interpolates the display-version variable the deploy
- * verb pins no more, in either of compose's forms: `${NAME…}` with a default,
- * an error or none, and `$NAME`; `$$` escapes the dollar. The one definition:
- * the deploy verb refuses such a file, and `plx doctor` reports it first.
- * The text is read as text, so a comment that spells the form counts.
- */
-export const holdsRetiredDisplayVersion = (text: string): boolean =>
-  /(?<!\$)\$(\{PLEXUS_DISPLAY_VERSION[}:?+-]|PLEXUS_DISPLAY_VERSION(?![A-Za-z0-9_]))/.test(text);
-
-/** Where an app's run shape is, in the order the deploy verb reads, relative to the app's source directory. */
-const COMPOSE_FILES = ['docker/compose.yaml', 'compose.yaml'] as const;
-
-/**
- * The first of COMPOSE_FILES that can be read under `source`, with its path
- * relative to `source`; none where neither can. The one choice of file: the
- * deploy verb deploys it, and `plx doctor` reports the placeholder in it.
- */
-export async function readComposeFile(
-  read: (path: string) => Promise<string>,
-  source: string,
-): Promise<{ path: string; text: string } | undefined> {
-  for (const path of COMPOSE_FILES) {
-    try {
-      return { path, text: await read(`${source}/${path}`) };
-    } catch {}
-  }
-  return undefined;
-}
 
 /** Lists compose concatenates when a service extends another, dropping duplicates; any other list of the service replaces the base's. */
 const CONCATENATED = new Set([
