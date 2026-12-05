@@ -91,6 +91,7 @@ export {
   type Profile,
   type RepoFacts,
   type Report,
+  type StackFacts,
   type UnitReport,
 } from './doctor.ts';
 export { body, describe, type Plan, run, type Step, write } from './effects.ts';
@@ -203,6 +204,8 @@ export {
 export { findSites, type MarkerSite, siteAnswers } from './sites.ts';
 export {
   loadStacks,
+  parseImage,
+  REPO_KEY,
   type RepoStacks,
   type Stack,
   type StackApp,

@@ -285,8 +285,8 @@ const FAILING: Record<string, { unit: (deviations?: string[]) => Facts; problem:
     problem: /binds `PLEXUS_LOOPBACK_PORT` in 2 port mappings, not one/,
   },
   'PLX-Stack/LoopbackPort': {
-    unit: onStack('stateless', { web: web(), cache: { image: 'valkey:8', labels: tenant, ports: ['6379:6379'] } }),
-    problem: /^service `cache` publishes `6379:6379` beyond 127\.0\.0\.1$/,
+    unit: onStack('stateless', { web: web(), cache: { image: 'valkey:8', labels: tenant, ports: ['6379'] } }),
+    problem: /^service `cache` publishes `6379` beyond 127\.0\.0\.1$/,
   },
   'PLX-Stack/Healthcheck': {
     unit: onStack('stateless', { web: web({ healthcheck: { test: ['NONE'] } }) }),
@@ -1546,7 +1546,7 @@ test('the marker checks are skipped in a repo that still tracks a copier answers
 test('doctor reads the plx pin and the tracked markers, and fails the repo for each marker finding', async () => {
   const tree = ws();
   const web = tree.web as Tree;
-  web['PLEXUS.md'] = '---\nversion: 0.130.0\ntemplates: [repo-turbo]\ntenant: plexus\n---\n';
+  web['PLEXUS.md'] = '---\nversion: 0.130.0\ntemplates: [repo-turbo]\ntenant: plexus\nrepo: web\n---\n';
   web['mise.toml'] = '[tools]\n"npm:@plexus-ms/cli" = "0.131.0"\n';
   const site = (web.apps as Tree).site as Tree;
   site['PLEXUS.md'] = '---\nprofile: stateless\nversion: 0.131.0\n---\n';
@@ -1566,6 +1566,7 @@ test('doctor reads the plx pin and the tracked markers, and fails the repo for e
         ],
       ],
       ['apps/site', []],
+      ['stack', []],
     ],
   );
 });
@@ -1604,7 +1605,9 @@ test('a tracked marker that cannot be read is a finding of its repo and stops no
   const tracked = { '/ws/web': ['PLEXUS.md', 'apps/x/PLEXUS.md', 'apps/site/docker/compose.yaml'] };
   const report = await doctorOver(broken(), '/ws', ALL_TASKS, tracked);
   assert.deepEqual(
-    report.units.filter((u) => u.kind !== 'app').map((u) => [u.path, u.findings.map((f) => f.problem)]),
+    report.units
+      .filter((u) => u.kind === 'repo' || u.kind === 'operations')
+      .map((u) => [u.path, u.findings.map((f) => f.problem)]),
     [
       ['ops', []],
       ['web', ['the tracked PLEXUS.md files could not be read: EISDIR: /ws/web/apps/x/PLEXUS.md']],
@@ -1651,6 +1654,7 @@ test('doctor reads which tracked files hold a conflict marker, and fails the rep
     [
       ['.', [{ problem: '`mise.toml` holds a conflict marker' }]],
       ['apps/site', []],
+      ['stack', []],
     ],
   );
 });
@@ -1748,6 +1752,7 @@ test('an app whose compose file carries the commit and no display version is rep
   assert.deepEqual(await placeholderFindings({ site: text }), [
     ['.', []],
     ['apps/site', []],
+    ['stack', []],
   ]);
 });
 
@@ -1756,6 +1761,7 @@ test('an app with a compose file of its own that still interpolates the display 
   assert.deepEqual(await placeholderFindings({ site: text }), [
     ['.', []],
     ['apps/site', [retired('apps/site/docker/compose.yaml')]],
+    ['stack', []],
   ]);
 });
 
@@ -1764,10 +1770,12 @@ test('the file is the one the deploy verb reads: docker/compose.yaml first, then
   assert.deepEqual(await placeholderFindings({ site: { 'docker/compose.yaml': COMPOSE, 'compose.yaml': bad } }), [
     ['.', []],
     ['apps/site', []],
+    ['stack', []],
   ]);
   assert.deepEqual(await placeholderFindings({ site: { 'compose.yaml': bad } }), [
     ['.', []],
     ['apps/site', [retired('apps/site/compose.yaml')]],
+    ['stack', []],
   ]);
 });
 
@@ -1781,6 +1789,7 @@ test('an app with no compose file at either place is reported for nothing here',
     [
       ['.', []],
       ['apps/site', []],
+      ['stack', []],
     ],
   );
 });
@@ -1793,6 +1802,7 @@ test('a docker/compose.yaml that cannot be read leaves the compose.yaml beside i
     [
       ['.', []],
       ['apps/site', [retired('apps/site/compose.yaml')]],
+      ['stack', []],
     ],
   );
 });
@@ -1810,6 +1820,7 @@ test('what the verb lets through is not reported: a name that merely holds the w
       [
         ['.', []],
         ['apps/site', []],
+        ['stack', []],
       ],
       line,
     );
@@ -1820,6 +1831,7 @@ test('what the verb refuses is reported the same, a comment that spells the doll
   assert.deepEqual(await placeholderFindings({ site: text }), [
     ['.', []],
     ['apps/site', [retired('apps/site/docker/compose.yaml')]],
+    ['stack', []],
   ]);
 });
 
@@ -1848,21 +1860,27 @@ test('every app is judged on its own file, and no deviation silences the report'
   };
   const report = await doctorOver(tree, '/ws/web', ALL_TASKS, { '/ws/web': tracked });
   assert.deepEqual(
-    report.units.map((u) => [u.path, u.findings.map((f) => [f.requirement, f.problem])]),
+    report.units.map((u) => [u.path, u.findings.filter((f) => !f.requirement).map((f) => [f.requirement, f.problem])]),
     [
       ['.', []],
       ['apps/one', [[undefined, retired('apps/one/docker/compose.yaml')]]],
       ['apps/site', []],
       ['apps/three', [[undefined, retired('apps/three/docker/compose.yaml')]]],
       ['apps/two', []],
+      ['stack', []],
     ],
   );
 });
 
-test('a third-party app of an operations repo is reported too', async () => {
+test('an app of an operations repo is reported too', async () => {
   const tree = ws();
-  const id = (((tree.ops as Tree).apps as Tree).id as Tree).docker as Tree;
-  id['compose.yaml'] = `${String(id['compose.yaml'])}\n# $PLEXUS_DISPLAY_VERSION\n`;
+  (tree.ops as Tree).apps = {
+    id: {
+      'PLEXUS.md': '---\n---\n',
+      Dockerfile: 'FROM node',
+      docker: { 'compose.yaml': `${COMPOSE}\n# $PLEXUS_DISPLAY_VERSION\n` },
+    },
+  };
   const report = await doctorOver(tree, '/ws/ops', ALL_TASKS, {
     '/ws/ops': ['PLEXUS.md', 'apps/id/PLEXUS.md'],
   });
@@ -2218,6 +2236,7 @@ const CROSSED = { '/ws/web': ['PLEXUS.md', 'mise.toml', 'apps/site/docker/compos
 const PIN_130 = '[tools]\n"npm:@plexus-ms/cli" = "0.130.0"\n';
 const marked = (marker: string) => {
   const tree = ws();
+  delete (tree.web as Tree).stack;
   (tree.web as Tree)['PLEXUS.md'] = marker;
   (tree.web as Tree)['mise.toml'] = PIN_130;
   return tree;

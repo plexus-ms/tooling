@@ -302,7 +302,8 @@ async function readMarker(ctx: Context, path: string): Promise<Record<string, un
   }
 }
 
-const isFile = (ctx: Context, path: string): Promise<boolean> =>
+/** Whether `path` can be read as a file. */
+export const isFile = (ctx: Context, path: string): Promise<boolean> =>
   ctx.readFile(path).then(
     () => true,
     () => false,
