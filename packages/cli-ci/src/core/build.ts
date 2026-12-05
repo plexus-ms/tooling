@@ -74,7 +74,13 @@ export interface Built {
 
 /** The name of an app's package, `apps/<app>/package.json`: what Turbo calls it. */
 export async function packageName(ctx: Context, dir: string, app: string): Promise<string> {
-  const pkg = JSON.parse(await ctx.readFile(`${dir}/apps/${app}/package.json`)) as { name?: string };
+  let text: string;
+  try {
+    text = await ctx.readFile(`${dir}/apps/${app}/package.json`);
+  } catch {
+    throw new UsageError(`apps/${app}/package.json is missing: turbo prune needs the app's package`);
+  }
+  const pkg = JSON.parse(text) as { name?: string };
   if (!pkg.name) throw new UsageError(`apps/${app}/package.json has no name`);
   return pkg.name;
 }
@@ -200,7 +206,8 @@ async function prunedContext(ctx: Context, options: BuildOptions, out: string): 
 /** Build the app's image from its context and push it under its references. */
 export async function build(ctx: Context, options: BuildOptions): Promise<Built> {
   const pruned = options.context === 'pruned';
-  if (pruned && !options.encryptionKey) throw new UsageError('NEXT_SERVER_ACTIONS_ENCRYPTION_KEY is empty');
+  if (pruned && !options.encryptionKey)
+    throw new UsageError(`apps/${options.app}: NEXT_SERVER_ACTIONS_ENCRYPTION_KEY is empty`);
   const { app } = options;
   const builder = await builderFor(ctx, options);
   const out = join(tmpdir(), `plx-ci-build-${randomBytes(4).toString('hex')}`);
