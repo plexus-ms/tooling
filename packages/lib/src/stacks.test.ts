@@ -175,3 +175,45 @@ test('a compose file that is not YAML is a problem naming the stack, and the sta
   assert.deepEqual(repo.stacks[0]?.apps, []);
   assert.deepEqual(repo.stacks[0]?.pinned, []);
 });
+
+test('an app that no stack uses is a problem naming it', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile, 'shop-worker': dockerfile, mailer: dockerfile },
+    stacks: {
+      a: { 'compose.yaml': compose() },
+      b: { 'compose.yaml': 'services:\n  w:\n    image: ghcr.io/acme/shop-worker:${PLEXUS_TAG}\n' },
+    },
+  });
+  assert.deepEqual(codes(repo), ['unused-app']);
+  assert.match(repo.problems[0]?.message ?? '', /mailer/);
+});
+
+test('a repo with apps and no stack has every app unused', async () => {
+  const repo = await load({ apps: { shop: dockerfile } });
+  assert.deepEqual(codes(repo), ['unused-app']);
+});
+
+test('a service that names an image of the repo registry prefix for which no app exists is a problem', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile },
+    stacks: {
+      a: { 'compose.yaml': compose() },
+      b: {
+        'compose.yaml':
+          'services:\n  x:\n    image: ghcr.io/acme/ghost:${PLEXUS_TAG}\n  y:\n    image: ghcr.io/acme/old:1.0\n  z:\n    image: ghcr.io/other/tool:1.0\n  p:\n    image: postgres:16\n',
+      },
+    },
+  });
+  assert.deepEqual(codes(repo), ['unknown-app', 'unknown-app']);
+  assert.deepEqual(
+    repo.problems.map((p) => [p.stack, /ghost|old/.exec(p.message)?.[0]]),
+    [
+      ['b', 'ghost'],
+      ['b', 'old'],
+    ],
+  );
+  assert.deepEqual(
+    repo.stacks[1]?.pinned.map((p) => p.service),
+    ['y', 'z', 'p'],
+  );
+});
