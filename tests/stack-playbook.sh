@@ -218,3 +218,37 @@ grep -q '^-    image: '"$web_v2"'$' "$work/out" || fail "no diff of compose.yaml
 cmp -s "$work/v2.yaml" "$stacks/$run-shop-staging/compose.yaml" || fail "compose.yaml was written"
 [ "$(container staging web)" = "$web_id" ] || fail "web was re-created"
 echo "✓ $case"
+
+case='a stack whose only service is migrate'
+environment oneshot
+cat >"$work/oneshot.yaml" <<EOF
+services:
+  migrate:
+    image: $web_v1
+    command: ["sh", "-c", "echo ran >> /data/migrated"]
+    volumes: [data:/data]
+volumes:
+  data:
+EOF
+deploy oneshot "$work/oneshot.yaml"
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-shop-oneshot: deployed" ] || fail "last line: $line"
+[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$run-shop-oneshot")" ] || fail "containers left running"
+[ "$(migrations oneshot)" = 1 ] || fail "migrate ran $(migrations oneshot) times"
+deploy oneshot "$work/oneshot.yaml"
+[ "$status" = 0 ] || fail "exit code $status, run again"
+[ "$line" = "$run-shop-oneshot: unchanged" ] || fail "last line, run again: $line"
+[ "$(migrations oneshot)" = 1 ] || fail "migrate ran $(migrations oneshot) times, run again"
+echo "✓ $case"
+
+case='a stack with no services'
+environment empty
+printf 'services: {}\n' >"$work/empty.yaml"
+deploy empty "$work/empty.yaml"
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-shop-empty: deployed" ] || fail "last line: $line"
+[ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$run-shop-empty")" ] || fail "containers created"
+deploy empty "$work/empty.yaml"
+[ "$status" = 0 ] || fail "exit code $status, run again"
+[ "$line" = "$run-shop-empty: unchanged" ] || fail "last line, run again: $line"
+echo "✓ $case"
