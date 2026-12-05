@@ -9,6 +9,19 @@
   ansible.builtin.set_fact:
     stack_services: "{{ (lookup('ansible.builtin.file', stack_compose) | from_yaml).services | default({}) }}"
 
+- name: Look for the compose.yaml in place
+  ansible.builtin.stat:
+    path: "{{ stack_dir }}/compose.yaml"
+  register: stack_present
+
+- name: Keep the compose.yaml in place as the previous copy
+  when: stack_present.stat.exists
+  ansible.builtin.copy:
+    src: "{{ stack_dir }}/compose.yaml"
+    dest: "{{ stack_dir }}/compose.yaml.prev"
+    remote_src: true
+    mode: "0640"
+
 - name: Write compose.yaml
   ansible.builtin.copy:
     src: "{{ stack_compose }}"
