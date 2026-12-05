@@ -25,7 +25,9 @@
 #   2. Compares the compose file with the compose.yaml in place. Where they are
 #      the same, 3 to 5 are left out.
 #   3. Keeps the compose.yaml in place as compose.yaml.prev and writes the new one.
-#   4. Pulls the images.
+#   4. Pulls the images, so that an image that cannot be had fails the deploy
+#      before migrate runs, and a tag that moved is fetched, which run and up,
+#      pulling only what is missing, would not do.
 #   5. Runs the service `migrate` once, where the file has one, and removes its
 #      container; where it fails, the line says its exit code and the last line
 #      it wrote.
@@ -40,7 +42,8 @@
 #      where its service changed: an image pinned by digest that did not change
 #      leaves its line, and its container, as they were. Where no service is
 #      left to start, a stack of `migrate` alone or of none, it starts nothing
-#      and takes down whatever the project still runs.
+#      and takes down whatever the project still runs; a take-down of something
+#      it ran counts as deployed, as a start does.
 # A failure after 3 restores compose.yaml.prev and runs 6 again. After a first
 # deploy, where there is no previous file, it removes the stack's containers
 # and networks and the compose.yaml; the volumes stay. Where the file was the
@@ -54,7 +57,8 @@
 # at a time.
 #
 # The last task, Result, prints one line as its `msg`:
-#   <stack>-<environment>: deployed               the file changed, or a container was started; healthy
+#   <stack>-<environment>: deployed               the file changed, or a container was started or
+#                                                 taken down; healthy
 #   <stack>-<environment>: unchanged              nothing changed, and healthy
 #   <stack>-<environment>: would deploy           under --check, where compose.yaml would change
 #   <stack>-<environment>: rolled back: <why>     the previous compose.yaml is up and healthy again
