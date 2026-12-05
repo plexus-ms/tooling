@@ -1,0 +1,285 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { Context } from './context.ts';
+import { loadStacks } from './stacks.ts';
+import { fakeIo, type Tree } from './testing/fakeIo.ts';
+
+const compose = (image = 'ghcr.io/acme/shop:${PLEXUS_TAG}') => `services:\n  web:\n    image: ${image}\n`;
+const marker = (profile = 'stateless') => `---\nprofile: ${profile}\n---\n\nA stack.\n`;
+
+/** The loader over an in-memory repo at /work/shop. */
+const load = (tree: Tree, name?: string) =>
+  loadStacks(new Context({}, fakeIo({ work: { shop: tree } })), '/work/shop', name);
+
+test('a repo with stack/compose.yaml has one stack, named after the repo', async () => {
+  const repo = await load({
+    stack: { 'compose.yaml': compose(), 'PLEXUS.md': marker('stateful') },
+    apps: { shop: { Dockerfile: 'FROM scratch\n' } },
+  });
+  assert.equal(repo.name, 'shop');
+  assert.equal(repo.stacks.length, 1);
+  const [stack] = repo.stacks;
+  assert.equal(stack?.name, 'shop');
+  assert.equal(stack?.dir, '/work/shop/stack');
+  assert.equal(stack?.compose, '/work/shop/stack/compose.yaml');
+  assert.equal(stack?.dev, false);
+  assert.deepEqual(stack?.marker, { profile: 'stateful' });
+  assert.deepEqual(repo.problems, []);
+});
+
+test('the repo name given stands in for the directory name', async () => {
+  const repo = await load({ stack: { 'compose.yaml': compose('postgres:16') } }, 'acme-shop');
+  assert.equal(repo.name, 'acme-shop');
+  assert.equal(repo.stacks[0]?.name, 'acme-shop');
+});
+
+test('a repo with stacks/<name>/compose.yaml has one stack per directory, named after it, in name order', async () => {
+  const repo = await load({
+    stacks: {
+      b: { 'compose.yaml': compose('postgres:16'), 'compose.dev.yaml': 'services: {}\n', 'PLEXUS.md': marker() },
+      a: { 'compose.yaml': compose('postgres:16') },
+    },
+  });
+  assert.deepEqual(
+    repo.stacks.map((s) => [s.name, s.dir, s.dev, s.marker]),
+    [
+      ['a', '/work/shop/stacks/a', false, undefined],
+      ['b', '/work/shop/stacks/b', true, { profile: 'stateless' }],
+    ],
+  );
+  assert.deepEqual(repo.problems, []);
+});
+
+test('a repo with neither layout has no stacks and no problem', async () => {
+  const repo = await load({ packages: {} });
+  assert.deepEqual(repo.stacks, []);
+  assert.deepEqual(repo.problems, []);
+});
+
+const codes = (repo: { problems: { code: string }[] }) => repo.problems.map((p) => p.code);
+
+test('stack/ together with stacks/ is a problem, reported without throwing; both layouts are still read', async () => {
+  const repo = await load({
+    stack: { 'compose.yaml': compose('postgres:16') },
+    stacks: { a: { 'compose.yaml': compose('postgres:16') }, b: { 'compose.yaml': compose('postgres:16') } },
+  });
+  assert.deepEqual(codes(repo), ['both-layouts']);
+  assert.equal(repo.stacks.length, 3);
+});
+
+test('exactly one directory under stacks/ is a problem; none and two are not', async () => {
+  const lone = await load({ stacks: { a: { 'compose.yaml': compose('postgres:16') } } });
+  assert.deepEqual(codes(lone), ['lone-stack-directory']);
+  assert.match(lone.problems[0]?.message ?? '', /stacks\/a/);
+  assert.deepEqual(codes(await load({ stacks: {} })), []);
+  const files = await load({ stacks: { 'README.md': 'x' } });
+  assert.deepEqual(codes(files), []);
+});
+
+test('a stack directory without compose.yaml is a problem naming the stack', async () => {
+  const repo = await load({ stacks: { a: { 'compose.yaml': compose('postgres:16') }, b: { 'PLEXUS.md': marker() } } });
+  assert.deepEqual(codes(repo), ['no-compose']);
+  assert.match(repo.problems[0]?.message ?? '', /stacks\/b/);
+  assert.equal(repo.problems[0]?.stack, 'b');
+  assert.deepEqual(
+    repo.stacks.map((s) => s.name),
+    ['a', 'b'],
+  );
+});
+
+test('a stack name that is not a Compose project name is a problem', async () => {
+  const names = ['Upper', '-lead', 'has space', 'dot.ed', '_x'];
+  for (const bad of names) {
+    const repo = await load({
+      stacks: { [bad]: { 'compose.yaml': compose('postgres:16') }, ok: { 'compose.yaml': compose('postgres:16') } },
+    });
+    assert.deepEqual(codes(repo), ['bad-name'], bad);
+    assert.equal(repo.problems[0]?.stack, bad);
+  }
+  assert.deepEqual(
+    codes(
+      await load({ stacks: { 'a-1_b': {}, c2: {} } }).then((r) => ({
+        problems: r.problems.filter((p) => p.code === 'bad-name'),
+      })),
+    ),
+    [],
+  );
+  const repo = await load({ stack: { 'compose.yaml': compose('postgres:16') } }, 'Not Valid');
+  assert.deepEqual(codes(repo), ['bad-name']);
+});
+
+const dockerfile = { Dockerfile: 'FROM scratch\n' };
+
+const SHOP = `services:
+  web:
+    image: ghcr.io/acme/shop:\${PLEXUS_TAG}
+  worker:
+    image: ghcr.io/acme/shop-worker:\${PLEXUS_TAG}
+  migrate:
+    image: ghcr.io/acme/shop:\${PLEXUS_TAG}
+  db:
+    image: postgres:16
+  cache:
+    image: docker.io/library/redis@sha256:abc
+  tools:
+    build: .
+`;
+
+test('the apps of a repo are the directories under apps/ that have a Dockerfile', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile, 'shop-worker': dockerfile, docs: { 'README.md': 'x' }, 'NOTES.md': 'x' },
+    stack: { 'compose.yaml': SHOP },
+  });
+  assert.deepEqual(repo.apps, ['shop', 'shop-worker']);
+});
+
+test('a service whose image is an app with the tag variable uses that app, by image name', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile, 'shop-worker': dockerfile },
+    stack: { 'compose.yaml': SHOP },
+  });
+  assert.deepEqual(repo.stacks[0]?.apps, [
+    { service: 'web', app: 'shop' },
+    { service: 'worker', app: 'shop-worker' },
+    { service: 'migrate', app: 'shop' },
+  ]);
+  assert.deepEqual(repo.problems, []);
+});
+
+test('a service whose image is pinned literally is a pin, with or without a registry, by tag or digest', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile, 'shop-worker': dockerfile },
+    stack: { 'compose.yaml': SHOP },
+  });
+  assert.deepEqual(repo.stacks[0]?.pinned, [
+    { service: 'db', image: 'postgres:16' },
+    { service: 'cache', image: 'docker.io/library/redis@sha256:abc' },
+  ]);
+});
+
+test('an image read through extends, an anchor and a merge key is the service its own', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile },
+    stack: {
+      'compose.yaml':
+        'services:\n  base: &base\n    image: ghcr.io/acme/shop:${PLEXUS_TAG}\n  web:\n    extends: base\n  api:\n    <<: *base\n    command: serve\n',
+    },
+  });
+  assert.deepEqual(repo.stacks[0]?.apps, [
+    { service: 'base', app: 'shop' },
+    { service: 'web', app: 'shop' },
+    { service: 'api', app: 'shop' },
+  ]);
+});
+
+test('a compose file that is not YAML is a problem naming the stack, and the stack has no services', async () => {
+  const repo = await load({ stack: { 'compose.yaml': 'services: [\n' } });
+  assert.deepEqual(codes(repo), ['bad-compose']);
+  assert.deepEqual(repo.stacks[0]?.apps, []);
+  assert.deepEqual(repo.stacks[0]?.pinned, []);
+});
+
+test('an app that no stack uses is a problem naming it', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile, 'shop-worker': dockerfile, mailer: dockerfile },
+    stacks: {
+      a: { 'compose.yaml': compose() },
+      b: { 'compose.yaml': 'services:\n  w:\n    image: ghcr.io/acme/shop-worker:${PLEXUS_TAG}\n' },
+    },
+  });
+  assert.deepEqual(codes(repo), ['unused-app']);
+  assert.match(repo.problems[0]?.message ?? '', /mailer/);
+});
+
+test('a repo with apps and no stack has every app unused', async () => {
+  const repo = await load({ apps: { shop: dockerfile } });
+  assert.deepEqual(codes(repo), ['unused-app']);
+});
+
+test('a service that names an image of the repo registry prefix for which no app exists is a problem', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile },
+    stacks: {
+      a: { 'compose.yaml': compose() },
+      b: {
+        'compose.yaml':
+          'services:\n  x:\n    image: ghcr.io/acme/ghost:${PLEXUS_TAG}\n  y:\n    image: ghcr.io/acme/old:1.0\n  z:\n    image: ghcr.io/other/tool:1.0\n  p:\n    image: postgres:16\n',
+      },
+    },
+  });
+  assert.deepEqual(codes(repo), ['unknown-app', 'unknown-app']);
+  assert.deepEqual(
+    repo.problems.map((p) => [p.stack, /ghost|old/.exec(p.message)?.[0]]),
+    [
+      ['b', 'ghost'],
+      ['b', 'old'],
+    ],
+  );
+  assert.deepEqual(
+    repo.stacks[1]?.pinned.map((p) => p.service),
+    ['y', 'z', 'p'],
+  );
+});
+
+test('a service whose image carries the tag variable and names no app is unknown, whatever its registry path', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile },
+    stack: {
+      'compose.yaml':
+        'services:\n  web:\n    image: ghcr.io/acme/shop:${PLEXUS_TAG}\n  g:\n    image: ghost:${PLEXUS_TAG}\n  h:\n    image: ghcr.io/elsewhere/ghoul:${PLEXUS_TAG}\n',
+    },
+  });
+  assert.deepEqual(codes(repo), ['unknown-app', 'unknown-app']);
+  assert.deepEqual(
+    repo.problems.map((p) => /ghost|ghoul/.exec(p.message)?.[0]),
+    ['ghost', 'ghoul'],
+  );
+  assert.deepEqual(repo.stacks[0]?.apps, [{ service: 'web', app: 'shop' }]);
+  assert.deepEqual(repo.stacks[0]?.pinned, []);
+});
+
+test('a pinned image of a third party in another registry is no problem beside an app image', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile },
+    stack: {
+      'compose.yaml':
+        'services:\n  web:\n    image: ghcr.io/acme/shop:${PLEXUS_TAG}\n  t:\n    image: ghcr.io/other/tool:1.0\n',
+    },
+  });
+  assert.deepEqual(repo.problems, []);
+  assert.deepEqual(repo.stacks[0]?.pinned, [{ service: 't', image: 'ghcr.io/other/tool:1.0' }]);
+});
+
+test('a tag other than exactly the tag variable is a literal pin', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile },
+    stack: {
+      'compose.yaml':
+        'services:\n  web:\n    image: ghcr.io/acme/shop:${PLEXUS_TAG}\n  w:\n    image: ghcr.io/acme/shop:${PLEXUS_TAG:-dev}\n',
+    },
+  });
+  assert.deepEqual(repo.stacks[0]?.pinned, [{ service: 'w', image: 'ghcr.io/acme/shop:${PLEXUS_TAG:-dev}' }]);
+  assert.deepEqual(repo.stacks[0]?.apps, [{ service: 'web', app: 'shop' }]);
+});
+
+test('a relative root gives absolute paths and an absolute root', async () => {
+  let tree: Tree = { rel: { shop: { stack: { 'compose.yaml': compose('postgres:16') } } } };
+  for (const part of process.cwd().split('/').filter(Boolean).reverse()) tree = { [part]: tree };
+  const repo = await loadStacks(new Context({}, fakeIo(tree)), 'rel/shop');
+  assert.equal(repo.root, `${process.cwd()}/rel/shop`);
+  assert.equal(repo.name, 'shop');
+  assert.equal(repo.stacks[0]?.dir, `${process.cwd()}/rel/shop/stack`);
+  assert.equal(repo.stacks[0]?.compose, `${process.cwd()}/rel/shop/stack/compose.yaml`);
+});
+
+test('a PLEXUS.md whose frontmatter cannot be parsed leaves the marker absent and throws nothing', async () => {
+  const repo = await load({ stack: { 'compose.yaml': compose('postgres:16'), 'PLEXUS.md': '---\na: [\n---\n' } });
+  assert.equal(repo.stacks[0]?.marker, undefined);
+  assert.deepEqual(repo.problems, []);
+});
+
+test("the package's index exports the loader and no longer the special service name", async () => {
+  const index = await import('./index.ts');
+  assert.equal(typeof index.loadStacks, 'function');
+  assert.equal('APP_SERVICE' in index, false);
+});

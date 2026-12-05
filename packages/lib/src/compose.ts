@@ -81,7 +81,7 @@ export const holdsRetiredDisplayVersion = (text: string): boolean =>
   /(?<!\$)\$(\{PLEXUS_DISPLAY_VERSION[}:?+-]|PLEXUS_DISPLAY_VERSION(?![A-Za-z0-9_]))/.test(text);
 
 /** Where an app's run shape is, in the order the deploy verb reads, relative to the app's source directory. */
-export const COMPOSE_FILES = ['docker/compose.yaml', 'compose.yaml'] as const;
+const COMPOSE_FILES = ['docker/compose.yaml', 'compose.yaml'] as const;
 
 /**
  * The first of COMPOSE_FILES that can be read under `source`, with its path
