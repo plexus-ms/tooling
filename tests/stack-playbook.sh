@@ -185,3 +185,14 @@ grep -q 'localhost *: ok=[0-9]* *changed=0 ' "$work/out" || fail "a task reporte
 [ "$(container staging web)" = "$web_id" ] || fail "web was re-created"
 [ "$(container staging worker)" = "$worker_id" ] || fail "worker was re-created"
 echo "✓ $case"
+
+case='an environment without its directory, then without .env'
+deploy qa "$work/v1.yaml"
+[ "$status" != 0 ] || fail "exit code 0"
+[[ $line == "$run-shop-qa: failed: "*"$stacks/$run-shop-qa is not there"* ]] || fail "last line: $line"
+mkdir "$stacks/$run-shop-qa"
+deploy qa "$work/v1.yaml"
+[ "$status" != 0 ] || fail "exit code 0"
+[[ $line == "$run-shop-qa: failed: "*"$stacks/$run-shop-qa/.env is not there"* ]] || fail "last line: $line"
+[ ! -e "$stacks/$run-shop-qa/compose.yaml" ] || fail "compose.yaml was written"
+echo "✓ $case"
