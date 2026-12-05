@@ -194,6 +194,10 @@ deploy staging "$work/migrate-fails.yaml"
 compose "$web_v1" 'exit 5' >"$work/migrate-fails.yaml"
 deploy staging "$work/migrate-fails.yaml"
 [[ $line == "$run-shop-staging: rolled back: "*"migrate exited 5 and wrote nothing" ]] || fail "last line, no output: $line"
+# A logfmt line of migrate's own, like Compose's warnings in form, is migrate's.
+compose "$web_v1" "printf 'time=\\\\0422026-01-01T00:00:00Z\\\\042 level=error msg=\\\\042db down\\\\042\\\\n' >&2; exit 6" >"$work/migrate-fails.yaml"
+deploy staging "$work/migrate-fails.yaml"
+[[ $line == "$run-shop-staging: rolled back: "*'migrate exited 6: time=\"2026-01-01T00:00:00Z\" level=error msg=\"db down\"' ]] || fail "last line, logfmt: $line"
 echo "✓ $case"
 
 case='a first deploy that fails'
