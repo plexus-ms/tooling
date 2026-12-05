@@ -246,11 +246,11 @@ test('the job repo’s setup is handed the job’s own token, for the forge’s 
   assert.equal(workflows.on_push.workflow.jobs.deploy?.steps?.[3]?.env?.GITHUB_TOKEN, undefined);
 });
 
-test('the server-actions key reaches the build steps alone, from the setup step’s output', async () => {
+test('the server-actions key reaches the build and publish steps alone, from the setup step’s output', async () => {
   const expected: Record<AppWorkflow, string[]> = {
     on_commit: [],
     on_pr: ['mise run build'],
-    on_push: ['mise run build'],
+    on_push: ['mise run build', 'mise run publish'],
   };
   for (const answers of SHAPES) {
     const workflows = await appRepo(answers);
@@ -276,6 +276,11 @@ test('the server-actions key reaches the build steps alone, from the setup step�
       assert.deepEqual(keyed, expected[name], name);
     }
   }
+  // Publish replays the build from the cache, and builds where it has none: that build needs the key as well.
+  assert.match(
+    (await appRepo()).on_push.text,
+    /^ {6}# The publish run builds where the cache has no build, and that build needs the key\.\n {6}- env:\n {10}NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: .*\n {8}run: mise run publish$/m,
+  );
 });
 
 test('a newer push to the same ref cancels the job repo in all three workflows; deploy is queued per branch and never cancelled', async () => {
