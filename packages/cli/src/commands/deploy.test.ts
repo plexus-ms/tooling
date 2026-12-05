@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -7,11 +8,13 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { UsageError } from '@plexus-ms/lib';
 import { buildProgram, version } from '../program.ts';
 
@@ -395,6 +398,25 @@ test('in the human mode plx deploy prints no result on stdout, and with --json t
   );
 });
 
+test('a commit that YAML would read as a number goes in quoted, for PLEXUS_TAG as for PLEXUS_COMMIT_SHA', async () => {
+  const f = fixture();
+  const ops = join(f.root, 'operations');
+  const numeric = `1234e5${'6'.repeat(34)}`;
+  put(ops, {
+    ...stack(
+      'docs',
+      `services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      RELEASE: \${PLEXUS_TAG}\n      COMMIT: \${PLEXUS_COMMIT_SHA:-}\n`,
+    ),
+    ...stack('wiki', DOCS_COMPOSE),
+    'inventory/host_vars/b.yml': record('ssh://deploy@b.example.com', 'docs'),
+  });
+  await plx(['deploy', '-e', 'staging', '--inventory', join(ops, 'inventory'), '--commit', numeric, '-C', ops], f.fake);
+  assert.equal(
+    readFileSync(join(f.fake, 'docs-staging.yaml'), 'utf8'),
+    `services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      RELEASE: "${numeric}"\n      COMMIT: "${numeric}"\n`,
+  );
+});
+
 // --- what refuses a run before any host is reached ------------------------------------------------
 
 test('an app image that does not resolve refuses the whole run before any host is reached, naming the image and the stack', async () => {
@@ -528,4 +550,188 @@ test('the arguments after -- go to every run of the playbook, before the playboo
     (e: unknown) => e instanceof UsageError && /stack_wait_timeout=180/.test(e.message) && /--/.test(e.message),
   );
   assert.deepEqual(runs(g.fake), []);
+});
+
+// --- against this machine's Docker daemon ---------------------------------------------------------
+
+/** A command's stdout, trimmed; it throws where the command fails. */
+const out = (command: string, args: string[], input?: string): string =>
+  execFileSync(command, args, { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+/** Whether a command succeeds, its output dropped. */
+const works = (command: string, args: string[]): boolean => spawnSync(command, args, { stdio: 'ignore' }).status === 0;
+
+/** Why the verb cannot run against this machine's Docker daemon, if it cannot. */
+function noDaemon(): string | undefined {
+  if (!works('docker', ['info'])) return 'no Docker daemon reachable';
+  for (const base of ['busybox:1.37', 'registry:2'])
+    if (!works('docker', ['image', 'inspect', base]) && !works('docker', ['pull', '-q', base]))
+      return `${base} is not on this machine and could not be pulled`;
+  if (!works('ansible-playbook', ['--version'])) return 'ansible-playbook is not on the PATH';
+  return undefined;
+}
+
+/** Every container, network, volume and image whose name starts with `run`, images by reference only. */
+function removeDocker(run: string): void {
+  const named = (args: string[]) =>
+    out('docker', args)
+      .split('\n')
+      .filter((name) => name.startsWith(run));
+  const quietly = (args: string[]) => spawnSync('docker', args, { stdio: 'ignore' });
+  for (const name of named(['ps', '-a', '--format', '{{.Names}}'])) quietly(['rm', '-f', '-v', name]);
+  for (const name of named(['network', 'ls', '--format', '{{.Name}}'])) quietly(['network', 'rm', name]);
+  for (const name of named(['volume', 'ls', '--format', '{{.Name}}'])) quietly(['volume', 'rm', name]);
+  // By reference, never by id: a run beside this one may have built the same image.
+  const refs = out('docker', [
+    'image',
+    'ls',
+    '--digests',
+    '--format',
+    '{{.Repository}}:{{.Tag}} {{.Repository}}@{{.Digest}}',
+  ])
+    .split(/\s+/)
+    .filter((ref) => ref.includes(`/${run}`) && !ref.endsWith('<none>'));
+  for (const ref of refs) quietly(['image', 'rm', ref]);
+}
+
+/**
+ * The verb end to end, as tests/stack-playbook.sh runs the playbook: a checkout with the apps shop and admin, the
+ * stack <run>-shop of both, and the stack <run>-docs of no app, its image pinned by digest; the images built from
+ * busybox and pushed to a throwaway registry on 127.0.0.1, one set per commit; the playbook of this checkout run on
+ * localhost with a local connection and a scratch directory as its root. Everything it creates is named
+ * plxdeploy-<pid>…, publishes on 127.0.0.1 only, and is removed when it ends.
+ */
+test('against this machine’s Docker daemon: deployed, unchanged, one service re-created, rolled back, a dry run', async (t) => {
+  const why = noDaemon();
+  if (why) {
+    t.skip(`${why}; skipped`);
+    return;
+  }
+  const run = `plxdeploy-${process.pid}`;
+  const root = mkdtempSync(join(scratch, 'docker-'));
+  try {
+    out('docker', ['run', '-d', '--rm', '--name', `${run}-registry`, '-p', '127.0.0.1::5000', 'registry:2']);
+    const registry = `127.0.0.1:${out('docker', ['port', `${run}-registry`, '5000/tcp'])
+      .split('\n')[0]
+      ?.replace(/.*:/, '')}`;
+    // Built, pushed under each tag given, and named by the digest the build was pushed as.
+    const image = (name: string, tags: string[], dockerfile: string, ...args: string[]): string => {
+      const refs = tags.map((tag) => `${registry}/${name}:${tag}`);
+      out('docker', ['build', '-q', ...args, ...refs.flatMap((ref) => ['-t', ref]), '-'], dockerfile);
+      for (const ref of refs) out('docker', ['push', '-q', ref]);
+      const digests = out('docker', [
+        'image',
+        'inspect',
+        '--format',
+        '{{range .RepoDigests}}{{println .}}{{end}}',
+        refs[0] as string,
+      ]);
+      return digests.split('\n').find((d) => d.startsWith(`${registry}/${name}@`)) as string;
+    };
+    const commit = (n: number) => String(n).repeat(40);
+    const shopfile =
+      'FROM busybox:1.37\nARG VERSION\nARG STATE\nRUN echo "$VERSION" > /version && echo "$STATE" > /state\n';
+    const shop1 = image(`${run}/shop`, [commit(1)], shopfile, '--build-arg', 'VERSION=1', '--build-arg', 'STATE=good');
+    const shop2 = image(`${run}/shop`, [commit(2)], shopfile, '--build-arg', 'VERSION=2', '--build-arg', 'STATE=good');
+    image(`${run}/shop`, [commit(3)], shopfile, '--build-arg', 'VERSION=3', '--build-arg', 'STATE=broken');
+    const admin = image(`${run}/admin`, [1, 2, 3].map(commit), 'FROM busybox:1.37\nLABEL title=admin\n');
+    const docs = image(`${run}-docs/docs`, ['1'], 'FROM busybox:1.37\nLABEL title=docs\n');
+
+    const repo = join(root, 'repo');
+    put(repo, {
+      'PLEXUS.md': '---\nrepo: shop\n---\n',
+      'apps/shop/Dockerfile': 'FROM busybox:1.37\n',
+      'apps/admin/Dockerfile': 'FROM busybox:1.37\n',
+      [`stacks/${run}-shop/compose.yaml`]: `services:
+  web:
+    image: ${registry}/${run}/shop:\${PLEXUS_TAG:?set by the deploy}
+    init: true
+    command: ["sleep", "3600"]
+    environment:
+      RELEASE: \${PLEXUS_TAG}
+    healthcheck:
+      test: ["CMD-SHELL", "grep -qx good /state"]
+      interval: 1s
+      retries: 3
+  worker:
+    image: ${registry}/${run}/admin:\${PLEXUS_TAG}
+    init: true
+    command: ["sleep", "3600"]
+`,
+      [`stacks/${run}-docs/compose.yaml`]: `services:\n  web:\n    image: ${docs}\n    init: true\n    command: ["sleep", "3600"]\n`,
+    });
+    const inv = join(root, 'inventory');
+    put(inv, {
+      'host_vars/localhost.yml': `plexus_deploy_target: ssh://localhost\nplexus_apps:\n${['shop', 'docs'].map((s) => `  - name: ${run}-${s}\n    environment: staging\n`).join('')}`,
+    });
+    // Each environment's directory and .env, as the platform playbook lays them out.
+    const stacks = join(root, 'stacks');
+    for (const s of ['shop', 'docs'])
+      put(stacks, { [`${run}-${s}-staging/.env`]: `COMPOSE_PROJECT_NAME=${run}-${s}-staging\n` });
+    // The collection of this checkout, alone where Ansible looks; community.docker is the one the ansible package brings.
+    const collections = join(root, 'collections');
+    mkdirSync(join(collections, 'ansible_collections', 'plexus'), { recursive: true });
+    symlinkSync(
+      fileURLToPath(new URL('../../../../ansible/platform', import.meta.url)),
+      join(collections, 'ansible_collections', 'plexus', 'platform'),
+    );
+    const env = { ANSIBLE_COLLECTIONS_PATH: collections, ANSIBLE_HOME: join(root, 'ansible-home') };
+    const none = fakes(join(root, 'none'), []);
+    const deploy = (n: number, ...global: string[]) =>
+      plx(
+        [
+          ...global,
+          ...['deploy', '-e', 'staging', '--inventory', inv, '--commit', commit(n), '-C', repo, '--'],
+          ...['-c', 'local', '-e', 'ansible_python_interpreter=auto_silent', '-e', `stack_root=${stacks}`],
+          ...['-e', 'stack_wait_timeout=30'],
+        ],
+        none,
+        env,
+      );
+    const container = (service: string) =>
+      out('docker', [
+        'ps',
+        '-q',
+        '--filter',
+        `label=com.docker.compose.project=${run}-shop-staging`,
+        '--filter',
+        `label=com.docker.compose.service=${service}`,
+      ]);
+    const inspect = (service: string, format: string) =>
+      out('docker', ['inspect', '--format', format, container(service)]);
+
+    let err = await deploy(1);
+    assert.deepEqual(summary(err), [`✓ ${run}-docs-staging: deployed`, `✓ ${run}-shop-staging: deployed`], err);
+    assert.equal(process.exitCode, undefined);
+    assert.equal(inspect('web', '{{.Config.Image}}'), shop1);
+    assert.equal(inspect('worker', '{{.Config.Image}}'), admin);
+    assert.match(inspect('web', '{{json .Config.Env}}'), new RegExp(`"RELEASE=${commit(1)}"`));
+    const web = container('web');
+    const worker = container('worker');
+
+    err = await deploy(1);
+    assert.deepEqual(summary(err), [`✓ ${run}-docs-staging: unchanged`, `✓ ${run}-shop-staging: unchanged`], err);
+    assert.deepEqual([container('web'), container('worker')], [web, worker], 'nothing was re-created');
+
+    err = await deploy(2);
+    assert.deepEqual(summary(err), [`✓ ${run}-docs-staging: unchanged`, `✓ ${run}-shop-staging: deployed`], err);
+    assert.equal(inspect('web', '{{.Config.Image}}'), shop2);
+    assert.notEqual(container('web'), web, 'web was re-created');
+    assert.equal(container('worker'), worker, 'worker, whose image did not change, was not');
+
+    err = await deploy(3);
+    assert.match(summary(err).join('\n'), new RegExp(`^✗ ${run}-shop-staging: rolled back: .*unhealthy`, 'm'), err);
+    assert.equal(process.exitCode, 1);
+    process.exitCode = undefined;
+    assert.equal(inspect('web', '{{.Config.Image}}'), shop2, 'web runs the image before');
+
+    const running = container('web');
+    err = await deploy(1, '-n');
+    const kept = /kept in (\S+)$/m.exec(err)?.[1];
+    if (kept?.includes('plx-deploy-')) rmSync(kept, { recursive: true, force: true });
+    assert.deepEqual(summary(err), [`✓ ${run}-docs-staging: unchanged`, `✓ ${run}-shop-staging: would deploy`], err);
+    assert.equal(container('web'), running, 'a dry run changes nothing');
+  } finally {
+    removeDocker(run);
+    rmSync(root, { recursive: true, force: true });
+  }
 });
