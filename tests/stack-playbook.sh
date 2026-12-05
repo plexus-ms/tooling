@@ -187,6 +187,13 @@ deploy staging "$work/migrate-fails.yaml"
 [ "$(container staging web)" = "$web_id" ] || fail "web was re-created"
 [ "$(container staging worker)" = "$worker_id" ] || fail "worker was re-created"
 cmp -s "$work/v2.yaml" "$stacks/$run-shop-staging/compose.yaml" || fail "compose.yaml is not the previous file"
+# What migrate wrote last, to stdout where it wrote nothing to stderr; never Compose's own lines.
+compose "$web_v1" 'echo applying 0002_orders; exit 4' >"$work/migrate-fails.yaml"
+deploy staging "$work/migrate-fails.yaml"
+[[ $line == "$run-shop-staging: rolled back: "*"migrate exited 4: applying 0002_orders" ]] || fail "last line, stdout only: $line"
+compose "$web_v1" 'exit 5' >"$work/migrate-fails.yaml"
+deploy staging "$work/migrate-fails.yaml"
+[[ $line == "$run-shop-staging: rolled back: "*"migrate exited 5 and wrote nothing" ]] || fail "last line, no output: $line"
 echo "✓ $case"
 
 case='a first deploy that fails'
