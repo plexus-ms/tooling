@@ -11,9 +11,13 @@
 // returned as `marker`. An app is a directory under `apps/` that holds a
 // `Dockerfile`.
 //
-// The repo's name is the name of the directory at `root`, as `plx update`
-// names a repo, unless the caller gives one; there is no second source, so a
-// checkout in a directory of another name passes its own.
+// The repo's name is the `repo` key of its root `PLEXUS.md`, a non-empty
+// string, and never the name of the directory at `root`: a checkout in a
+// worktree or under another name is the same repo. Where `stack/` exists and
+// the root marker has no such key, the repo's name is unknown, so `stack/` has
+// no name and is not returned, and `no-repo-name` is reported; `RepoStacks.name`
+// is absent. A repo with `stacks/` or with no stack needs no `repo` key, and has
+// the name the key gives where it has one.
 //
 // A compose file names the image of each app as `<registry>/<app>:${PLEXUS_TAG}`
 // (TAG_VARIABLE). That image name is the whole mapping from a service to its
@@ -31,6 +35,8 @@
 //   both-layouts          `stack/` and `stacks/` are both present
 //   lone-stack-directory  exactly one directory under `stacks/`
 //   no-compose            a stack directory without `compose.yaml`
+//   no-repo-name          `stack/` exists and the root marker has no string
+//                         `repo`
 //   bad-name              a stack name that is no Compose project name
 //                         (lowercase letters, digits, `-` and `_`, starting
 //                         with a letter or digit)
@@ -41,7 +47,7 @@
 //                         prefix of the repo and names no app
 // Both layouts are read when both are present, and a directory without a
 // compose file is still a stack, so that every problem is found in one run.
-import { basename, join, relative, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { type Compose, parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
 import { MARKER_FILE, splitFrontmatter } from './marker.ts';
@@ -86,8 +92,8 @@ export interface Stack {
 export interface RepoStacks {
   /** The repo's root, as given. */
   root: string;
-  /** The repo's name. */
-  name: string;
+  /** The repo's name: the root marker's `repo`; absent where the marker has none. */
+  name?: string;
   /** The names of the repo's apps: the directories under `apps/` that have a Dockerfile. */
   apps: string[];
   stacks: Stack[];
@@ -97,6 +103,7 @@ export interface RepoStacks {
 export type StackProblemCode =
   | 'both-layouts'
   | 'lone-stack-directory'
+  | 'no-repo-name'
   | 'no-compose'
   | 'bad-name'
   | 'bad-compose'
@@ -115,24 +122,31 @@ const PROJECT_NAME = /^[a-z0-9][a-z0-9_-]*$/;
 
 /**
  * The repo at `root`, which is resolved once, so every path returned is
- * absolute. Its name is the name of that directory unless `name` is given.
+ * absolute. Its name is the `repo` key of its root marker.
  */
-export async function loadStacks(ctx: Context, rootGiven: string, name?: string): Promise<RepoStacks> {
+export async function loadStacks(ctx: Context, rootGiven: string): Promise<RepoStacks> {
   const root = resolve(rootGiven);
-  const repoName = name ?? basename(root);
+  const repoKey = (await readMarker(ctx, join(root, MARKER_FILE)))?.repo;
+  const repoName = typeof repoKey === 'string' && repoKey !== '' ? repoKey : undefined;
   const single = await isDirectory(ctx, join(root, 'stack'));
   const several = await isDirectory(ctx, join(root, 'stacks'));
   const names = await directories(ctx, join(root, 'stacks'));
   const apps = await appsOf(ctx, root);
   const composeProblems: StackProblem[] = [];
   const read: Read[] = [];
-  if (single) read.push(await stackAt(ctx, join(root, 'stack'), repoName, apps, composeProblems));
-  for (const dir of names) read.push(await stackAt(ctx, join(root, 'stacks', dir), dir, apps, composeProblems));
   const layoutProblems: StackProblem[] = [];
+  if (single && repoName !== undefined)
+    read.push(await stackAt(ctx, join(root, 'stack'), repoName, apps, composeProblems));
+  for (const dir of names) read.push(await stackAt(ctx, join(root, 'stacks', dir), dir, apps, composeProblems));
   if (single && several)
     layoutProblems.push({
       code: 'both-layouts',
       message: 'the repo has both stack/ and stacks/; it has one or the other',
+    });
+  if (single && repoName === undefined)
+    layoutProblems.push({
+      code: 'no-repo-name',
+      message: `the repo has stack/, whose name is the repo's, and the root ${MARKER_FILE} has no \`repo\` key naming it`,
     });
   if (names.length === 1)
     layoutProblems.push({
@@ -153,7 +167,7 @@ export async function loadStacks(ctx: Context, rootGiven: string, name?: string)
   }
   return {
     root,
-    name: repoName,
+    ...(repoName === undefined ? {} : { name: repoName }),
     apps,
     stacks: read.map((r) => r.stack),
     problems: [...layoutProblems, ...composeProblems, ...appImageProblems(apps, read)],
