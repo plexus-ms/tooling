@@ -10,10 +10,11 @@
 # Run by `mise test` (its task test-ansible), on every push by the hook and
 # in CI: it tests the playbook beside its source and needs no build, which is
 # `test`'s and not `e2e`'s (§ 3 PLX-Repo). It needs a Docker daemon, and the
-# network once for busybox and registry:2; where no daemon answers it says so
-# and passes. Everything it creates is named plxstack-<pid>… (the registry's
-# image references carry 127.0.0.1:<port>/ before it), publishes on
-# 127.0.0.1 only, and is removed when it ends, whether a case failed or not.
+# network once for busybox:1.37 and registry:2; where no daemon answers, or
+# an image is neither here nor to be pulled, it says so and passes.
+# Everything it creates is named plxstack-<pid>… (the registry's image
+# references carry 127.0.0.1:<port>/ before it), publishes on 127.0.0.1 only,
+# and is removed when it ends, whether a case failed or not.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -21,6 +22,15 @@ if ! docker info >/dev/null 2>&1; then
   echo "stack-playbook: no Docker daemon reachable; skipped"
   exit 0
 fi
+
+# The two base images, from this machine or pulled once: without either, and
+# without the network to pull it, the test cannot run.
+for base in busybox:1.37 registry:2; do
+  docker image inspect "$base" >/dev/null 2>&1 || docker pull -q "$base" >/dev/null 2>&1 || {
+    echo "stack-playbook: $base is not on this machine and could not be pulled; skipped"
+    exit 0
+  }
+done
 
 run=plxstack-$$
 work=$(mktemp -d)
