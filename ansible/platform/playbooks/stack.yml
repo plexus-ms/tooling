@@ -26,8 +26,10 @@
 #      the same, 3 to 5 are left out.
 #   3. Keeps the compose.yaml in place as compose.yaml.prev and writes the new one.
 #   4. Pulls the images, so that an image that cannot be had fails the deploy
-#      before migrate runs, and a tag that moved is fetched, which run and up,
-#      pulling only what is missing, would not do.
+#      before migrate runs, and a tag that moved since the last deploy is
+#      fetched, which run and up, pulling only what is missing, would not do.
+#      Where the file is the one in place, nothing is pulled, so a tag that
+#      moved is fetched only by a deploy that changes the file.
 #   5. Runs the service `migrate` once, where the file has one, and removes its
 #      container; where it fails, the line says its exit code and the last line
 #      it wrote.
