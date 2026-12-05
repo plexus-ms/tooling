@@ -250,7 +250,7 @@ test('plx deploy renders each stack with every app image pinned by the digest it
     SHOP_COMPOSE.replaceAll(
       'ghcr.io/acme/shop:${PLEXUS_TAG:?set by the deploy}',
       `ghcr.io/acme/shop@${SHOP_DIGEST}`,
-    ).replace('RELEASE: ${PLEXUS_TAG}', `RELEASE: ${SHA}`),
+    ).replace('RELEASE: ${PLEXUS_TAG}', `RELEASE: "${SHA}"`),
   );
   assert.equal(
     readFileSync(join(f.fake, 'admin-staging.yaml'), 'utf8'),

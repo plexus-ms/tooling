@@ -263,7 +263,7 @@ async function renderStack(
     .map((p) => `${p.ref}, an image of the stack ${stack.name}, does not resolve: ${p.why}`);
   if (unresolved.length > 0) return { unresolved };
   for (const pin of pins) text = text.replaceAll(pin.image, pin.pinned);
-  text = text.replace(TAG_VARIABLE, commit);
+  text = pinPlaceholder(text, TAG_VARIABLE, commit, stack.compose);
   return { text: renderCommitSha(text, commit, stack.compose) };
 }
 
@@ -387,15 +387,14 @@ async function runStack(
 const COMMIT_SHA = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /**
- * `value` in place of every commit sha placeholder; a file without one is
+ * `value` in place of every match of `placeholder`; a file without one is
  * returned as it is. Where a placeholder is a whole unquoted YAML value, the
- * value goes in double-quoted: compose reads `1234e56` unquoted as a number,
- * which would show as `1.234e+59`.
+ * value goes in double-quoted: compose reads a commit such as `1234e56…`
+ * unquoted as a number, which would show as `1.234e+59`.
  */
-function pinCommitSha(text: string, value: string, path: string): string {
-  const placeholder = new RegExp(COMMIT_SHA_PLACEHOLDER.source, 'g');
-  if (!placeholder.test(text)) return text;
-  const whole = new RegExp(`^${COMMIT_SHA_PLACEHOLDER.source}$`);
+function pinPlaceholder(text: string, placeholder: RegExp, value: string, path: string): string {
+  if (!new RegExp(placeholder.source).test(text)) return text;
+  const whole = new RegExp(`^${placeholder.source}$`);
   const plain: [number, number][] = [];
   const doc = parseDocument(text);
   if (doc.errors.length > 0) throw new UsageError(`${path} is not valid YAML: ${doc.errors[0]?.message}`);
@@ -408,7 +407,7 @@ function pinCommitSha(text: string, value: string, path: string): string {
   let out = text;
   for (const [start, end] of plain.sort((a, b) => b[0] - a[0]))
     out = `${out.slice(0, start)}${JSON.stringify(value)}${out.slice(end)}`;
-  return out.replace(new RegExp(COMMIT_SHA_PLACEHOLDER.source, 'g'), value);
+  return out.replace(new RegExp(placeholder.source, 'g'), value);
 }
 
 /**
@@ -421,7 +420,7 @@ export function renderCommitSha(text: string, commitSha: string, path: string): 
     throw new UsageError(
       `commit sha ${JSON.stringify(commitSha)}: a full commit hash, 40 or 64 hex digits in lower case`,
     );
-  return pinCommitSha(text, commitSha, path);
+  return pinPlaceholder(text, COMMIT_SHA_PLACEHOLDER, commitSha, path);
 }
 
 // The name an app's pipeline publishes its image under (PLX-App/ImageName),
