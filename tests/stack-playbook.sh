@@ -261,6 +261,13 @@ deploy oneshot "$work/oneshot.yaml"
 [ "$status" = 0 ] || fail "exit code $status, run again"
 [ "$line" = "$run-shop-oneshot: unchanged" ] || fail "last line, run again: $line"
 [ "$(migrations oneshot)" = 1 ] || fail "migrate ran $(migrations oneshot) times, run again"
+# Something the project still runs, by hand, is taken down; that is a change.
+docker compose --project-directory "$stacks/$run-shop-oneshot" -p "$run-shop-oneshot" up -d migrate >/dev/null 2>&1
+deploy oneshot "$work/oneshot.yaml"
+[ "$line" = "$run-shop-oneshot: deployed" ] || fail "last line, after a container started by hand: $line"
+[ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$run-shop-oneshot")" ] || fail "containers left"
+deploy oneshot "$work/oneshot.yaml"
+[ "$line" = "$run-shop-oneshot: unchanged" ] || fail "last line, run again after the take-down: $line"
 echo "✓ $case"
 
 case='a stack with no services'
@@ -331,7 +338,27 @@ cmp -s "$work/no-worker.yaml" "$stacks/$run-shop-staging/compose.yaml" || fail "
 cmp -s "$work/prev.yaml" "$stacks/$run-shop-staging/compose.yaml.prev" || fail "compose.yaml.prev was changed"
 echo "✓ $case"
 
-case='an invalid stack or environment name'
+case='a first deploy whose migrate fails, beside a container of the project'
+environment stray
+printf 'services:\n  stray:\n    image: %s\n    init: true\n    command: ["sleep", "3600"]\n' "$worker" >"$work/stray.yaml"
+docker compose -p "$run-shop-stray" -f "$work/stray.yaml" up -d >/dev/null 2>&1
+compose "$web_v1" 'exit 3' >"$work/migrate-fails.yaml"
+deploy stray "$work/migrate-fails.yaml"
+[ "$status" != 0 ] || fail "exit code 0"
+[[ $line == "$run-shop-stray: failed: "*"migrate exited 3 and wrote nothing" ]] || fail "last line: $line"
+[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$run-shop-stray")" ] || fail "containers left running"
+[ ! -e "$stacks/$run-shop-stray/compose.yaml" ] || fail "compose.yaml left in place"
+echo "✓ $case"
+
+case='invalid variables'
+cp "$stacks/$run-shop-staging/compose.yaml" "$work/in-place.yaml"
+deploy staging "$work/v1.yaml" -i 127.0.0.1,
+[ "$status" != 0 ] || fail "two hosts: exit code 0"
+[[ $line == "the stack: failed: "* ]] || fail "two hosts: last line: $line"
+deploy staging ''
+[ "$status" != 0 ] || fail "no compose file: exit code 0"
+[[ $line == "the stack: failed: "* ]] || fail "no compose file: last line: $line"
+cmp -s "$work/in-place.yaml" "$stacks/$run-shop-staging/compose.yaml" || fail "compose.yaml was written"
 for name in "$run-Shop staging" "$run-shop pre-view" "$run-shop Staging"; do
   set -- $name
   mkdir -p "$stacks/$1-$2" && touch "$stacks/$1-$2/.env"
