@@ -5,18 +5,19 @@
 //
 // The environment is --environment, else follows from the branch of the
 // forge's run (GITHUB_EVENT_NAME, GITHUB_REF_NAME). The records are read from
-// --inventory, the operations repo's inventory directory, which the
-// refusal without it names: in the operations repo itself, its own. The images are the
-// commit's, --commit, else the checkout's HEAD. Arguments after `--` go to
-// every run of ansible-playbook; an operand before it is refused. Exit code 1
-// when any stack failed. An empty option value is the same as an absent one, so a mount can
-// always pass the flag.
+// --inventory, the inventory directory of the operations repo, which is
+// required in every repo, the operations repo too (`--inventory inventory`).
+// The images are the commit's, --commit (a full hash, SHA-1 or SHA-256), else
+// the checkout's HEAD. Arguments after `--` go to every run of
+// ansible-playbook; an operand before it is refused. Exit code 1 when any
+// stack failed or none was deployed. An empty option value is the same as an
+// absent one, so a mount can always pass the flag.
 //
 //   plx deploy --environment staging --inventory ../operations/inventory
 //   plx deploy --inventory operations/inventory          # in a job, on a push to main or develop
 //   plx deploy -e production --inventory inventory -- -e stack_wait_timeout=180
 import { resolve } from 'node:path';
-import { deploy, ENVIRONMENT_BRANCHES, environmentOf, isOperationsRepo, UsageError } from '@plexus-ms/lib';
+import { deploy, ENVIRONMENT_BRANCHES, environmentOf, UsageError } from '@plexus-ms/lib';
 import type { Command } from 'commander';
 import { contextOf, version } from '../program.ts';
 
@@ -46,12 +47,10 @@ export function register(program: Command): void {
       const ansible = afterDoubleDash(command, operands);
       if (!opts.inventory)
         throw new UsageError(
-          (await isOperationsRepo(ctx, resolve(opts.dir)))
-            ? 'plx deploy needs the inventory its records are read from: pass --inventory inventory, this operations repo’s own'
-            : 'plx deploy needs the inventory its records are read from: pass --inventory <the operations repo’s checkout>/inventory',
+          'plx deploy needs the inventory its records are read from: pass --inventory <the operations repo’s checkout>/inventory, which in the operations repo itself is --inventory inventory',
         );
-      if (opts.commit && !/^[0-9a-f]{40}$/.test(opts.commit))
-        throw new UsageError(`--commit ${opts.commit}: a full commit hash, 40 hex digits in lower case`);
+      if (opts.commit && !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(opts.commit))
+        throw new UsageError(`--commit ${opts.commit}: a full commit hash, 40 or 64 hex digits in lower case`);
       const env = process.env;
       const environment = environmentOf(env.GITHUB_EVENT_NAME ?? '', env.GITHUB_REF_NAME ?? '', opts.environment);
       if (!environment)

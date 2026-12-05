@@ -26,9 +26,14 @@
 //      imagetools inspect`); and the commit in place of ${PLEXUS_COMMIT_SHA}
 //      where the file uses it; where either is a whole unquoted value, the
 //      commit goes in double-quoted, so that YAML never reads it as a number.
+//      `$$` escapes either variable, which then stays as written. The digest
+//      replaces only the value of the `image:` key of each service the loader
+//      names as running an app, so a literal pin whose reference starts the
+//      same way keeps its own; every other byte of the file stays as it is.
 //      An image pinned literally is left as written, so a stack without an
 //      app reads no registry. An app's image that does not resolve refuses
-//      the whole run before any host is reached. Each rendered file is
+//      the whole run before any host is reached, and a registry that refuses
+//      the client names `docker login <registry>`. Each rendered file is
 //      written into a directory of the run's own under the system's temporary
 //      directory.
 //   4. Ansible: `ansible-playbook --syntax-check plexus.platform.stack` once;
@@ -51,13 +56,23 @@
 //   6. The summary, one line per stack of the checkout, by name:
 //        ✓ <stack>-<environment>: deployed | unchanged | would deploy
 //        ✗ <stack>-<environment>: rolled back: <why> | failed: <why>
-//      which is the playbook's last line (its task Result); where a run ends
-//      before that line, `✗ …: failed: ansible-playbook exited <code>: <its
-//      last message>`; a stack whose record sits in a file without a
+//      which is the last `msg` the run prints (its task Result); where a run
+//      ends before that line, `✗ …: failed: ansible-playbook exited <code>:
+//      <its last message>`. The exit code decides over the text: a run whose
+//      last line is a success and whose exit is not 0 is `✗ …: failed:
+//      ansible-playbook exited <code>, though its last line says <it>`. A
+//      stack whose record sits in a file without a
 //      plexus_deploy_target is `✗ …: its record in <file> names no
 //      plexus_deploy_target`, and one without a record `- …: no record in
 //      <environment>; not deployed`. A stack's failure stops no other's run;
 //      the verb fails when any line is ✗. The directory of the run is removed.
+//
+// What a run needs where it runs: Docker with buildx, logged in to every
+// registry an app's image is in (for the digests); ansible-playbook on the
+// PATH and the collection plexus.platform where Ansible looks, which brings
+// community.docker at the version its galaxy.yml names (for any stack with a
+// record); and SSH access as the user of each target, whose host key is taken
+// on first contact (accept-new) into the known_hosts of whoever runs it.
 //
 // Every process the verb starts runs in a process group of its own. A SIGINT
 // or SIGTERM to plx stops each of them; once runs are under way it then
@@ -381,11 +396,21 @@ async function resolve(ctx: Context, ref: string): Promise<{ digest?: string; wh
       timeout: READ_LIMIT,
     });
   } catch (error) {
-    if (error instanceof ExecError) return { why: detailOf(error) };
-    return { why: `docker could not run (${detailOf(error)}); the digests are read with Docker's buildx` };
+    if (!(error instanceof ExecError))
+      return { why: `docker could not run (${detailOf(error)}); the digests are read with Docker's buildx` };
+    const why = detailOf(error);
+    return /\b(401|403)\b|unauthorized|denied|anonymous token|authentication required/i.test(error.stderr)
+      ? { why: `${why}\nthe registry refused Docker's login, or there is none: docker login ${registryOf(ref)}` }
+      : { why };
   }
   const digest = (JSON.parse(answer) as { digest?: unknown }).digest;
   return typeof digest === 'string' ? { digest } : { why: 'the registry answered no digest' };
+}
+
+/** The registry of an image reference, as Docker reads it: its first part where that names a host, else Docker Hub. */
+function registryOf(ref: string): string {
+  const first = ref.split('/')[0] ?? '';
+  return ref.includes('/') && (/[.:]/.test(first) || first === 'localhost') ? first : 'docker.io';
 }
 
 /** That ansible-playbook runs and finds the stack playbook, or why not and what to install. */
@@ -482,7 +507,8 @@ async function runStack(
   const said = last === undefined ? undefined : (JSON.parse(last) as string);
   const result = said?.startsWith(`${project}: `) ? said.slice(project.length + 2) : undefined;
   const known = result === undefined ? undefined : RESULTS.find(([start]) => result.startsWith(start));
-  if (known === undefined || (known[2] && code !== 0)) {
+  if (known?.[2] && code !== 0) return failed(`ansible-playbook exited ${code}, though its last line says ${result}`);
+  if (known === undefined) {
     const why =
       said ??
       output
