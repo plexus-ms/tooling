@@ -424,6 +424,27 @@ test('a commit that YAML would read as a number goes in quoted, for PLEXUS_TAG a
   );
 });
 
+test('only the image of a service that runs an app is pinned: a literal pin that starts the same stays as written, and $$ keeps both variables literal', async () => {
+  const f = fixture();
+  const compose = `services:
+  web:
+    image: ghcr.io/acme/shop:\${PLEXUS_TAG}   # the app
+  debug:
+    image: 'ghcr.io/acme/shop:\${PLEXUS_TAG}-debug'
+    environment:
+      TAG: $\${PLEXUS_TAG}
+      COMMIT: $\${PLEXUS_COMMIT_SHA}
+`;
+  put(f.repo, stack('shop', compose));
+  await plx(staging(f), f.fake);
+  assert.equal(
+    readFileSync(join(f.fake, 'shop-staging.yaml'), 'utf8'),
+    compose
+      .replace('image: ghcr.io/acme/shop:${PLEXUS_TAG}   #', `image: ghcr.io/acme/shop@${SHOP_DIGEST}   #`)
+      .replace("'ghcr.io/acme/shop:${PLEXUS_TAG}-debug'", `'ghcr.io/acme/shop:${SHA}-debug'`),
+  );
+});
+
 // --- what refuses a run before any host is reached ------------------------------------------------
 
 test('an app image that does not resolve refuses the whole run before any host is reached, naming the image and the stack', async () => {
