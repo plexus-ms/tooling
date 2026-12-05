@@ -1851,7 +1851,8 @@ test('PLX-Stack/NoCommittedValues: a tracked .env is reported beside a repo name
 
 // --- the repo's name ----------------------------------------------------------------------
 
-const NO_NAME = "the repo has stack/, whose name is the repo's, and the root PLEXUS.md has no `repo` key naming it";
+const NO_NAME =
+  "the repo has stack/, whose name is the repo's, and the root PLEXUS.md has no `repo` key naming it; set `repo` in the root PLEXUS.md to the repo's name";
 const unnamed: RepoStacks = {
   root: '/r',
   apps: [],

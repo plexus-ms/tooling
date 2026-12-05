@@ -62,12 +62,15 @@ test('a `repo` key that is there and is no name is said to be no name, not to be
     assert.deepEqual(codes(repo), ['no-repo-name'], key);
     assert.match(
       repo.problems[0]?.message ?? '',
-      /`repo` key of the root PLEXUS\.md is not a name: a repo's name is a non-empty string/,
+      /`repo` key of the root PLEXUS\.md is not a name, a non-empty string; set `repo` in the root PLEXUS\.md to the repo's name$/,
       key,
     );
   }
   const absent = await load({ stack: { 'compose.yaml': compose('postgres:16') } }, null);
-  assert.match(absent.problems[0]?.message ?? '', /has no `repo` key/);
+  assert.match(
+    absent.problems[0]?.message ?? '',
+    /has no `repo` key naming it; set `repo` in the root PLEXUS\.md to the repo's name$/,
+  );
 });
 
 test('the registry prefixes of the repo are those of the images that carry the tag variable, in every stack', async () => {
