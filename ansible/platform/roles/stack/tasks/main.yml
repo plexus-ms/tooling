@@ -1,11 +1,44 @@
 ---
 - name: Deploy, and roll back what a failure after the write of compose.yaml leaves
   block:
+    - name: Check the variables
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - stack_name | default('') is match('^[a-z0-9][a-z0-9_-]*$')
+          - stack_environment | default('') is match('^[a-z0-9]+$')
+          - stack_compose_file | default('') | length > 0
+        fail_msg: >-
+          the stack playbook deploys one environment onto one host: an inventory of one host, a stack_name of
+          lowercase letters, digits, - and _, a stack_environment of lowercase letters and digits, and a
+          stack_compose_file
+        quiet: true
+
     - name: Resolve the environment's project, directory and compose file
       ansible.builtin.set_fact:
         stack_project: "{{ stack_name }}-{{ stack_environment }}"
         stack_dir: "{{ stack_root }}/{{ stack_name }}-{{ stack_environment }}"
         stack_compose: "{{ stack_compose_file | ansible.builtin.realpath }}"
+
+    - name: Look for the environment's directory
+      ansible.builtin.stat:
+        path: "{{ stack_dir }}"
+      register: stack_laid_out
+
+    - name: Look for the environment's .env
+      ansible.builtin.stat:
+        path: "{{ stack_dir }}/.env"
+      register: stack_env
+
+    - name: Check that the platform playbook has laid the environment out
+      ansible.builtin.assert:
+        that:
+          - stack_laid_out.stat.isdir | default(false)
+          - stack_env.stat.exists
+        fail_msg: >-
+          {{ stack_dir ~ ('/.env' if stack_laid_out.stat.exists else '') }} is not there; the platform playbook
+          lays out an environment's directory and writes its .env before the environment's first deploy
+        quiet: true
 
     - name: Read the compose file
       ansible.builtin.set_fact:
@@ -120,5 +153,5 @@
 # The one line `plx deploy` reads (the playbook's header says its form).
 - name: Result
   ansible.builtin.debug:
-    msg: "{{ stack_project | default(stack_name ~ '-' ~ stack_environment) }}: {{ stack_outcome }}"
+    msg: "{{ stack_project | default('the stack') }}: {{ stack_outcome }}"
   failed_when: stack_outcome not in ['deployed', 'unchanged']
