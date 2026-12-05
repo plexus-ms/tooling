@@ -11,7 +11,8 @@ import type { MarkerConfig } from './marker.ts';
 import { unitsOf } from './model.ts';
 import { overview } from './overview.ts';
 import type { MarkerSite } from './sites.ts';
-import type { Bundled } from './siteTemplates.ts';
+import { type Bundled, strayKeys } from './siteTemplates.ts';
+import type { RepoStacks } from './stacks.ts';
 import { templatesRoot } from './templatesRoot.ts';
 import { type FakeExec, fakeIo, link, type Tree, UNREADABLE } from './testing/fakeIo.ts';
 import { UsageError } from './version.ts';
@@ -1432,6 +1433,59 @@ test('doctor reads which tracked files hold a conflict marker, and fails the rep
       ['apps/site', []],
     ],
   );
+});
+
+// --- the repo's name ----------------------------------------------------------------------
+
+const NO_NAME = "the repo has stack/, whose name is the repo's, and the root PLEXUS.md has no `repo` key naming it";
+const unnamed: RepoStacks = {
+  root: '/r',
+  apps: [],
+  stacks: [],
+  problems: [{ code: 'no-repo-name', message: NO_NAME }],
+};
+
+test('a repo whose stack/ cannot be named fails, with a finding of no requirement that no deviation silences', () => {
+  assert.deepEqual(findings(repo({ stacks: unnamed })), [{ problem: NO_NAME }]);
+  assert.deepEqual(
+    findings(
+      repo({
+        stacks: unnamed,
+        marker: { declaration: { deviations: ['PLX-Repo/Verbs'], body: reasoned(['PLX-Repo/Verbs']) } },
+      }),
+    ),
+    [{ problem: NO_NAME }],
+  );
+});
+
+test('doctor reads the repo name from the root marker: stack/ with no `repo` key fails, with it passes', async () => {
+  const tracked = { '/ws/web': ['PLEXUS.md', 'stack/compose.yaml'] };
+  const withStack = (marker: string) => {
+    const tree = ws();
+    const web = webOf(tree);
+    web['PLEXUS.md'] = marker;
+    web.stack = { 'compose.yaml': 'services:\n  db:\n    image: postgres:16\n' };
+    return tree;
+  };
+  const unkeyed = await doctorOver(withStack(MARKER), '/ws/web', ALL_TASKS, tracked);
+  assert.deepEqual(
+    unkeyed.units[0]?.findings.map((f) => f.problem),
+    [NO_NAME],
+  );
+  assert.equal(unkeyed.failed, 1);
+  const keyed = await doctorOver(withStack('---\nrepo: web\n---\n\n- A repo.\n'), '/ws/web', ALL_TASKS, tracked);
+  assert.deepEqual(keyed.units[0]?.findings, []);
+});
+
+test('`repo` is a key of the root marker with no template to ask it; a nested marker holding it is a finding', () => {
+  const root = site('.', { version: '0.131.0', templates: ['repo-turbo'], answers: { tenant: 'acme', repo: 'shop' } });
+  assert.deepEqual(withTemplates([root]), []);
+  const nested = site('apps/a', { templates: ['app-nextjs'], answers: { repo: 'shop' } });
+  assert.deepEqual(withTemplates([root, nested]), [
+    { problem: 'apps/a/PLEXUS.md: `repo` is neither reserved nor a question or read of a template it lists' },
+  ]);
+  const sites = [{ ...root, config: config({ ...root.config, answers: { repo: 'shop' } }) }];
+  assert.deepEqual(strayKeys(sites, QUESTIONED), [], '`plx update` keeps it');
 });
 
 // --- the retired display-version placeholder ---------------------------------------------

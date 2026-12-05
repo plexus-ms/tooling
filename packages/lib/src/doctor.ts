@@ -102,6 +102,7 @@ import { crossedOver, type Directory, hasMarker, isOperations, type Kind } from 
 import { appsOf, directoryAt, overview } from './overview.ts';
 import { findSites, type MarkerSite, siteAnswers } from './sites.ts';
 import { type Bundled, bundledAt, templateFindings } from './siteTemplates.ts';
+import type { RepoStacks } from './stacks.ts';
 import { bundledIndex } from './standardIndex.ts';
 import { resolvedAnswers } from './sync.ts';
 import { templatesRoot } from './templatesRoot.ts';
@@ -131,6 +132,8 @@ export interface RepoFacts {
   conflicted?: string[];
   /** Its apps' directories, relative to the repo (`apps/<name>`). */
   apps: string[];
+  /** Its stacks and what is wrong with their layout, as the loader reads them; absent where there are none to read. */
+  stacks?: RepoStacks;
   /** The `plx` pin of its `mise.toml`: the Plexus version it is on. */
   pin?: string;
   /** Every tracked marker read as configuration, the root first; undefined outside a git checkout. */
