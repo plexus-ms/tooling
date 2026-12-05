@@ -33,14 +33,20 @@
 //      An image pinned literally is left as written, so a stack without an
 //      app reads no registry. An app's image that does not resolve refuses
 //      the whole run before any host is reached, and a registry that refuses
-//      the client names `docker login <registry>`. Each rendered file is
+//      the client names `docker login <registry>`; a read of a digest that
+//      takes more than two minutes is stopped and does not resolve. So does a
+//      service the loader names as running an app whose image in the rendered
+//      file, read again, is not pinned by its digest: one that takes its image
+//      through a merge key, or is an alias of a whole mapping, named with
+//      where its image comes from. Each rendered file is
 //      written into a directory of the run's own under the system's temporary
 //      directory.
 //   4. Ansible: `ansible-playbook --syntax-check plexus.platform.stack` once;
 //      ansible-playbook not on the PATH, or a playbook it cannot load (the
 //      collection, or its dependency community.docker, not where Ansible
-//      looks), refuses the run, naming what to install. Which version of the
-//      collection is installed is not checked.
+//      looks), refuses the run, naming what to install; a check that takes
+//      more than two minutes is stopped and refuses the run, saying so. Which
+//      version of the collection is installed is not checked.
 //   5. The runs, one per stack with a record, all at once:
 //        ansible-playbook -i <address>, [-u <user>] [-e ansible_port=<port>]
 //          --ssh-common-args '-o StrictHostKeyChecking=accept-new'
@@ -74,11 +80,15 @@
 // record); and SSH access as the user of each target, whose host key is taken
 // on first contact (accept-new) into the known_hosts of whoever runs it.
 //
-// Every process the verb starts runs in a process group of its own. A SIGINT
-// or SIGTERM to plx stops each of them; once runs are under way it then
-// prints the summary, each stack whose run was stopped as `✗ …: interrupted:
-// …`, removes the directory of the run, and ends plx by the same signal, a
-// non-zero exit.
+// Every process the verb starts runs in a process group of its own, with a
+// limit: two minutes for a read (a digest, the syntax check), an hour for a
+// run. A SIGINT or SIGTERM to plx stops each of them and ends plx by the same
+// signal, a non-zero exit. While the digests are read it prints nothing more.
+// From the syntax check on it first prints the summary, each stack not done
+// as `✗ …: interrupted: plx was stopped before the playbook ran; no host was
+// reached`, or, once the runs are under way, `✗ …: interrupted: plx was
+// stopped while the playbook ran, which may have left the host mid-deploy`,
+// and removes the directory of the run.
 //
 // Under --dry-run every read happens, the digests among them, and each run is
 // the playbook's own dry run, `--check --diff`, which reaches the host,
@@ -94,7 +104,7 @@ import { rmSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isAlias, isScalar, parseDocument, visit } from 'yaml';
+import { type Document, isAlias, isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
 import { COMMIT_SHA_PLACEHOLDER, parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
 import {
@@ -229,17 +239,20 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
   const scratch = await mkdtemp(join(tmpdir(), 'plx-deploy-'));
   const kept = () => ctx.say(`the compose files handed to the playbook are kept in ${scratch}`);
   const ran: StackOutcome[] = [];
-  // A signal ends plx without unwinding: each run's exec kills its process
-  // group first (io.ts), then this reports every stack, the ones still running
-  // as interrupted, and removes the run's directory; the signal then ends plx.
+  let started = false;
+  // A signal ends plx without unwinding: each exec kills its process group
+  // first (io.ts), then this reports every stack, the ones not done as
+  // interrupted, before or during their runs, and removes the run's
+  // directory; the signal then ends plx.
   const release = onInterrupt(() => {
     const running = legs.filter((leg) => !ran.some((o) => o.stack === leg.app));
     if (ctx.dryRun) kept();
     else rmSync(scratch, { recursive: true, force: true });
-    report(ctx, everyStack([...ran, ...running.map((leg) => interrupted(leg, environment))]));
+    report(ctx, everyStack([...ran, ...running.map((leg) => interrupted(leg, environment, started))]));
   });
   try {
     await checkAnsible(ctx, scratch, options.version);
+    started = true;
     await Promise.all(
       legs.map(async (leg, i) => {
         ran.push(await runStack(ctx, options, leg, (rendered[i] as { text: string }).text, scratch));
@@ -286,14 +299,16 @@ function report(ctx: Context, outcomes: StackOutcome[]): void {
     else ctx.done(o.line, o.ok);
 }
 
-/** A stack whose run was under way when a signal ended plx. */
-const interrupted = (leg: DeployLeg, environment: string): StackOutcome => ({
+/** A stack whose run was under way, or had not begun, when a signal ended plx. */
+const interrupted = (leg: DeployLeg, environment: string, started: boolean): StackOutcome => ({
   stack: leg.app,
   environment,
   target: leg.host,
   outcome: 'interrupted',
   ok: false,
-  line: `${leg.app}-${environment}: interrupted: plx was stopped while the playbook ran, which may have left the host mid-deploy`,
+  line: started
+    ? `${leg.app}-${environment}: interrupted: plx was stopped while the playbook ran, which may have left the host mid-deploy`
+    : `${leg.app}-${environment}: interrupted: plx was stopped before the playbook ran; no host was reached`,
 });
 
 /** A stack whose record names no target: a failure that names the file. */
@@ -360,8 +375,48 @@ async function renderStack(
     .map((p) => `${p.ref}, an image of the stack ${stack.name}, does not resolve: ${p.why}`);
   if (unresolved.length > 0) return { unresolved };
   const pinnedOf = new Map(pins.map((p) => [p.image, p.pinned]));
-  const text = pinPlaceholder(pinImages(original, stack, pinnedOf), TAG_VARIABLE, commit, stack.compose);
-  return { text: renderCommitSha(text, commit, stack.compose) };
+  const pinned = pinPlaceholder(pinImages(original, stack, pinnedOf), TAG_VARIABLE, commit, stack.compose);
+  const text = renderCommitSha(pinned, commit, stack.compose);
+  const unpinned = unpinnedApps(text, original, stack);
+  return unpinned.length > 0 ? { unresolved: unpinned } : { text };
+}
+
+/** A digest-pinned image reference. */
+const BY_DIGEST = /@sha256:[0-9a-f]{64}$/;
+
+/**
+ * Every service the loader names as running an app whose image in the
+ * rendered file, merge keys and same-file `extends` resolved, is not pinned by
+ * its digest, with where its image comes from in the file as written: the
+ * pin rewrites only a service's own `image:`, so an image it takes through a
+ * merge key, or as an alias of a whole mapping, would run the commit's tag.
+ */
+function unpinnedApps(text: string, original: string, stack: Stack): string[] {
+  const { services } = parseCompose(text, stack.compose);
+  const doc = parseDocument(original);
+  return stack.apps
+    .filter(({ service }) => !BY_DIGEST.test(String(services[service]?.image ?? '')))
+    .map(({ service }) => {
+      const image = services[service]?.image;
+      const runs = image === undefined ? 'an image this file does not name' : `\`${String(image)}\``;
+      return `${stack.name}: the service \`${service}\` would run ${runs}, not an image pinned by its digest: ${whence(doc, service)}, which plx deploy does not rewrite; write the image in the service itself, \`image: <name>:\${PLEXUS_TAG}\``;
+    });
+}
+
+/** Where a service's image comes from, as the file is written. */
+function whence(doc: Document, service: string): string {
+  const node = doc.getIn(['services', service], true);
+  if (isAlias(node)) return `the service is the alias \`*${node.source}\``;
+  const merge = isMap(node) ? node.items.find((pair) => isScalar(pair.key) && pair.key.value === '<<') : undefined;
+  if (merge) return `its image comes through the merge key \`<<: ${aliasesOf(merge.value)}\``;
+  return 'it has no `image:` of its own';
+}
+
+/** A merge key's value as written: an alias, or a list of them. */
+function aliasesOf(node: unknown): string {
+  if (isAlias(node)) return `*${node.source}`;
+  if (isSeq(node)) return `[${node.items.map(aliasesOf).join(', ')}]`;
+  return String(isScalar(node) ? node.value : node);
 }
 
 /**
@@ -396,6 +451,8 @@ async function resolve(ctx: Context, ref: string): Promise<{ digest?: string; wh
       timeout: READ_LIMIT,
     });
   } catch (error) {
+    if (error instanceof TimeoutError)
+      return { why: `docker buildx did not answer within ${READ_LIMIT / 60_000} minutes and was stopped` };
     if (!(error instanceof ExecError))
       return { why: `docker could not run (${detailOf(error)}); the digests are read with Docker's buildx` };
     const why = detailOf(error);
@@ -422,6 +479,10 @@ async function checkAnsible(ctx: Context, scratch: string, version = '<the Plexu
       timeout: READ_LIMIT,
     });
   } catch (error) {
+    if (error instanceof TimeoutError)
+      throw new Error(
+        `ansible-playbook --syntax-check ${PLAYBOOK} did not end within ${READ_LIMIT / 60_000} minutes and was stopped; no host was reached`,
+      );
     if (!(error instanceof ExecError))
       throw new Error(
         'ansible-playbook is not on the PATH: plx deploy runs the stack playbook with Ansible, which a deploy needs beside plx (the package ansible, which brings community.docker)',
