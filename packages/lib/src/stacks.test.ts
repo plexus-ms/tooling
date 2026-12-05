@@ -157,17 +157,18 @@ test('a service whose image is pinned literally is a pin, with or without a regi
   ]);
 });
 
-test('an image read through extends and anchors is the service its own', async () => {
+test('an image read through extends, an anchor and a merge key is the service its own', async () => {
   const repo = await load({
     apps: { shop: dockerfile },
     stack: {
       'compose.yaml':
-        'services:\n  base:\n    image: ghcr.io/acme/shop:${PLEXUS_TAG}\n  web:\n    extends: base\n    ports: ["127.0.0.1:3000:3000"]\n',
+        'services:\n  base: &base\n    image: ghcr.io/acme/shop:${PLEXUS_TAG}\n  web:\n    extends: base\n  api:\n    <<: *base\n    command: serve\n',
     },
   });
   assert.deepEqual(repo.stacks[0]?.apps, [
     { service: 'base', app: 'shop' },
     { service: 'web', app: 'shop' },
+    { service: 'api', app: 'shop' },
   ]);
 });
 
@@ -218,4 +219,67 @@ test('a service that names an image of the repo registry prefix for which no app
     repo.stacks[1]?.pinned.map((p) => p.service),
     ['y', 'z', 'p'],
   );
+});
+
+test('a service whose image carries the tag variable and names no app is unknown, whatever its registry path', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile },
+    stack: {
+      'compose.yaml':
+        'services:\n  web:\n    image: ghcr.io/acme/shop:${PLEXUS_TAG}\n  g:\n    image: ghost:${PLEXUS_TAG}\n  h:\n    image: ghcr.io/elsewhere/ghoul:${PLEXUS_TAG}\n',
+    },
+  });
+  assert.deepEqual(codes(repo), ['unknown-app', 'unknown-app']);
+  assert.deepEqual(
+    repo.problems.map((p) => /ghost|ghoul/.exec(p.message)?.[0]),
+    ['ghost', 'ghoul'],
+  );
+  assert.deepEqual(repo.stacks[0]?.apps, [{ service: 'web', app: 'shop' }]);
+  assert.deepEqual(repo.stacks[0]?.pinned, []);
+});
+
+test('a pinned image of a third party in another registry is no problem beside an app image', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile },
+    stack: {
+      'compose.yaml':
+        'services:\n  web:\n    image: ghcr.io/acme/shop:${PLEXUS_TAG}\n  t:\n    image: ghcr.io/other/tool:1.0\n',
+    },
+  });
+  assert.deepEqual(repo.problems, []);
+  assert.deepEqual(repo.stacks[0]?.pinned, [{ service: 't', image: 'ghcr.io/other/tool:1.0' }]);
+});
+
+test('a tag other than exactly the tag variable is a literal pin', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile },
+    stack: {
+      'compose.yaml':
+        'services:\n  web:\n    image: ghcr.io/acme/shop:${PLEXUS_TAG}\n  w:\n    image: ghcr.io/acme/shop:${PLEXUS_TAG:-dev}\n',
+    },
+  });
+  assert.deepEqual(repo.stacks[0]?.pinned, [{ service: 'w', image: 'ghcr.io/acme/shop:${PLEXUS_TAG:-dev}' }]);
+  assert.deepEqual(repo.stacks[0]?.apps, [{ service: 'web', app: 'shop' }]);
+});
+
+test('a relative root gives absolute paths and an absolute root', async () => {
+  let tree: Tree = { rel: { shop: { stack: { 'compose.yaml': compose('postgres:16') } } } };
+  for (const part of process.cwd().split('/').filter(Boolean).reverse()) tree = { [part]: tree };
+  const repo = await loadStacks(new Context({}, fakeIo(tree)), 'rel/shop');
+  assert.equal(repo.root, `${process.cwd()}/rel/shop`);
+  assert.equal(repo.name, 'shop');
+  assert.equal(repo.stacks[0]?.dir, `${process.cwd()}/rel/shop/stack`);
+  assert.equal(repo.stacks[0]?.compose, `${process.cwd()}/rel/shop/stack/compose.yaml`);
+});
+
+test('a PLEXUS.md whose frontmatter cannot be parsed leaves the marker absent and throws nothing', async () => {
+  const repo = await load({ stack: { 'compose.yaml': compose('postgres:16'), 'PLEXUS.md': '---\na: [\n---\n' } });
+  assert.equal(repo.stacks[0]?.marker, undefined);
+  assert.deepEqual(repo.problems, []);
+});
+
+test("the package's index exports the loader and no longer the special service name", async () => {
+  const index = await import('./index.ts');
+  assert.equal(typeof index.loadStacks, 'function');
+  assert.equal('APP_SERVICE' in index, false);
 });
