@@ -12,13 +12,30 @@
   register: stack_config
   changed_when: false
 
+- name: Note the services up starts
+  ansible.builtin.set_fact:
+    stack_start: "{{ stack_config.stdout_lines | reject('equalto', 'migrate') | list }}"
+
 - name: Bring the stack up and wait for health
+  when: stack_start | length > 0
   community.docker.docker_compose_v2:
     project_src: "{{ stack_dir }}"
     project_name: "{{ stack_project }}"
-    services: "{{ stack_config.stdout_lines | reject('equalto', 'migrate') | list }}"
+    services: "{{ stack_start }}"
     dependencies: false
     remove_orphans: true
     wait: true
     wait_timeout: "{{ stack_wait_timeout }}"
   register: stack_up
+
+# With no service to start, up would start every service, `migrate` among
+# them; down instead removes what the project still runs, an orphan included,
+# and its networks. Its volumes stay.
+- name: Take down a stack that runs no service
+  when: stack_start | length == 0
+  community.docker.docker_compose_v2:
+    project_src: "{{ stack_dir }}"
+    project_name: "{{ stack_project }}"
+    state: absent
+    remove_orphans: true
+  register: stack_down

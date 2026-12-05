@@ -55,7 +55,7 @@
     - name: Compare the compose file with the one in place
       ansible.builtin.set_fact:
         stack_changed: "{{ not stack_present.stat.exists or stack_present.stat.checksum != stack_text | hash('sha1') }}"
-        stack_services: "{{ (stack_text | from_yaml).services | default({}) }}"
+        stack_services: "{{ (stack_text | from_yaml).services | default({}, true) }}"
 
     - name: Keep the compose.yaml in place as the previous copy
       when: stack_changed and stack_present.stat.exists
@@ -104,7 +104,7 @@
       ansible.builtin.set_fact:
         stack_outcome: >-
           {{ ('would deploy' if stack_changed else 'unchanged') if ansible_check_mode
-             else ('deployed' if stack_changed or stack_up is changed else 'unchanged') }}
+             else ('deployed' if stack_changed or stack_up is changed or stack_down is changed else 'unchanged') }}
 
   rescue:
     - name: Note why the deploy failed
