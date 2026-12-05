@@ -63,9 +63,11 @@ exit 1
 const ANSIBLE = `printf '%s\\n' "$*" >> "$FAKE/ansible.log"
 check= syntax= name= environment= file= last=
 for a in "$@"; do
-  case "$last$a" in
+  case "$a" in
     --syntax-check) syntax=1 ;;
     --check) check=1 ;;
+  esac
+  case "$last$a" in
     -estack_name=*) name=\${a#stack_name=} ;;
     -estack_environment=*) environment=\${a#stack_environment=} ;;
     -estack_compose_file=*) file=\${a#stack_compose_file=} ;;
@@ -477,4 +479,53 @@ test('without the collection where Ansible looks the run is refused, saying how 
       ),
   );
   assert.deepEqual(runs(f.fake), []);
+});
+
+// --- the dry run and the arguments for ansible-playbook -------------------------------------------
+
+/** The compose file a call of the playbook was handed. */
+const handed = (call: string) => /-e stack_compose_file=(\S+)/.exec(call)?.[1] ?? '';
+
+test('a dry run is the playbook’s own, --check --diff, after every read; it keeps the files it handed over and names where', async () => {
+  const f = fixture();
+  const err = await plx(['-n', ...staging(f)], f.fake);
+  const calls = runs(f.fake);
+  assert.equal(calls.length, 3);
+  for (const call of calls) assert.match(call, / --check --diff plexus\.platform\.stack$/);
+  assert.deepEqual(summary(err), [
+    '✓ admin-staging: would deploy',
+    '✓ docs-staging: would deploy',
+    '✓ shop-staging: would deploy',
+  ]);
+  assert.equal(readFileSync(join(f.fake, 'docker.log'), 'utf8').trim().split('\n').length, 2, 'the digests were read');
+  const kept = dirname(handed(calls[0] ?? ''));
+  assert.match(kept, /\/plx-deploy-[^/]+$/);
+  try {
+    for (const call of calls) assert.ok(existsSync(handed(call)), `${handed(call)} is kept`);
+    assert.ok(err.includes(`the compose files handed to the playbook are kept in ${kept}`), err);
+  } finally {
+    rmSync(kept, { recursive: true, force: true });
+  }
+});
+
+test('a run that is no dry run removes the files it handed over', async () => {
+  const f = fixture();
+  await plx(staging(f), f.fake);
+  const calls = runs(f.fake);
+  assert.equal(calls.length, 3);
+  for (const call of calls) assert.equal(existsSync(handed(call)), false, `${handed(call)} is removed`);
+});
+
+test('the arguments after -- go to every run of the playbook, before the playbook; an operand without -- is refused', async () => {
+  const f = fixture();
+  await plx([...staging(f), '--', '-e', 'stack_wait_timeout=180', '-v'], f.fake);
+  const calls = runs(f.fake);
+  assert.equal(calls.length, 3);
+  for (const call of calls) assert.match(call, / -e stack_wait_timeout=180 -v plexus\.platform\.stack$/);
+  const g = fixture();
+  await assert.rejects(
+    plx([...staging(g), 'stack_wait_timeout=180'], g.fake),
+    (e: unknown) => e instanceof UsageError && /stack_wait_timeout=180/.test(e.message) && /--/.test(e.message),
+  );
+  assert.deepEqual(runs(g.fake), []);
 });
