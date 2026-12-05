@@ -2,8 +2,9 @@
 // directory and the facets it carries. A facet is present exactly when its
 // marker file is. What a directory *is* (an app, the operations repo, a repo)
 // is derived from where it sits and what it carries, never stored.
-import { basename } from 'node:path';
-import { type Declaration, MARKER_FILE, type MarkerConfig } from './marker.ts';
+import { basename, join } from 'node:path';
+import type { Context } from './context.ts';
+import { type Declaration, MARKER_FILE, type MarkerConfig, parseMarkerConfig } from './marker.ts';
 
 export interface Directory {
   name: string;
@@ -87,6 +88,21 @@ export const listsOperations = (config?: MarkerConfig): boolean =>
 
 /** The operations repo is the one whose root marker lists the operations template. */
 export const isOperations = (dir: Directory): boolean => listsOperations(dir.config);
+
+/**
+ * Whether the checkout at `dir` is an operations repo: its root marker lists
+ * the operations template. A marker that is absent or cannot be read as
+ * configuration makes it none, as the overview has it.
+ */
+export async function isOperationsRepo(ctx: Context, dir = '.'): Promise<boolean> {
+  const text = await ctx.readFile(join(dir, MARKER_FILE)).catch(() => undefined);
+  if (text === undefined) return false;
+  try {
+    return listsOperations(parseMarkerConfig(text));
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Every unit of a scanned tree, in tree order, as overview labels them. What

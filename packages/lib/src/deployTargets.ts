@@ -1,5 +1,5 @@
-// deploy targets: where the deploy verb reaches each app an operations repo
-// operates (§ 3 PLX-Platform), read from the repo's inventory.
+// deploy targets: where the deploy verb reaches each stack an operations
+// repo's records name (§ 3 PLX-Platform), read from the repo's inventory.
 //
 // An inventory file, host_vars for a VM or group_vars for a group, carries
 // `plexus_deploy_target` (ssh://<deploy user>@<address>[:<port>]) and the
@@ -8,15 +8,14 @@
 // deployment, an app in an environment, of a file that names a target to that
 // target. A deployment whose file carries no target is left out of the map,
 // so the app has no target in that environment, and `plx deploy` deploys
-// nothing for it. `deployLegs` takes the apps a repo holds itself, the
-// directories under its `apps/`, and is stricter: an app whose record in the
-// environment sits in a file without a target is an error that names the app
-// and the file, since the repo means to deploy it and nothing would; an app
-// with no record in the environment at all is named in one line and gets no
-// leg. The same app may have one record per environment, on the same VM or on
-// two; the same app in the same environment declared in two files that both
-// name a target has no one place to deploy to, and that is an error, never a
-// pick.
+// nothing for it. `deployLegs` takes the names a repo deploys, its stacks'
+// (a record's `name` is a stack's), and is stricter: a stack whose record in
+// the environment sits in a file without a target is a failure that names
+// the stack and the file, since the repo means to deploy it and nothing
+// would; a stack with no record in the environment at all gets no leg. The
+// same name may have one record per environment, on the same VM or on two;
+// the same name in the same environment declared in two files that both name
+// a target has no one place to deploy to, and that is an error, never a pick.
 //
 // `environmentOf` is the one place that says which environment a branch deploys
 // into, for `plx` and `plx-ci`.
@@ -63,15 +62,6 @@ export interface InventoryFile {
   path: string;
   target?: string;
   apps: Deployment[];
-}
-
-/**
- * The slug a deployment has on the host, the directory under the deploy root
- * and the compose project's suffix: the app's name in production, `<app>-<environment>`
- * elsewhere, so that a prod record changes nothing (§ 3 PLX-Platform).
- */
-export function deploymentSlug(app: string, environment: string = DEFAULT_ENVIRONMENT): string {
-  return environment === DEFAULT_ENVIRONMENT ? app : `${app}-${environment}`;
 }
 
 /** The keys the verb reads from an inventory file's text; anything else is ignored. */
@@ -178,15 +168,6 @@ export function deployLegs(
     else without.push(app);
   }
   return { legs, untargeted, without };
-}
-
-/** The error of a repo whose own apps have a record in the environment and no target: every app, with its file. */
-export function untargetedError(untargeted: Untargeted[], environment: string): Error {
-  const lines = untargeted.map(
-    ({ app, files }) =>
-      `${app} has a record in ${environment} in ${files.join(' and ')}, which names no plexus_deploy_target`,
-  );
-  return new Error(lines.join('\n'));
 }
 
 /** Read every group_vars and host_vars file under the inventory directory. */
