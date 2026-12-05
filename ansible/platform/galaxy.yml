@@ -9,10 +9,12 @@ authors:
 description: >-
   The platform layer (PLX-Platform): what makes an existing host run a tenant's apps —
   deploy_user, caddy, ingress, secrets, apps — and the playbook plexus.platform.playbook that
-  mounts them with the host baseline on the inventory group platform.
+  mounts them with the host baseline on the inventory group platform; and the playbook
+  plexus.platform.stack, which deploys one environment of a stack onto one host.
 license:
   - GPL-3.0-or-later
 repository: https://github.com/plexus-ms/tooling
 tags: [infrastructure, application]
 dependencies:
   ansible.posix: ">=1.5.0"
+  community.docker: ">=5.4.0" # the stack playbook: pull, run, up with the wait for health
