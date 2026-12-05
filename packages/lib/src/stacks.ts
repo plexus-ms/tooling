@@ -11,18 +11,26 @@
 // returned as `marker`. An app is a directory under `apps/` that holds a
 // `Dockerfile`.
 //
-// The repo's name is the name of the directory at `root`, as `plx update`
-// names a repo, unless the caller gives one; there is no second source, so a
-// checkout in a directory of another name passes its own.
+// The repo's name is the `repo` key (REPO_KEY) of its root `PLEXUS.md`, a non-empty
+// string, and never the name of the directory at `root`: a checkout in a
+// worktree or under another name is the same repo. Where `stack/` exists and
+// the root marker has no such key, the repo's name is unknown, so `stack/` has
+// no name and is not returned, and `no-repo-name` is reported; `RepoStacks.name`
+// is absent. A repo with `stacks/` or with no stack needs no `repo` key, and has
+// the name the key gives where it has one.
+//
+// `RepoStacks.prefixes` lists the registry prefixes, so that a tool can tell a pinned image of
+// the repo's own registry from a third party's.
 //
 // A compose file names the image of each app as `<registry>/<app>:${PLEXUS_TAG}`
-// (TAG_VARIABLE). That image name is the whole mapping from a service to its
+// (TAG_VARIABLE), or with an error message, `${PLEXUS_TAG:?…}`, which compose
+// shows to whoever runs the file unrendered. That image name is the whole mapping from a service to its
 // app: `apps` lists the services whose image has the tag variable and names an
 // app of the repo, `pinned` those whose image does not have it. The repo's
 // registry prefixes are the paths before the last segment of every image with
 // the tag variable in any of its compose files; no environment variable or
-// other file is read for it. A tag other than exactly the tag variable, such
-// as `${PLEXUS_TAG:-dev}`, makes the image a literal pin. A service that has
+// other file is read for it. Any other tag, such as `${PLEXUS_TAG:-dev}`,
+// makes the image a literal pin. A service that has
 // no `image:` (it only builds) is not seen. `include` is not followed and an
 // `extends` that names a `file:` is read as written, so the services they
 // bring are not seen; an app that only they use is reported as unused.
@@ -31,6 +39,8 @@
 //   both-layouts          `stack/` and `stacks/` are both present
 //   lone-stack-directory  exactly one directory under `stacks/`
 //   no-compose            a stack directory without `compose.yaml`
+//   no-repo-name          `stack/` exists and the root marker has no string
+//                         `repo`
 //   bad-name              a stack name that is no Compose project name
 //                         (lowercase letters, digits, `-` and `_`, starting
 //                         with a letter or digit)
@@ -41,14 +51,17 @@
 //                         prefix of the repo and names no app
 // Both layouts are read when both are present, and a directory without a
 // compose file is still a stack, so that every problem is found in one run.
-import { basename, join, relative, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { type Compose, parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
 import { MARKER_FILE, splitFrontmatter } from './marker.ts';
 import { APPS_DIR } from './model.ts';
 import { isDirectory } from './overview.ts';
 
-/** The one tag variable of a compose file's own images. */
+/** The key of the root marker that names the repo; a key of the marker's own, no question of a template. */
+export const REPO_KEY = 'repo';
+
+/** The tag variable of a compose file's own images, bare; the loader also reads it with an error message (`TAGGED`). */
 export const TAG_VARIABLE = '${PLEXUS_TAG}';
 
 /** A service that runs an image of one of the repo's apps. */
@@ -86,10 +99,12 @@ export interface Stack {
 export interface RepoStacks {
   /** The repo's root, as given. */
   root: string;
-  /** The repo's name. */
-  name: string;
+  /** The repo's name: the root marker's `repo`; absent where the marker has none. */
+  name?: string;
   /** The names of the repo's apps: the directories under `apps/` that have a Dockerfile. */
   apps: string[];
+  /** The registry paths of the repo's own images: those before the last segment of every image with the tag variable, in order; a pinned image under one is the repo's. */
+  prefixes: string[];
   stacks: Stack[];
   problems: StackProblem[];
 }
@@ -97,6 +112,7 @@ export interface RepoStacks {
 export type StackProblemCode =
   | 'both-layouts'
   | 'lone-stack-directory'
+  | 'no-repo-name'
   | 'no-compose'
   | 'bad-name'
   | 'bad-compose'
@@ -108,6 +124,8 @@ export interface StackProblem {
   message: string;
   /** The stack it concerns, where it concerns one. */
   stack?: string;
+  /** The app it concerns, where it concerns one (`unused-app`). */
+  app?: string;
 }
 
 /** What Compose accepts of a project name, and so of a stack's name: lowercase letters, digits, `-` and `_`, starting with a letter or digit. */
@@ -115,24 +133,34 @@ const PROJECT_NAME = /^[a-z0-9][a-z0-9_-]*$/;
 
 /**
  * The repo at `root`, which is resolved once, so every path returned is
- * absolute. Its name is the name of that directory unless `name` is given.
+ * absolute. Its name is the `repo` key of its root marker.
  */
-export async function loadStacks(ctx: Context, rootGiven: string, name?: string): Promise<RepoStacks> {
+export async function loadStacks(ctx: Context, rootGiven: string): Promise<RepoStacks> {
   const root = resolve(rootGiven);
-  const repoName = name ?? basename(root);
+  const repoKey = (await readMarker(ctx, join(root, MARKER_FILE)))?.[REPO_KEY];
+  const repoName = typeof repoKey === 'string' && repoKey !== '' ? repoKey : undefined;
   const single = await isDirectory(ctx, join(root, 'stack'));
   const several = await isDirectory(ctx, join(root, 'stacks'));
   const names = await directories(ctx, join(root, 'stacks'));
   const apps = await appsOf(ctx, root);
   const composeProblems: StackProblem[] = [];
   const read: Read[] = [];
-  if (single) read.push(await stackAt(ctx, join(root, 'stack'), repoName, apps, composeProblems));
-  for (const dir of names) read.push(await stackAt(ctx, join(root, 'stacks', dir), dir, apps, composeProblems));
   const layoutProblems: StackProblem[] = [];
+  if (single && repoName !== undefined)
+    read.push(await stackAt(ctx, join(root, 'stack'), repoName, apps, composeProblems));
+  for (const dir of names) read.push(await stackAt(ctx, join(root, 'stacks', dir), dir, apps, composeProblems));
   if (single && several)
     layoutProblems.push({
       code: 'both-layouts',
       message: 'the repo has both stack/ and stacks/; it has one or the other',
+    });
+  if (single && repoName === undefined)
+    layoutProblems.push({
+      code: 'no-repo-name',
+      message:
+        repoKey === undefined
+          ? `the repo has stack/, whose name is the repo's, and the root ${MARKER_FILE} has no \`repo\` key naming it`
+          : `the repo has stack/, whose name is the repo's, and the \`repo\` key of the root ${MARKER_FILE} is not a name: a repo's name is a non-empty string`,
     });
   if (names.length === 1)
     layoutProblems.push({
@@ -153,8 +181,9 @@ export async function loadStacks(ctx: Context, rootGiven: string, name?: string)
   }
   return {
     root,
-    name: repoName,
+    ...(repoName === undefined ? {} : { name: repoName }),
     apps,
+    prefixes: registryPrefixes(read),
     stacks: read.map((r) => r.stack),
     problems: [...layoutProblems, ...composeProblems, ...appImageProblems(apps, read)],
   };
@@ -204,7 +233,7 @@ async function stackAt(
 }
 
 /** A service's image as written, and what it names: the registry path before its last segment, the name, and whether the tag is the tag variable. */
-interface Image {
+export interface Image {
   service: string;
   image: string;
   prefix: string;
@@ -212,12 +241,16 @@ interface Image {
   tagged: boolean;
 }
 
-function parseImage(service: string, image: string): Image {
-  const slash = image.lastIndexOf('/');
-  const last = image.slice(slash + 1);
-  const tagged = last.endsWith(`:${TAG_VARIABLE}`);
-  const name = tagged ? last.slice(0, -TAG_VARIABLE.length - 1) : (last.split(/[:@]/)[0] ?? last);
-  return { service, image, prefix: slash < 0 ? '' : image.slice(0, slash), name, tagged };
+/** The tag variable ending an image, bare or with an error message. */
+const TAGGED = /:\$\{PLEXUS_TAG(?::\?[^}]*)?\}$/;
+
+export function parseImage(service: string, image: string): Image {
+  const tagged = TAGGED.test(image);
+  const base = tagged ? image.replace(TAGGED, '') : image;
+  const slash = base.lastIndexOf('/');
+  const last = base.slice(slash + 1);
+  const name = tagged ? last : (last.split(/[:@]/)[0] ?? last);
+  return { service, image, prefix: slash < 0 ? '' : base.slice(0, slash), name, tagged };
 }
 
 /** The images of a compose file's services, in its order; a service that builds or names no image has none. */
@@ -245,9 +278,7 @@ function usedBy(images: Image[], apps: string[]): Pick<Stack, 'apps' | 'pinned'>
  * problem.
  */
 function appImageProblems(apps: string[], read: Read[]): StackProblem[] {
-  const prefixes = new Set(
-    read.flatMap(({ images }) => images.filter((i) => i.tagged && i.prefix).map((i) => i.prefix)),
-  );
+  const prefixes = new Set(registryPrefixes(read));
   const problems: StackProblem[] = [];
   for (const { stack, images } of read)
     for (const { service, image, prefix, name, tagged } of images)
@@ -259,9 +290,14 @@ function appImageProblems(apps: string[], read: Read[]): StackProblem[] {
         });
   const used = new Set(read.flatMap(({ stack }) => stack.apps.map((a) => a.app)));
   for (const app of apps)
-    if (!used.has(app)) problems.push({ code: 'unused-app', message: `apps/${app} is used by no stack` });
+    if (!used.has(app)) problems.push({ code: 'unused-app', message: `apps/${app} is used by no stack`, app });
   return problems;
 }
+
+/** The registry paths of the images that carry the tag variable, without repeats, in the order found. */
+const registryPrefixes = (read: Read[]): string[] => [
+  ...new Set(read.flatMap(({ images }) => images.filter((i) => i.tagged && i.prefix).map((i) => i.prefix))),
+];
 
 /** The names of the directories under `apps/` that hold a Dockerfile, in order. */
 async function appsOf(ctx: Context, root: string): Promise<string[]> {
@@ -280,7 +316,8 @@ async function readMarker(ctx: Context, path: string): Promise<Record<string, un
   }
 }
 
-const isFile = (ctx: Context, path: string): Promise<boolean> =>
+/** Whether `path` can be read as a file. */
+export const isFile = (ctx: Context, path: string): Promise<boolean> =>
   ctx.readFile(path).then(
     () => true,
     () => false,
