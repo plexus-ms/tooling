@@ -105,3 +105,73 @@ test('a stack name that is not a Compose project name is a problem', async () =>
   const repo = await load({ stack: { 'compose.yaml': compose() } }, 'Not Valid');
   assert.deepEqual(codes(repo), ['bad-name']);
 });
+
+const dockerfile = { Dockerfile: 'FROM scratch\n' };
+
+const SHOP = `services:
+  web:
+    image: ghcr.io/acme/shop:\${PLEXUS_TAG}
+  worker:
+    image: ghcr.io/acme/shop-worker:\${PLEXUS_TAG}
+  migrate:
+    image: ghcr.io/acme/shop:\${PLEXUS_TAG}
+  db:
+    image: postgres:16
+  cache:
+    image: docker.io/library/redis@sha256:abc
+  tools:
+    build: .
+`;
+
+test('the apps of a repo are the directories under apps/ that have a Dockerfile', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile, 'shop-worker': dockerfile, docs: { 'README.md': 'x' }, 'NOTES.md': 'x' },
+    stack: { 'compose.yaml': SHOP },
+  });
+  assert.deepEqual(repo.apps, ['shop', 'shop-worker']);
+});
+
+test('a service whose image is an app with the tag variable uses that app, by image name', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile, 'shop-worker': dockerfile },
+    stack: { 'compose.yaml': SHOP },
+  });
+  assert.deepEqual(repo.stacks[0]?.apps, [
+    { service: 'web', app: 'shop' },
+    { service: 'worker', app: 'shop-worker' },
+    { service: 'migrate', app: 'shop' },
+  ]);
+  assert.deepEqual(repo.problems, []);
+});
+
+test('a service whose image is pinned literally is a pin, with or without a registry, by tag or digest', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile, 'shop-worker': dockerfile },
+    stack: { 'compose.yaml': SHOP },
+  });
+  assert.deepEqual(repo.stacks[0]?.pinned, [
+    { service: 'db', image: 'postgres:16' },
+    { service: 'cache', image: 'docker.io/library/redis@sha256:abc' },
+  ]);
+});
+
+test('an image read through extends and anchors is the service its own', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile },
+    stack: {
+      'compose.yaml':
+        'services:\n  base:\n    image: ghcr.io/acme/shop:${PLEXUS_TAG}\n  web:\n    extends: base\n    ports: ["127.0.0.1:3000:3000"]\n',
+    },
+  });
+  assert.deepEqual(repo.stacks[0]?.apps, [
+    { service: 'base', app: 'shop' },
+    { service: 'web', app: 'shop' },
+  ]);
+});
+
+test('a compose file that is not YAML is a problem naming the stack, and the stack has no services', async () => {
+  const repo = await load({ stack: { 'compose.yaml': 'services: [\n' } });
+  assert.deepEqual(codes(repo), ['bad-compose']);
+  assert.deepEqual(repo.stacks[0]?.apps, []);
+  assert.deepEqual(repo.stacks[0]?.pinned, []);
+});
