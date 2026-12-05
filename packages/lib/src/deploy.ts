@@ -6,7 +6,10 @@
 // and no health logic of its own. In order:
 //
 //   1. The stacks, from the checkout (`loadStacks`, stacks.ts). A checkout
-//      without a stack deploys nothing.
+//      whose stack/ its root marker does not name is refused, naming the key
+//      to set; so is one with any other problem the loader reports but an app
+//      no stack uses, as `plx doctor` reports them too. A checkout without a
+//      stack deploys nothing.
 //   2. The records, from the inventory given (deployTargets.ts): a stack's
 //      record is the one whose `name` is the stack's and whose `environment`
 //      is the one deployed, and its file's plexus_deploy_target,
@@ -18,10 +21,16 @@
 //      Docker's buildx and Docker's login to the registry
 //      (`docker buildx imagetools inspect`); and the commit in place of
 //      ${PLEXUS_COMMIT_SHA} where the file uses it. An image pinned literally
-//      is left as written, so a stack without an app reads no registry. Each
-//      rendered file is written into a directory of the run's own under the
-//      system's temporary directory.
-//   4. The runs, one per stack with a record, all at once:
+//      is left as written, so a stack without an app reads no registry. An
+//      app's image that does not resolve refuses the whole run before any
+//      host is reached. Each rendered file is written into a directory of the
+//      run's own under the system's temporary directory.
+//   4. Ansible: `ansible-playbook --syntax-check plexus.platform.stack` once;
+//      ansible-playbook not on the PATH, or a playbook it cannot load (the
+//      collection, or its dependency community.docker, not where Ansible
+//      looks), refuses the run, naming what to install. Which version of the
+//      collection is installed is not checked.
+//   5. The runs, one per stack with a record, all at once:
 //        ansible-playbook -i <address>, [-u <user>] [-e ansible_port=<port>]
 //          --ssh-common-args '-o StrictHostKeyChecking=accept-new'
 //          -e stack_name=<stack> -e stack_environment=<environment>
@@ -32,7 +41,7 @@
 //      as JSON. A run's output, both streams in one, is held until it ends and
 //      then written as one block under `── <stack>-<environment> → <target> ──`,
 //      so no two runs' lines meet.
-//   5. The summary, one line per stack of the checkout, by name:
+//   6. The summary, one line per stack of the checkout, by name:
 //        ✓ <stack>-<environment>: deployed | unchanged | would deploy
 //        ✗ <stack>-<environment>: rolled back: <why> | failed: <why>
 //      which is the playbook's last line (its task Result); where a run ends
@@ -46,6 +55,8 @@
 //   plx deploy --environment staging --inventory ../operations/inventory
 //   plx deploy --inventory operations/inventory          # in a job, the environment from the branch
 //   plx deploy -e staging --inventory inv -- -e stack_wait_timeout=180
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseDocument, visit } from 'yaml';
 import { COMMIT_SHA_PLACEHOLDER, parseCompose } from './compose.ts';
@@ -59,9 +70,9 @@ import {
   targetsIn,
   type Untargeted,
 } from './deployTargets.ts';
-import { run, write } from './effects.ts';
-import { ExecError, render } from './io.ts';
-import { loadStacks, type Stack } from './stacks.ts';
+import { write } from './effects.ts';
+import { detailOf, ExecError, render } from './io.ts';
+import { loadStacks, type Stack, type StackProblem } from './stacks.ts';
 import { UsageError } from './version.ts';
 
 export interface DeployOptions {
@@ -125,6 +136,9 @@ const TAG_VARIABLE = /(?<!\$)\$\{PLEXUS_TAG(?::\?[^}]*)?\}/g;
 /** The same at the end of an image reference, with the colon before it. */
 const TAG_SUFFIX = /:\$\{PLEXUS_TAG(?::\?[^}]*)?\}$/;
 
+/** Where the collection is installed from, before its version. */
+const COLLECTION = 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,';
+
 /** Ansible as the verb reads it: the default callback, its results as JSON, no colour. */
 const ANSIBLE_ENV = {
   ANSIBLE_STDOUT_CALLBACK: 'ansible.builtin.default',
@@ -136,6 +150,7 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
   const { environment } = options;
   const dir = options.dir ?? '.';
   const repo = await loadStacks(ctx, dir);
+  refuseProblems(repo.problems);
   const files = await readInventory(ctx, options.inventory);
   if (repo.stacks.length === 0) {
     ctx.say(`${repo.root} has no stack; nothing to deploy`);
@@ -158,14 +173,17 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
   };
   const stackOf = (name: string) => repo.stacks.find((s) => s.name === name) as Stack;
   const rendered = await Promise.all(legs.map(async (leg) => renderStack(ctx, stackOf(leg.app), commitOf)));
+  const unresolved = rendered.flatMap((r) => ('unresolved' in r ? r.unresolved : []));
+  if (unresolved.length > 0) throw new Error(`${unresolved.join('\n')}\nno stack was deployed`);
 
-  const scratch = ((await ctx.stage(run('mktemp', ['-d', '-t', 'plx-deploy.XXXXXX']))) ?? '').trim();
+  const scratch = await mkdtemp(join(tmpdir(), 'plx-deploy-'));
   const outcomes: StackOutcome[] = [];
   try {
-    const runs = legs.map((leg, i) => runStack(ctx, options, leg, rendered[i] as string, scratch));
+    await checkAnsible(ctx, scratch, options.version);
+    const runs = legs.map((leg, i) => runStack(ctx, options, leg, (rendered[i] as { text: string }).text, scratch));
     outcomes.push(...(await Promise.all(runs)));
   } finally {
-    await ctx.stage(run('rm', ['-rf', scratch]));
+    await rm(scratch, { recursive: true, force: true });
   }
   outcomes.push(...untargeted.map((u) => noTarget(u, environment)));
   for (const name of names)
@@ -195,32 +213,81 @@ const noTarget = ({ app: stack, files }: Untargeted, environment: string): Stack
 });
 
 /**
+ * The loader's problems, but an app no stack uses, as one refusal: a stack/
+ * without a name says which key names it.
+ */
+function refuseProblems(problems: StackProblem[]): void {
+  const blocking = problems.filter((p) => p.code !== 'unused-app');
+  if (blocking.length === 0) return;
+  const lines = blocking.map((p) =>
+    p.code === 'no-repo-name' ? `${p.message}; set \`repo: <the repo’s name>\` in its frontmatter` : p.message,
+  );
+  throw new UsageError(`${lines.join('\n')}\nno stack was deployed; plx doctor reports the same`);
+}
+
+/**
  * The stack's compose file as the playbook gets it: every app's image pinned
  * by the digest its commit's tag resolves to, the tag variable and the commit
- * placeholder set to the commit.
+ * placeholder set to the commit; or every image of its apps that does not
+ * resolve, each with why.
  */
-async function renderStack(ctx: Context, stack: Stack, commitOf: () => Promise<string>): Promise<string> {
+async function renderStack(
+  ctx: Context,
+  stack: Stack,
+  commitOf: () => Promise<string>,
+): Promise<{ text: string } | { unresolved: string[] }> {
   let text = await ctx.readFile(stack.compose);
   const needsCommit = stack.apps.length > 0 || /\$\{PLEXUS_(TAG|COMMIT_SHA)\b/.test(text);
-  if (!needsCommit) return text;
+  if (!needsCommit) return { text };
   const commit = await commitOf();
   const { services } = parseCompose(text, stack.compose);
   const written = [...new Set(stack.apps.map(({ service }) => String(services[service]?.image)))];
-  for (const image of written) {
-    const name = image.replace(TAG_SUFFIX, '');
-    const digest = await resolve(ctx, `${name}:${commit}`);
-    text = text.replaceAll(image, `${name}@${digest}`);
-  }
+  const pins = await Promise.all(
+    written.map(async (image) => {
+      const name = image.replace(TAG_SUFFIX, '');
+      const ref = `${name}:${commit}`;
+      const found = await resolve(ctx, ref);
+      return { image, ref, pinned: `${name}@${found.digest}`, why: found.why };
+    }),
+  );
+  const unresolved = pins
+    .filter((p) => p.why !== undefined)
+    .map((p) => `${p.ref}, an image of the stack ${stack.name}, does not resolve: ${p.why}`);
+  if (unresolved.length > 0) return { unresolved };
+  for (const pin of pins) text = text.replaceAll(pin.image, pin.pinned);
   text = text.replace(TAG_VARIABLE, commit);
-  return renderCommitSha(text, commit, stack.compose);
+  return { text: renderCommitSha(text, commit, stack.compose) };
 }
 
-/** The digest the registry holds for `ref`, as Docker's buildx reads it with Docker's login. */
-async function resolve(ctx: Context, ref: string): Promise<string> {
-  const answer = await ctx.read('docker', ['buildx', 'imagetools', 'inspect', '--format', '{{json .Manifest}}', ref]);
-  const digest = (JSON.parse(answer) as { digest?: string }).digest;
-  if (!digest) throw new Error(`${ref}: the registry answered no digest`);
-  return digest;
+/** The digest the registry holds for `ref`, as Docker's buildx reads it with Docker's login, or why there is none. */
+async function resolve(ctx: Context, ref: string): Promise<{ digest?: string; why?: string }> {
+  let answer: string;
+  try {
+    answer = await ctx.read('docker', ['buildx', 'imagetools', 'inspect', '--format', '{{json .Manifest}}', ref]);
+  } catch (error) {
+    if (error instanceof ExecError) return { why: detailOf(error) };
+    return { why: `docker could not run (${detailOf(error)}); the digests are read with Docker's buildx` };
+  }
+  const digest = (JSON.parse(answer) as { digest?: unknown }).digest;
+  return typeof digest === 'string' ? { digest } : { why: 'the registry answered no digest' };
+}
+
+/** That ansible-playbook runs and finds the stack playbook, or why not and what to install. */
+async function checkAnsible(ctx: Context, scratch: string, version = '<the Plexus version>'): Promise<void> {
+  try {
+    await ctx.read('ansible-playbook', ['--syntax-check', '-i', 'localhost,', PLAYBOOK], {
+      cwd: scratch,
+      env: { ...process.env, ...ANSIBLE_ENV },
+    });
+  } catch (error) {
+    if (!(error instanceof ExecError))
+      throw new Error(
+        'ansible-playbook is not on the PATH: plx deploy runs the stack playbook with Ansible, which a deploy needs beside plx (the package ansible, which brings community.docker)',
+      );
+    throw new Error(
+      `ansible-playbook cannot load the stack playbook: ${detailOf(error)}\nit ships in the collection plexus.platform, which depends on community.docker; install it where Ansible looks, at the version of this plx: ansible-galaxy collection install '${COLLECTION}${version}'`,
+    );
+  }
 }
 
 /** The inventory of one host, from a target ssh://<user>@<address>[:<port>], as ansible-playbook's arguments. */
@@ -279,7 +346,7 @@ async function runStack(
   let code = 0;
   try {
     // Both streams in one, in the order they were written.
-    output = await ctx.io.exec('sh', ['-c', 'exec "$0" "$@" 2>&1', 'ansible-playbook', ...args], {
+    output = await ctx.io.exec('/bin/sh', ['-c', 'exec "$0" "$@" 2>&1', 'ansible-playbook', ...args], {
       cwd: scratch,
       env: { ...process.env, ...ANSIBLE_ENV },
     });
