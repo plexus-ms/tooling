@@ -105,7 +105,7 @@ import { crossedOver, type Directory, hasMarker, isOperations, type Kind } from 
 import { appsOf, directoryAt, overview } from './overview.ts';
 import { findSites, type MarkerSite, siteAnswers } from './sites.ts';
 import { type Bundled, bundledAt, templateFindings } from './siteTemplates.ts';
-import { loadStacks, type RepoStacks } from './stacks.ts';
+import { loadStacks, type RepoStacks, type StackApp, type StackProblem } from './stacks.ts';
 import { bundledIndex } from './standardIndex.ts';
 import { resolvedAnswers } from './sync.ts';
 import { templatesRoot } from './templatesRoot.ts';
@@ -135,6 +135,8 @@ export interface RepoFacts {
   conflicted?: string[];
   /** Its apps' directories, relative to the repo (`apps/<name>`). */
   apps: string[];
+  /** Compose files at the repo's root or inside an app, relative to the repo: the layout stacks replace. */
+  oldComposeFiles?: string[];
   /** Its stacks and what is wrong with their layout, as the loader reads them; absent where there are none to read. */
   stacks?: RepoStacks;
   /** The `plx` pin of its `mise.toml`: the Plexus version it is on. */
@@ -161,8 +163,10 @@ export interface AppFacts {
   repo: RepoFacts;
   /** The app's directory, relative to the repo (`apps/<name>`). */
   dir: string;
-  thirdParty: boolean;
+  thirdParty?: boolean;
   marker: MarkerRead;
+  /** Whether a stack of the repo runs the app's image; absent where the loader does not know the app. */
+  inStack?: boolean;
   /** `docker/compose.yaml`; neither field set when there is none. */
   compose?: Compose;
   composeProblem?: string;
@@ -175,7 +179,28 @@ export interface AppFacts {
   packageJsonProblem?: string;
 }
 
-export type Facts = RepoFacts | AppFacts;
+/** What doctor read of a stack: its marker, its compose file, and what the loader found of it. */
+export interface StackFacts {
+  kind: 'stack';
+  path: string;
+  /** The stack's source repo. */
+  repo: RepoFacts;
+  name: string;
+  /** The stack's directory, relative to the repo (`stack` or `stacks/<name>`). */
+  dir: string;
+  marker: MarkerRead;
+  compose?: Compose;
+  /** The services that run an app of the repo, as the loader finds them. */
+  apps: StackApp[];
+  /** The names of the repo's apps. */
+  repoApps: string[];
+  /** The loader's problems with this stack. */
+  problems: StackProblem[];
+  /** The `package.json` of each app the stack runs, by app name; an app without one has no entry. */
+  packageJsons: Record<string, { packageJson?: Mapping; problem?: string }>;
+}
+
+export type Facts = RepoFacts | AppFacts | StackFacts;
 
 // --- the checks ---------------------------------------------------------------
 //
@@ -271,7 +296,7 @@ function imageRef(compose: Compose): string[] {
  * source repo of any app.
  */
 function noCommittedValues(unit: Facts): string[] {
-  const repo = unit.kind === 'app' ? unit.repo : unit;
+  const repo = isRepo(unit) ? unit : unit.repo;
   if (repo.apps.length === 0) return [];
   const within = (file: string, dir: string) => file.startsWith(`${dir}/`);
   const held = (file: string) =>
@@ -510,8 +535,8 @@ export interface Finding {
 
 export interface UnitReport {
   path: string;
-  kind: Kind;
-  /** An app's profile, when its marker states a valid one. */
+  kind: Kind | 'stack';
+  /** A stack's profile, when its marker states a valid one. */
   profile?: Profile;
   /** The deviations its marker lists, whose checks were not run. */
   deviations: string[];
@@ -525,6 +550,8 @@ export interface Report {
   /** Units with at least one finding. */
   failed: number;
 }
+
+const isRepo = (unit: Facts): unit is RepoFacts => unit.kind === 'repo' || unit.kind === 'operations';
 
 const isProfile = (value: unknown): value is Profile => value === 'stateless' || value === 'stateful';
 
@@ -560,7 +587,7 @@ function diagnoseUnit(unit: Facts, known: Set<string>): UnitReport {
     findings.push({
       problem: `\`${unit.retiredDisplayVersionIn}\` still uses PLEXUS_DISPLAY_VERSION, which the deploy verb refuses: remove it`,
     });
-  if (unit.kind !== 'app') {
+  if (isRepo(unit)) {
     for (const problem of repoNaming(unit)) findings.push({ problem });
     for (const file of unit.conflicted ?? []) findings.push({ problem: `\`${file}\` holds a conflict marker` });
     for (const problem of markerConfig(unit)) findings.push({ problem });
@@ -569,11 +596,11 @@ function diagnoseUnit(unit: Facts, known: Set<string>): UnitReport {
   const hints: string[] = [];
   if (obsolete)
     hints.push(`the marker's ${obsolete} ${obsolete.includes(' and ') ? 'are' : 'is'} no longer read and can go`);
-  if (unit.kind !== 'app' && unit.uncrossed)
+  if (isRepo(unit) && unit.uncrossed)
     hints.push(
       'the repo has not crossed over to the markers and is judged by the plx it pins: the checks that depend on its kind or its templates (PLX-App/ImageRef and PLX-App/Dockerfile, the markers against the templates) are not run',
     );
-  if (unit.kind !== 'app' && unit.templatesSkipped) hints.push(unit.templatesSkipped);
+  if (isRepo(unit) && unit.templatesSkipped) hints.push(unit.templatesSkipped);
   if (unit.kind === 'app' && unit.compose?.includes)
     hints.push(
       'docker/compose.yaml uses `include`: the compose checks read what the file itself declares, not the files it includes',
@@ -591,7 +618,7 @@ function diagnoseUnit(unit: Facts, known: Set<string>): UnitReport {
 /** A check's problems with a unit, or none where it does not bind the unit: another kind, profile, or a third-party app. */
 function run(c: RepoCheck | AppCheck | UnitCheck, unit: Facts, profile: Profile | undefined): string[] {
   if (c.binds === 'unit') return c.check(unit);
-  if (c.binds === 'repo') return unit.kind === 'app' ? [] : c.check(unit);
+  if (c.binds === 'repo') return isRepo(unit) ? c.check(unit) : [];
   if (unit.kind !== 'app') return [];
   if (c.profile && c.profile !== profile) return [];
   // Whether an app is third-party follows from the repo being the operations repo, which its markers say, and an
