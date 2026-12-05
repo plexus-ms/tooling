@@ -1,4 +1,41 @@
-// The stacks of a repo: the one place that knows where they live.
+// The stacks of a repo: the one place that knows where they live (§ 2 of the
+// stacks decisions), which `plx doctor`, `plx-ci` and `plx deploy` all read
+// through `loadStacks` and never look for a compose file themselves.
+//
+// A stack is one compose file of zero or more apps and other services, the
+// unit of deployment. A repo holds one stack at `stack/compose.yaml`, which
+// has the repo's name, or several at `stacks/<name>/compose.yaml`, each named
+// after its directory. No compose file of a stack lives at the repo's root or
+// inside an app. A stack's directory may hold `compose.dev.yaml`, which is
+// reported (`dev`) and never read, and a `PLEXUS.md`, whose frontmatter is
+// returned as `marker`. An app is a directory under `apps/` that holds a
+// `Dockerfile`.
+//
+// The repo's name is the name of the directory at `root`, as `plx update`
+// names a repo, unless the caller gives one; there is no second source, so a
+// checkout in a directory of another name passes its own.
+//
+// A compose file names the image of each app as `<registry>/<app>:${PLEXUS_TAG}`
+// (TAG_VARIABLE). That image name is the whole mapping from a service to its
+// app: `apps` lists the services whose image has the tag variable and names an
+// app of the repo, `pinned` those whose image does not have it. The repo's
+// registry prefixes are the paths before the last segment of every image with
+// the tag variable in any of its compose files; no environment variable or
+// other file is read for it.
+//
+// What the loader reports as a problem, and never throws:
+//   both-layouts          `stack/` and `stacks/` are both present
+//   lone-stack-directory  exactly one directory under `stacks/`
+//   no-compose            a stack directory without `compose.yaml`
+//   bad-name              a stack name that is no Compose project name
+//                         (lowercase letters, digits, `-` and `_`, starting
+//                         with a letter or digit)
+//   bad-compose           a `compose.yaml` that is not YAML compose can read
+//   unused-app            an app that no stack uses
+//   unknown-app           a service, however tagged, whose image is in a
+//                         registry prefix of the repo and names no app
+// Both layouts are read when both are present, and a directory without a
+// compose file is still a stack, so that every problem is found in one run.
 import { basename, join, relative, resolve } from 'node:path';
 import { type Compose, parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
