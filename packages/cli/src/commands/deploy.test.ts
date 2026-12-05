@@ -353,11 +353,18 @@ test('without --environment the environment follows the branch; where it follows
   assert.equal(summary(err).length, 3);
 });
 
-test('plx deploy needs the inventory the records are read from', async () => {
+test('plx deploy needs the inventory the records are read from, and says what to pass: the operations repo’s, or its own', async () => {
   const f = fixture();
   await assert.rejects(
     plx(['deploy', '-e', 'staging', '-C', f.repo], f.fake),
-    (e: unknown) => e instanceof UsageError && /--inventory/.test(e.message),
+    (e: unknown) =>
+      e instanceof UsageError && e.message.includes('--inventory <the operations repo’s checkout>/inventory'),
+  );
+  const ops = join(f.root, 'operations');
+  put(ops, { 'PLEXUS.md': '---\ntemplates: [repo-operations]\n---\n', ...stack('docs', DOCS_COMPOSE) });
+  await assert.rejects(
+    plx(['deploy', '-e', 'staging', '-C', ops], f.fake),
+    (e: unknown) => e instanceof UsageError && e.message.includes('--inventory inventory, this operations repo’s own'),
   );
   await assert.rejects(
     plx(['deploy', '-e', 'staging', '--inventory', join(f.root, 'nowhere'), '-C', f.repo], f.fake),
@@ -433,7 +440,7 @@ test('an app image that does not resolve refuses the whole run before any host i
   assert.equal(existsSync(join(f.fake, 'ansible.log')), false, 'no playbook ran');
 });
 
-test('a repo whose stack/ its root marker does not name is refused, naming the key to set; with it the stack has the repo’s name', async () => {
+test('a repo whose stack/ its root marker does not name is refused, naming the key to set once; with it the stack has the repo’s name', async () => {
   const f = fixture();
   const one = join(f.root, 'one');
   put(one, {
@@ -445,7 +452,10 @@ test('a repo whose stack/ its root marker does not name is refused, naming the k
   const args = ['deploy', '-e', 'staging', '--inventory', f.inv, '--commit', SHA, '-C', one];
   await assert.rejects(
     plx(args, f.fake),
-    (e: unknown) => e instanceof UsageError && /stack\//.test(e.message) && /`repo: <the repo’s name>`/.test(e.message),
+    (e: unknown) =>
+      e instanceof UsageError &&
+      e.message.split('set `repo` in the root PLEXUS.md to the repo').length === 2 &&
+      !/frontmatter/.test(e.message),
   );
   assert.equal(existsSync(join(f.fake, 'ansible.log')), false);
   put(one, { 'PLEXUS.md': '---\ntemplates: [repo-turbo]\nrepo: shop\n---\n' });
