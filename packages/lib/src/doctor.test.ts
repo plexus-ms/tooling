@@ -85,6 +85,7 @@ const stacksOf = (over: Partial<RepoStacks> = {}): RepoStacks => ({
   root: '/r',
   name: 'shop',
   apps: ['shop'],
+  prefixes: ['ghcr.io/acme'],
   stacks: [loaded()],
   problems: [],
   ...over,
@@ -153,6 +154,7 @@ const stack = (profile: string | undefined, over: Partial<StackFacts> = {}, devi
     compose,
     apps: running(compose),
     repoApps: ['shop'],
+    registries: ['ghcr.io/acme'],
     problems: [],
     packageJsons: { shop: { packageJson: { scripts: { seed: 'tsx seed.ts' } } } },
     ...over,
@@ -478,6 +480,15 @@ test('PLX-Stack/NoCommittedValues: every tracked .env is a finding of the repo, 
   );
   assert.deepEqual(findings(repo({ tracked: ['.env'], stacks: stacksOf({ stacks: [] }) })), [], 'a repo with no stack');
   assert.deepEqual(findings(app({ repo: repo({ tracked }) })), [], 'never reported on an app');
+  const unnamed = repo({
+    tracked: ['stack/.env'],
+    stacks: stacksOf({ stacks: [], problems: [{ code: 'no-repo-name', message: 'x' }] }),
+  });
+  assert.deepEqual(
+    named(unnamed, 'PLX-Stack/NoCommittedValues').map((f) => f.problem),
+    ['the source repo tracks `stack/.env`'],
+    'a stack that cannot be named is a stack',
+  );
 });
 
 test('mise could not list the tasks: PLX-Repo/Verbs says why, once', () => {
@@ -948,7 +959,7 @@ test('PLX-Stack/ImageRef: an app image is registry/owner/app with the tag variab
     'service `s0`: image `postgres:${PG_VERSION}` holds interpolation; an image of no app is pinned literally',
     'service `s1`: image `ghcr.io/other/tool:${TAG:-1}` holds interpolation; an image of no app is pinned literally',
   ]);
-  assert.deepEqual(imaged(undefined), ['service `s0` names no image: a stack runs images, it builds none']);
+  assert.deepEqual(imaged(undefined), [], 'a service that builds and names no image is not checked');
 });
 
 test("PLX-Stack/ImageRef: an image the loader finds to name no app is a finding with the loader's words", () => {
@@ -1546,7 +1557,7 @@ test('the marker checks are skipped in a repo that still tracks a copier answers
 test('doctor reads the plx pin and the tracked markers, and fails the repo for each marker finding', async () => {
   const tree = ws();
   const web = tree.web as Tree;
-  web['PLEXUS.md'] = '---\nversion: 0.130.0\ntemplates: [repo-turbo]\ntenant: plexus\nrepo: web\n---\n';
+  web['PLEXUS.md'] = '---\nversion: 0.130.0\ntemplates: [repo-turbo]\ntenant: acme\nrepo: web\n---\n';
   web['mise.toml'] = '[tools]\n"npm:@plexus-ms/cli" = "0.131.0"\n';
   const site = (web.apps as Tree).site as Tree;
   site['PLEXUS.md'] = '---\nprofile: stateless\nversion: 0.131.0\n---\n';
@@ -1657,6 +1668,172 @@ test('doctor reads which tracked files hold a conflict marker, and fails the rep
       ['stack', []],
     ],
   );
+});
+
+// --- through the public entry point: the layout, the images, the markers ------------------
+
+/** The `web` repo of the workspace with `change` applied to its tree, examined from its root; its stack and repo findings. */
+async function webReport(change: (web: Tree) => void, tracked: string[] = []) {
+  const tree = ws();
+  change(webOf(tree));
+  const report = await doctorOver(tree, '/ws/web', ALL_TASKS, {
+    '/ws/web': ['PLEXUS.md', 'stack/PLEXUS.md', 'stack/compose.yaml', 'apps/site/PLEXUS.md', ...tracked],
+  });
+  const of = (path: string) => report.units.find((u) => u.path === path)?.findings ?? [];
+  return {
+    report,
+    of,
+    text: (path: string, name?: string) =>
+      of(path)
+        .filter((f) => !name || f.requirement === name)
+        .map((f) => f.problem),
+  };
+}
+
+const withStack = (web: Tree, files: Tree) => {
+  web.stack = { ...(web.stack as Tree), ...files };
+};
+const SITE_SERVICES = `    env_file: [{ path: .env, required: false }, { path: .env.secret, required: false }]
+    labels: { plexus.tenant: t }
+`;
+const compose = (...services: string[]) => `services:\n${services.join('')}`;
+const SITE_WEB = `  web:\n    image: ghcr.io/acme/site:\${PLEXUS_TAG:?set}\n${SITE_SERVICES}    ports: ["127.0.0.1:\${PLEXUS_LOOPBACK_PORT:?set}:3000"]\n    healthcheck: { test: [CMD, "true"] }\n`;
+const STATEFUL_STACK = '---\nprofile: stateful\n---\n';
+const SITE_MIGRATE = `  migrate:\n    image: ghcr.io/acme/site:\${PLEXUS_TAG:?set}\n    profiles: [migrate]\n${SITE_SERVICES}`;
+
+test('PLX-Stack/Layout: a compose file of any of the four names at the root or at any depth under an app, none in node_modules or a dot directory', async () => {
+  const { text } = await webReport((web) => {
+    web['compose.yaml'] = 'services: {}\n';
+    web['docker-compose.yml'] = 'services: {}\n';
+    web['compose.dev.yaml'] = 'services: {}\n';
+    const site = (web.apps as Tree).site as Tree;
+    site['compose.yaml'] = 'services: {}\n';
+    site['docker-compose.yml'] = 'services: {}\n';
+    site.docker = { 'compose.yaml': 'services: {}\n', Dockerfile: 'FROM node' };
+    site.deploy = { 'compose.yml': 'services: {}\n', 'docker-compose.yaml': 'services: {}\n' };
+    site.node_modules = { dep: { 'compose.yaml': 'services: {}\n' } };
+    site['.cache'] = { 'compose.yaml': 'services: {}\n' };
+  }, []);
+  const where = (file: string) => (file.includes('/') ? 'inside an app' : "at the repo's root");
+  const files = [
+    'apps/site/compose.yaml',
+    'apps/site/deploy/compose.yml',
+    'apps/site/deploy/docker-compose.yaml',
+    'apps/site/docker-compose.yml',
+    'apps/site/docker/compose.yaml',
+    'compose.yaml',
+    'docker-compose.yml',
+  ];
+  assert.deepEqual(
+    text('.', 'PLX-Stack/Layout'),
+    files.map(
+      (f) =>
+        `\`${f}\` is a compose file ${where(f)}; a stack's compose file is stack/compose.yaml or stacks/<stack>/compose.yaml`,
+    ),
+  );
+});
+
+test('PLX-Stack/ImageRef: a third party image that shares an app’s name is no app’s; a pinned image in the registry of the repo is', async () => {
+  const { text } = await webReport((web) => {
+    withStack(web, {
+      'compose.yaml': compose(
+        SITE_WEB,
+        `  cache:\n    image: docker.io/library/site:8\n    labels: { plexus.tenant: t }\n`,
+      ),
+    });
+  });
+  assert.deepEqual(text('stack', 'PLX-Stack/ImageRef'), []);
+  const pinned = await webReport((web) => {
+    withStack(web, {
+      'compose.yaml': compose(SITE_WEB, `  old:\n    image: ghcr.io/acme/site:1.0\n    labels: { plexus.tenant: t }\n`),
+    });
+  });
+  assert.deepEqual(pinned.text('stack', 'PLX-Stack/ImageRef'), [
+    'service `old`: image `ghcr.io/acme/site:1.0` names the app `site` and is not tagged `${PLEXUS_TAG}`',
+  ]);
+});
+
+test('PLX-Stack/ImageRef: an app’s image has a registry and an owner', async () => {
+  const run = async (image: string) =>
+    (
+      await webReport((web) => withStack(web, { 'compose.yaml': SITE_WEB.replace('ghcr.io/acme/site:', `${image}:`) }))
+    ).text('stack', 'PLX-Stack/ImageRef');
+  assert.deepEqual(await run('ghcr.io/acme/site'), []);
+  for (const bad of ['site', 'ghcr.io/site'])
+    assert.deepEqual(await run(bad), [
+      `service \`web\` runs \`${bad}:\${PLEXUS_TAG:?set}\`, not \`<registry>/<owner>/site:\${PLEXUS_TAG}\``,
+    ]);
+});
+
+test('PLX-Stack/Marker: a stack with no PLEXUS.md, and one whose frontmatter is broken, fail it alone', async () => {
+  const missing = await webReport((web) => delete (web.stack as Tree)['PLEXUS.md']);
+  assert.deepEqual(missing.of('stack'), [{ requirement: 'PLX-Stack/Marker', problem: 'no PLEXUS.md' }]);
+  const broken = await webReport((web) => withStack(web, { 'PLEXUS.md': '---\na: [\n---\n' }));
+  const found = broken.of('stack');
+  assert.equal(found.length, 1);
+  assert.equal(found[0]?.requirement, 'PLX-Stack/Marker');
+  assert.match(found[0]?.problem ?? '', /^PLEXUS\.md: /);
+});
+
+test('PLX-Stack/Stateless/NoState: a migrate service alone fails it, and so does a backup label alone', async () => {
+  const migrate = await webReport((web) => withStack(web, { 'compose.yaml': compose(SITE_WEB, SITE_MIGRATE) }));
+  assert.deepEqual(migrate.text('stack', 'PLX-Stack/Stateless/NoState'), [
+    'a stateless stack declares a `migrate` service',
+  ]);
+  const label = await webReport((web) =>
+    withStack(web, {
+      'compose.yaml': compose(
+        SITE_WEB,
+        '  db:\n    image: postgres:18\n    labels: { plexus.tenant: t, plexus.backup: postgres }\n',
+      ),
+    }),
+  );
+  assert.deepEqual(label.text('stack', 'PLX-Stack/Stateless/NoState'), [
+    'service `db` of a stateless stack carries a `plexus.backup` label',
+  ]);
+});
+
+test('PLX-Stack/Stateful/Seed: the package.json of the app whose image migrate runs', async () => {
+  const seeded = async (manifest: string | undefined) =>
+    (
+      await webReport((web) => {
+        withStack(web, { 'PLEXUS.md': STATEFUL_STACK, 'compose.yaml': compose(SITE_WEB, SITE_MIGRATE) });
+        const site = (web.apps as Tree).site as Tree;
+        if (manifest === undefined) delete site['package.json'];
+        else site['package.json'] = manifest;
+      })
+    ).text('stack', 'PLX-Stack/Stateful/Seed');
+  assert.deepEqual(await seeded('{"scripts":{"seed":"tsx seed.ts"}}'), []);
+  assert.deepEqual(await seeded('{"scripts":{}}'), ['apps/site/package.json has no `seed` script']);
+  assert.deepEqual(await seeded('not json'), ['apps/site/package.json is not JSON']);
+  assert.deepEqual(await seeded(undefined), []);
+});
+
+test('two stacks: what is wrong with one is reported on it and not on the other', async () => {
+  const { of } = await webReport((web) => {
+    delete web.stack;
+    const good = { 'PLEXUS.md': '---\nprofile: stateless\n---\n', 'compose.yaml': compose(SITE_WEB) };
+    web.stacks = {
+      a: good,
+      b: {
+        ...good,
+        'compose.yaml':
+          compose(SITE_WEB.replace('labels: { plexus.tenant: t }', 'labels: {}')) +
+          '  ghost:\n    image: ghcr.io/acme/ghost:${PLEXUS_TAG}\n',
+      },
+    };
+  });
+  assert.deepEqual(of('stacks/a'), []);
+  assert.deepEqual(
+    of('stacks/b').map((f) => f.requirement),
+    ['PLX-Stack/ImageRef', 'PLX-Stack/TenantLabel'],
+  );
+});
+
+test('PLX-Stack/NoCommittedValues: a tracked .env is reported beside a repo name that is missing', async () => {
+  const { text } = await webReport((web) => (web['PLEXUS.md'] = MARKER), ['stack/.env']);
+  assert.deepEqual(text('.', 'PLX-Stack/NoCommittedValues'), ['the source repo tracks `stack/.env`']);
+  assert.equal(text('.').includes(NO_NAME), true);
 });
 
 // --- the repo's name ----------------------------------------------------------------------

@@ -56,6 +56,39 @@ test('a repo with stack/ and no `repo` key in its root marker has a problem, no 
   }
 });
 
+test('a `repo` key that is there and is no name is said to be no name, not to be missing', async () => {
+  for (const key of ['""', '42', '[a]', '{}']) {
+    const repo = await load({ stack: { 'compose.yaml': compose('postgres:16') } }, `---\nrepo: ${key}\n---\n`);
+    assert.deepEqual(codes(repo), ['no-repo-name'], key);
+    assert.match(repo.problems[0]?.message ?? '', /`repo` key of the root PLEXUS\.md is not a name/, key);
+  }
+  const absent = await load({ stack: { 'compose.yaml': compose('postgres:16') } }, null);
+  assert.match(absent.problems[0]?.message ?? '', /has no `repo` key/);
+});
+
+test('the registry prefixes of the repo are those of the images that carry the tag variable, in every stack', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile },
+    stacks: {
+      a: {
+        'compose.yaml':
+          'services:\n  w:\n    image: ghcr.io/acme/shop:${PLEXUS_TAG}\n  r:\n    image: docker.io/library/redis:8\n',
+      },
+      b: { 'compose.yaml': 'services:\n  w:\n    image: ghcr.io/other/shop:${PLEXUS_TAG:?set}\n' },
+    },
+  });
+  assert.deepEqual(repo.prefixes, ['ghcr.io/acme', 'ghcr.io/other']);
+  assert.deepEqual((await load({ packages: {} })).prefixes, []);
+});
+
+test('an app that no stack uses is named in its problem', async () => {
+  const repo = await load({ apps: { shop: dockerfile, mailer: dockerfile }, stack: { 'compose.yaml': compose() } });
+  assert.deepEqual(
+    repo.problems.map((p) => [p.code, p.app]),
+    [['unused-app', 'mailer']],
+  );
+});
+
 test('stacks of a repo with stack/ and stacks/ are still read where stack/ cannot be named', async () => {
   const repo = await load(
     {
