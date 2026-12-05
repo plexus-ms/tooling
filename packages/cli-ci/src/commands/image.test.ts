@@ -328,6 +328,24 @@ test('it runs at the checkout’s root alone: in an app’s directory or elsewhe
   assert.deepEqual(fake.dryRuns(), []);
 });
 
+test('an app that is no workspace package with a name and a build script is refused, named, before anything is asked or made', () => {
+  for (const [what, manifest] of [
+    ['no package.json', undefined],
+    ['no name', JSON.stringify({ scripts: { build: 'make' } })],
+    ['no build script', JSON.stringify({ name: '@acme/shop', scripts: { dev: 'make dev' } })],
+  ] as const) {
+    const { root } = checkout();
+    write(join(root, 'apps/shop/Dockerfile'), 'FROM scratch\n');
+    if (manifest) write(join(root, 'apps/shop/package.json'), manifest);
+    const fake = fakes(root, { holds: BOTH });
+    const ran = plxCi(root, ['image'], fake.bin, ENV);
+    assert.equal(ran.status, 2, `${what}: ${ran.stderr}`);
+    assert.match(ran.stderr, /apps\/shop.*apps\/shop\/package\.json with a name and a build script/, what);
+    assert.deepEqual(fake.calls(), [], what);
+    assert.deepEqual(fake.dryRuns(), [], what);
+  }
+});
+
 test('outside a checkout it is a usage error', () => {
   const base = mkdtempSync(join(tmpdir(), 'plx-ci-image-'));
   dirs.push(base);
