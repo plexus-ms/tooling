@@ -63,6 +63,7 @@ RUN echo "$VERSION" > /version'
 worker_dockerfile='FROM busybox:1.37
 LABEL org.opencontainers.image.title=worker'
 web_v1=$(image web:v1 "$web_dockerfile" --build-arg VERSION=v1)
+web_v2=$(image web:v2 "$web_dockerfile" --build-arg VERSION=v2)
 worker=$(image worker:v1 "$worker_dockerfile")
 
 # compose <web image> [migrate's shell command]: the stack's rendered compose
@@ -128,4 +129,16 @@ deploy staging "$work/v1.yaml"
 [ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$run-shop-staging" --filter label=com.docker.compose.service=migrate)" ] ||
   fail "migrate left a container"
 cmp -s "$work/v1.yaml" "$stacks/$run-shop-staging/compose.yaml" || fail "compose.yaml is not the file deployed"
+echo "✓ $case"
+
+case='a deploy that changes one image'
+compose "$web_v2" >"$work/v2.yaml"
+web=$(container staging web) worker=$(container staging worker)
+deploy staging "$work/v2.yaml"
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-shop-staging: deployed" ] || fail "last line: $line"
+[ "$(image_of staging web)" = "$web_v2" ] || fail "web does not run $web_v2"
+[ "$(container staging web)" != "$web" ] || fail "web was not re-created"
+[ "$(container staging worker)" = "$worker" ] || fail "worker was re-created"
+cmp -s "$work/v1.yaml" "$stacks/$run-shop-staging/compose.yaml.prev" || fail "compose.yaml.prev is not the file deployed before"
 echo "✓ $case"
