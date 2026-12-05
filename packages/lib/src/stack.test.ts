@@ -85,7 +85,7 @@ test('the images are under ghcr.io/<tenant> unless the stack is born with the pr
   assert.equal(shop.image, `${prefix}/shop:\${PLEXUS_TAG:?set by the deploy}`);
   assert.equal(migrate.image, shop.image);
   const head = textOf(result, 'compose.yaml').split('\n').slice(0, 2).join(' ');
-  assert.match(head, /ghcr\.io\/<tenant>/);
+  assert.match(head, /under ghcr\.io\/acme-forge,/);
   assert.match(head, /where the repo's pipeline pushes/);
   assert.match(head, /organisation that owns the repo/);
 });

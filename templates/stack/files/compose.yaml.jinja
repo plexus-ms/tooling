@@ -1,12 +1,12 @@
-# Generated from plexus-ms/tooling, templates/stack, once: the stack's own from then on, which no update touches.
-# Every service of the stack, in all its environments (PLX-Stack); an app's healthcheck asks app-nextjs's /healthz.
+# Generated from plexus-ms/tooling, templates/stack, once: every service of the stack (PLX-Stack), its own from then on.
+# Its images are under {{ image_prefix }}, where the repo's pipeline pushes: the forge organisation that owns the repo.
 {%- set names = apps.split(',') | map('trim') | reject('equalto', '') | list %}
 services:{% if not names %} {}{% endif %}
 {%- for app in names %}
 {%- if not loop.first %}
 {% endif %}
   {{ app }}:
-    image: ghcr.io/{{ tenant }}/{{ app }}:${PLEXUS_TAG:?set by the deploy}
+    image: {{ image_prefix }}/{{ app }}:${PLEXUS_TAG:?set by the deploy}
     restart: unless-stopped
     environment:
       NODE_ENV: production
@@ -20,6 +20,9 @@ services:{% if not names %} {}{% endif %}
 {%- endif %}
     labels:
       plexus.tenant: {{ tenant }}
+{%- if loop.first %}
+    # The /healthz of app-nextjs; an app of another kind names its own.
+{%- endif %}
     healthcheck:
       test:
         - CMD
@@ -35,7 +38,7 @@ services:{% if not names %} {}{% endif %}
 {%- if profile == "stateful" and names %}
 
   migrate:
-    image: ghcr.io/{{ tenant }}/{{ names[0] }}:${PLEXUS_TAG:?set by the deploy}
+    image: {{ image_prefix }}/{{ names[0] }}:${PLEXUS_TAG:?set by the deploy}
     profiles: ["migrate"]
     # npm, not pnpm: the image holds node and the directory the app's build leaves, and nothing else.
     entrypoint: ["npm", "run", "migrate"]

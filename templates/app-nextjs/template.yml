@@ -7,10 +7,18 @@ questions:
     type: str
     help: "App name (for package.json)"
 
+  # True by default where the marker still answers the app's profile from before the stacks as stateful, so that an
+  # update keeps the scripts of an app that had them.
   migrates:
     type: bool
     help: "Does the app carry its stack's migration, as the app whose image the migrate service of a stateful stack runs (§ 9 PLX-Stack)? Adds the scripts migrate and seed to write; the profile is the stack's"
-    default: false
+    default: "{{ profile == 'stateful' }}"
+
+# The profile an app's marker answered before it moved to the stack's, where it still does; read for the default of
+# migrates alone.
+reads:
+  profile:
+    default: ""
 
 policies:
   # The app's source and its marker are rendered at birth only: an update would fight what the author

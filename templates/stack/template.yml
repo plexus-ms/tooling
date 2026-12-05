@@ -31,6 +31,20 @@ questions:
       length != names | length %}x{% endif %}{% endif %}{% endset %}{% if bad %}App names, comma-separated, each
       lowercase letters, digits, ., _ and -, from and to a letter or digit, none twice; or empty{% endif %}
 
+  # Where the stack's images are, given at birth only as `apps` is: the registry and the forge organisation that owns
+  # the repo, to which its pipeline pushes. Lowercase letters, digits, `.`, `_`, `-` and `:`, in parts parted by `/`,
+  # two or more, none empty.
+  image_prefix:
+    type: str
+    help: "Where the repo's pipeline pushes the images of its apps, the registry and the forge organisation that owns the repo, as in ghcr.io/acme: each app's image is <image_prefix>/<app>; read at birth only"
+    default: "ghcr.io/{{ tenant }}"
+    when: false
+    validator: >-
+      {% set parts = image_prefix.split('/') %}{% set bad %}{% if parts | length < 2 %}x{% endif %}{% for part in parts
+      %}{% if part == '' %}x{% endif %}{% for c in part %}{% if c not in 'abcdefghijklmnopqrstuvwxyz0123456789._-:'
+      %}x{% endif %}{% endfor %}{% endfor %}{% endset %}{% if bad %}A registry and the path below it, as in
+      ghcr.io/acme: lowercase letters, digits, ., _, - and :, in two or more parts parted by /{% endif %}
+
 policies:
   # Both files are the stack's own from birth and never re-synced: the services of the compose file are the
   # person's, the marker's body is the stack's prose, and its frontmatter is plx's.
