@@ -1,6 +1,6 @@
-// The stacks of a repo: the one place that knows where they live (§ 2 of the
-// stacks decisions), which `plx doctor`, `plx-ci` and `plx deploy` all read
-// through `loadStacks` and never look for a compose file themselves.
+// The stacks of a repo: the one place that knows where they live. `plx doctor`,
+// `plx-ci` and `plx deploy` all read them through `loadStacks` and never look
+// for a compose file themselves.
 //
 // A stack is one compose file of zero or more apps and other services, the
 // unit of deployment. A repo holds one stack at `stack/compose.yaml`, which
@@ -41,7 +41,7 @@ import { type Compose, parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
 import { MARKER_FILE, splitFrontmatter } from './marker.ts';
 
-/** The one tag variable of a compose file's own images (§ 2.7). */
+/** The one tag variable of a compose file's own images. */
 export const TAG_VARIABLE = '${PLEXUS_TAG}';
 
 /** A service that runs an image of one of the repo's apps. */
