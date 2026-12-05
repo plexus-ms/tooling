@@ -7,11 +7,15 @@
 //      apps/<app>/Dockerfile, as the stack loader of @plexus-ms/lib finds
 //      them. Each must be a workspace package, apps/<app>/package.json with a
 //      name and a `build` script, whose build output git ignores; an app with
-//      no such package is refused, named, before anything is asked or made.
+//      no such package is refused, named, before where the images live is
+//      asked, and before anything is run or made.
 //   2. the hashes: Turbo's hash of each app's build task, from one dry run
-//      for every app (`turbo run build --dry=json --filter=<package>...`, the
-//      Turbo on the PATH, the repo's own, asking no remote cache), never from
-//      a file the build writes. It is the hash the build ran with, on a miss
+//      for every app (`turbo run build --dry=json`, one `--filter=<name>` for
+//      each app's package and nothing else: neither its dependencies nor its
+//      dependents, since Turbo folds the hashes of the tasks a build depends
+//      on into its own, and no other package's hash is read; the Turbo on the
+//      PATH, the repo's own, asking no remote cache), never from a file the
+//      build writes. It is the hash the build ran with, on a miss
 //      and on a hit, where two things hold. The dry run sees every variable
 //      the build's hash reads (the `env` of its turbo.json, the root's
 //      `globalEnv`) as the build saw it, so it runs where the build ran: in
@@ -146,9 +150,9 @@ export async function images(ctx: Context, root: string, options: ImageOptions):
     ctx.say('image: no app found; an app has its Dockerfile at apps/<app>/Dockerfile');
     return [];
   }
-  const prefix = options.prefix();
   const packages = new Map<string, string>();
   for (const app of apps) packages.set(app, await packageOf(ctx, root, app));
+  const prefix = options.prefix();
   const hashes = await buildHashes(ctx, root, [...packages.values()]);
   const commit = (await ctx.read('git', ['rev-parse', 'HEAD'], { cwd: root })).trim();
   const plans: Plan[] = [];
