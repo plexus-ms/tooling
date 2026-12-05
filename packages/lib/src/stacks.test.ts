@@ -55,3 +55,53 @@ test('a repo with neither layout has no stacks and no problem', async () => {
   assert.deepEqual(repo.stacks, []);
   assert.deepEqual(repo.problems, []);
 });
+
+const codes = (repo: { problems: { code: string }[] }) => repo.problems.map((p) => p.code);
+
+test('stack/ together with stacks/ is a problem, reported without throwing; both layouts are still read', async () => {
+  const repo = await load({
+    stack: { 'compose.yaml': compose() },
+    stacks: { a: { 'compose.yaml': compose() }, b: { 'compose.yaml': compose() } },
+  });
+  assert.deepEqual(codes(repo), ['both-layouts']);
+  assert.equal(repo.stacks.length, 3);
+});
+
+test('exactly one directory under stacks/ is a problem; none and two are not', async () => {
+  const lone = await load({ stacks: { a: { 'compose.yaml': compose() } } });
+  assert.deepEqual(codes(lone), ['lone-stack-directory']);
+  assert.match(lone.problems[0]?.message ?? '', /stacks\/a/);
+  assert.deepEqual(codes(await load({ stacks: {} })), []);
+  const files = await load({ stacks: { 'README.md': 'x' } });
+  assert.deepEqual(codes(files), []);
+});
+
+test('a stack directory without compose.yaml is a problem naming the stack', async () => {
+  const repo = await load({ stacks: { a: { 'compose.yaml': compose() }, b: { 'PLEXUS.md': marker() } } });
+  assert.deepEqual(codes(repo), ['no-compose']);
+  assert.match(repo.problems[0]?.message ?? '', /stacks\/b/);
+  assert.equal(repo.problems[0]?.stack, 'b');
+  assert.deepEqual(
+    repo.stacks.map((s) => s.name),
+    ['a', 'b'],
+  );
+});
+
+test('a stack name that is not a Compose project name is a problem', async () => {
+  const names = ['Upper', '-lead', 'has space', 'dot.ed', '_x'];
+  for (const bad of names) {
+    const repo = await load({ stacks: { [bad]: { 'compose.yaml': compose() }, ok: { 'compose.yaml': compose() } } });
+    assert.deepEqual(codes(repo), ['bad-name'], bad);
+    assert.equal(repo.problems[0]?.stack, bad);
+  }
+  assert.deepEqual(
+    codes(
+      await load({ stacks: { 'a-1_b': {}, c2: {} } }).then((r) => ({
+        problems: r.problems.filter((p) => p.code === 'bad-name'),
+      })),
+    ),
+    [],
+  );
+  const repo = await load({ stack: { 'compose.yaml': compose() } }, 'Not Valid');
+  assert.deepEqual(codes(repo), ['bad-name']);
+});
