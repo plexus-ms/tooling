@@ -14,8 +14,15 @@
 //      index), and nothing is built.
 //   4. the build, where it does not: build.ts, pushing both tags.
 //
-// Two modes, by what the app's Dockerfile is; the app's `publish` script
-// names its mode by how it calls the helper:
+// An app is a directory under apps/ with a Dockerfile at apps/<app>/Dockerfile,
+// as the stack loader of @plexus-ms/lib finds them; `images` makes the image of
+// every app of a checkout, so that after it `<prefix>/<app>:<commit>` resolves
+// for each, an unchanged one by a tag added to the image its build hash has,
+// a changed one by a build, pushed once under build-<hash> and the commit.
+//
+// Two modes, by what the app's Dockerfile is; an app's `publish` script
+// names its mode by how it calls the helper, and `images` takes the first
+// where the build left .next/standalone, the second otherwise:
 //
 //   output   (default) an app from app-nextjs, whose Dockerfile copies the
 //            directory its build left, .next/standalone; the build ID is read
@@ -33,7 +40,7 @@
 // and that the image was tested follows from the order of the job's steps.
 import { basename, dirname, join } from 'node:path';
 import type { Context } from '@plexus-ms/lib';
-import { imageRef, run, UsageError } from '@plexus-ms/lib';
+import { imageRef, loadStacks, run, UsageError } from '@plexus-ms/lib';
 import { build, type ImageContext } from './build.ts';
 import { imageDigest } from './registry.ts';
 
@@ -82,11 +89,18 @@ async function hashOf(ctx: Context, dir: string, app: string, context: ImageCont
   return id;
 }
 
+/** Whether `dir` is `apps/<app>` of a checkout. */
+export const isAppDirectory = (dir: string): boolean => basename(dirname(dir)) === 'apps';
+
 export async function image(ctx: Context, options: ImageOptions): Promise<Image> {
   const { dir, context, prefix } = options;
   const app = basename(dir);
-  if (basename(dirname(dir)) !== 'apps')
+  if (!isAppDirectory(dir))
     throw new UsageError(`${dir} is no app's directory: run plx-ci image in apps/<app> of a checkout`);
+  // The loader says what an app is, so a Dockerfile elsewhere, as in the old
+  // apps/<app>/docker/, makes none.
+  if (!(await loadStacks(ctx, dirname(dirname(dir)))).apps.includes(app))
+    throw new UsageError(`${app} is no app: an app has its Dockerfile at apps/${app}/Dockerfile`);
   const hash = await hashOf(ctx, dir, app, context);
   const commit = (await ctx.read('git', ['rev-parse', 'HEAD'], { cwd: dir })).trim();
   const target = imageRef(prefix, app, `build-${hash}`);
@@ -116,4 +130,32 @@ export async function image(ctx: Context, options: ImageOptions): Promise<Image>
     buildkit: options.buildkit,
   });
   return { app, image: ref, built: true, tags, ...(built.digest ? { digest: built.digest } : {}) };
+}
+
+/**
+ * The image of every app of the checkout at `root`, the apps the stack loader
+ * finds, one after the other, in its order; each is made as `image` makes it,
+ * so that after the run `<prefix>/<app>:<commit>` resolves for every app,
+ * changed or not. An app's context is `output` where its build left
+ * .next/standalone, else `pruned`. A repo with no app does nothing, and says so.
+ */
+export async function images(
+  ctx: Context,
+  root: string,
+  options: Omit<ImageOptions, 'dir' | 'context'>,
+): Promise<Image[]> {
+  const { apps } = await loadStacks(ctx, root);
+  if (apps.length === 0) ctx.say('image: no app found; an app has its Dockerfile at apps/<app>/Dockerfile');
+  const made: Image[] = [];
+  for (const app of apps) {
+    const dir = join(root, 'apps', app);
+    let standalone = true;
+    try {
+      await ctx.readFile(join(dir, '.next', 'standalone', 'apps', app, '.next', 'BUILD_ID'));
+    } catch {
+      standalone = false;
+    }
+    made.push(await image(ctx, { ...options, dir, context: standalone ? 'output' : 'pruned' }));
+  }
+  return made;
 }

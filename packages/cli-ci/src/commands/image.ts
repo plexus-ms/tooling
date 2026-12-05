@@ -4,7 +4,9 @@
 // under both (core/image.ts says how). What an app's `publish` script runs,
 // after its build: `plx-ci image` for an app from app-nextjs, whose image
 // copies the build output; `plx-ci image --pruned` for an app whose own
-// Dockerfile builds it from a pruned context. Needs git, and Docker's client
+// Dockerfile builds it from a pruned context. In the checkout's root it makes
+// the image of every app, which is how every app has the commit's tag,
+// changed or not; --pruned is for one app and is refused there. Needs git, and Docker's client
 // with buildx logged in to the registry (DOCKER_CONFIG, else ~/.docker). From
 // the environment: IMAGE_PREFIX, where the images live (default
 // ghcr.io/<owner of GITHUB_REPOSITORY>); BUILDKIT_HOST, the BuildKit service
@@ -17,9 +19,10 @@
 //
 //   "publish": "plx-ci image"
 
-import { imagePrefix } from '@plexus-ms/lib';
+import { realpathSync } from 'node:fs';
+import { imagePrefix, UsageError } from '@plexus-ms/lib';
 import type { Command } from 'commander';
-import { image } from '../core/image.ts';
+import { type Image, image, images, isAppDirectory } from '../core/image.ts';
 import { contextOf } from '../program.ts';
 
 export function register(program: Command): void {
@@ -32,15 +35,26 @@ export function register(program: Command): void {
     .action(async (opts: { pruned?: boolean }, command: Command) => {
       const ctx = contextOf(command);
       const env = process.env;
-      const result = await image(ctx, {
-        dir: process.cwd(),
-        context: opts.pruned ? 'pruned' : 'output',
+      const cwd = process.cwd();
+      const shared = {
         prefix: imagePrefix(env),
         machine: `${process.platform}-${process.arch}`,
         encryptionKey: env.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY || undefined,
         npmrc: env.NPM_CONFIG_USERCONFIG || undefined,
         buildkit: env.BUILDKIT_HOST || undefined,
-      });
-      ctx.result(result, (r) => `${r.image}${r.built ? ` (built, ${r.digest ?? 'no digest'})` : ' (tagged)'}`);
+      };
+      const line = (r: Image) => `${r.image}${r.built ? ` (built, ${r.digest ?? 'no digest'})` : ' (tagged)'}`;
+      if (isAppDirectory(cwd)) {
+        const result = await image(ctx, { ...shared, dir: cwd, context: opts.pruned ? 'pruned' : 'output' });
+        ctx.result(result, line);
+        return;
+      }
+      const top = (await ctx.read('git', ['rev-parse', '--show-toplevel'], { cwd }).catch(() => '')).trim();
+      if (!top || realpathSync(top) !== realpathSync(cwd))
+        throw new UsageError(
+          `${cwd} is neither an app's directory nor a checkout's root: run plx-ci image in apps/<app> or in the root`,
+        );
+      if (opts.pruned) throw new UsageError('--pruned names one app’s mode: run plx-ci image --pruned in apps/<app>');
+      ctx.result(await images(ctx, cwd, shared), (all) => all.map(line).join('\n'));
     });
 }
