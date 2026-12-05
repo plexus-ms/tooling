@@ -50,7 +50,14 @@ export interface RepoStacks {
   problems: StackProblem[];
 }
 
-export type StackProblemCode = 'both-layouts' | 'lone-stack-directory' | 'no-compose' | 'bad-name' | 'bad-compose';
+export type StackProblemCode =
+  | 'both-layouts'
+  | 'lone-stack-directory'
+  | 'no-compose'
+  | 'bad-name'
+  | 'bad-compose'
+  | 'unused-app'
+  | 'unknown-app';
 
 export interface StackProblem {
   code: StackProblemCode;
@@ -65,14 +72,15 @@ const PROJECT_NAME = /^[a-z0-9][a-z0-9_-]*$/;
 /** The repo at `root`, with its name taken from the name of the directory unless `name` is given. */
 export async function loadStacks(ctx: Context, root: string, name?: string): Promise<RepoStacks> {
   const repoName = name ?? basename(resolve(root));
-  const stacks: Stack[] = [];
   const problems: StackProblem[] = [];
   const single = await isDirectory(ctx, join(root, 'stack'));
   const names = await directories(ctx, join(root, 'stacks'));
   const apps = await appsOf(ctx, root);
   const found: StackProblem[] = [];
-  if (single) stacks.push(await stackAt(ctx, join(root, 'stack'), repoName, apps, found));
-  for (const dir of names) stacks.push(await stackAt(ctx, join(root, 'stacks', dir), dir, apps, found));
+  const read: { stack: Stack; images: Image[] }[] = [];
+  if (single) read.push(await stackAt(ctx, join(root, 'stack'), repoName, apps, found));
+  for (const dir of names) read.push(await stackAt(ctx, join(root, 'stacks', dir), dir, apps, found));
+  const stacks = read.map((r) => r.stack);
   if (single && (await isDirectory(ctx, join(root, 'stacks'))))
     problems.push({ code: 'both-layouts', message: 'the repo has both stack/ and stacks/; it has one or the other' });
   if (names.length === 1)
@@ -92,7 +100,7 @@ export async function loadStacks(ctx: Context, root: string, name?: string): Pro
     if (!(await isFile(ctx, stack.compose)))
       problems.push({ code: 'no-compose', message: `${where} has no compose.yaml`, stack: stack.name });
   }
-  return { root, name: repoName, apps, stacks, problems: [...problems, ...found] };
+  return { root, name: repoName, apps, stacks, problems: [...problems, ...found, ...meetings(apps, read)] };
 }
 
 async function stackAt(
@@ -101,15 +109,17 @@ async function stackAt(
   name: string,
   apps: string[],
   problems: StackProblem[],
-): Promise<Stack> {
+): Promise<{ stack: Stack; images: Image[] }> {
   const entries = new Set((await ctx.readDir(dir)).map((e) => e.name));
   const marker = entries.has(MARKER_FILE) ? await readMarker(ctx, join(dir, MARKER_FILE)) : undefined;
   const file = join(dir, 'compose.yaml');
   const used: Pick<Stack, 'apps' | 'pinned'> = { apps: [], pinned: [] };
+  let images: Image[] = [];
   const text = await ctx.readFile(file).catch(() => undefined);
   if (text !== undefined) {
     try {
-      Object.assign(used, usedBy(parseCompose(text, file), apps));
+      images = imagesOf(parseCompose(text, file));
+      Object.assign(used, usedBy(images, apps));
     } catch (error) {
       problems.push({
         code: 'bad-compose',
@@ -118,7 +128,7 @@ async function stackAt(
       });
     }
   }
-  return {
+  const stack = {
     name,
     dir,
     compose: file,
@@ -126,28 +136,65 @@ async function stackAt(
     ...(marker === undefined ? {} : { marker }),
     ...used,
   };
+  return { stack, images };
 }
 
-/** What an image string names: the registry path before its last segment, the name, and whether the tag is the tag variable. */
-function parseImage(image: string): { prefix: string; name: string; tagged: boolean } {
+/** A service's image as written, and what it names: the registry path before its last segment, the name, and whether the tag is the tag variable. */
+interface Image {
+  service: string;
+  image: string;
+  prefix: string;
+  name: string;
+  tagged: boolean;
+}
+
+function parseImage(service: string, image: string): Image {
   const slash = image.lastIndexOf('/');
   const last = image.slice(slash + 1);
   const tagged = last.endsWith(`:${TAG_VARIABLE}`);
   const name = tagged ? last.slice(0, -TAG_VARIABLE.length - 1) : (last.split(/[:@]/)[0] ?? last);
-  return { prefix: slash < 0 ? '' : image.slice(0, slash), name, tagged };
+  return { service, image, prefix: slash < 0 ? '' : image.slice(0, slash), name, tagged };
 }
 
-/** The services of a compose file that run an app of the repo and those that run a pinned image; a service that builds or names no image is neither. */
-function usedBy(compose: Compose, apps: string[]): Pick<Stack, 'apps' | 'pinned'> {
+/** The images of a compose file's services, in its order; a service that builds or names no image has none. */
+const imagesOf = (compose: Compose): Image[] =>
+  Object.entries(compose.services).flatMap(([service, { image }]) =>
+    typeof image === 'string' ? [parseImage(service, image)] : [],
+  );
+
+/** The services that run an app of the repo and those that run a pinned image. */
+function usedBy(images: Image[], apps: string[]): Pick<Stack, 'apps' | 'pinned'> {
   const used: Pick<Stack, 'apps' | 'pinned'> = { apps: [], pinned: [] };
-  for (const [service, { image }] of Object.entries(compose.services)) {
-    if (typeof image !== 'string') continue;
-    const parsed = parseImage(image);
-    if (parsed.tagged) {
-      if (apps.includes(parsed.name)) used.apps.push({ service, app: parsed.name });
-    } else used.pinned.push({ service, image });
+  for (const { service, image, name, tagged } of images) {
+    if (!tagged) used.pinned.push({ service, image });
+    else if (apps.includes(name)) used.apps.push({ service, app: name });
   }
   return used;
+}
+
+/**
+ * The problems of how the repo's images and apps meet. The repo's registry
+ * prefixes are those of the images that carry the tag variable, read from the
+ * compose files alone; a service of one of them whose image name is no app is
+ * unknown, however it is tagged.
+ */
+function meetings(apps: string[], read: { stack: Stack; images: Image[] }[]): StackProblem[] {
+  const prefixes = new Set(
+    read.flatMap(({ images }) => images.filter((i) => i.tagged && i.prefix).map((i) => i.prefix)),
+  );
+  const problems: StackProblem[] = [];
+  for (const { stack, images } of read)
+    for (const { service, image, prefix, name } of images)
+      if (prefixes.has(prefix) && !apps.includes(name))
+        problems.push({
+          code: 'unknown-app',
+          message: `${stack.name}: service \`${service}\` runs \`${image}\` of the repo's registry, and apps/${name} has no Dockerfile`,
+          stack: stack.name,
+        });
+  const used = new Set(read.flatMap(({ stack }) => stack.apps.map((a) => a.app)));
+  for (const app of apps)
+    if (!used.has(app)) problems.push({ code: 'unused-app', message: `apps/${app} is used by no stack` });
+  return problems;
 }
 
 /** The names of the directories under `apps/` that hold a Dockerfile, in order. */

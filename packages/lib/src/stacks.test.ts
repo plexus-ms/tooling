@@ -28,7 +28,7 @@ test('a repo with stack/compose.yaml has one stack, named after the repo', async
 });
 
 test('the repo name given stands in for the directory name', async () => {
-  const repo = await load({ stack: { 'compose.yaml': compose() } }, 'acme-shop');
+  const repo = await load({ stack: { 'compose.yaml': compose('postgres:16') } }, 'acme-shop');
   assert.equal(repo.name, 'acme-shop');
   assert.equal(repo.stacks[0]?.name, 'acme-shop');
 });
@@ -60,15 +60,15 @@ const codes = (repo: { problems: { code: string }[] }) => repo.problems.map((p) 
 
 test('stack/ together with stacks/ is a problem, reported without throwing; both layouts are still read', async () => {
   const repo = await load({
-    stack: { 'compose.yaml': compose() },
-    stacks: { a: { 'compose.yaml': compose() }, b: { 'compose.yaml': compose() } },
+    stack: { 'compose.yaml': compose('postgres:16') },
+    stacks: { a: { 'compose.yaml': compose('postgres:16') }, b: { 'compose.yaml': compose('postgres:16') } },
   });
   assert.deepEqual(codes(repo), ['both-layouts']);
   assert.equal(repo.stacks.length, 3);
 });
 
 test('exactly one directory under stacks/ is a problem; none and two are not', async () => {
-  const lone = await load({ stacks: { a: { 'compose.yaml': compose() } } });
+  const lone = await load({ stacks: { a: { 'compose.yaml': compose('postgres:16') } } });
   assert.deepEqual(codes(lone), ['lone-stack-directory']);
   assert.match(lone.problems[0]?.message ?? '', /stacks\/a/);
   assert.deepEqual(codes(await load({ stacks: {} })), []);
@@ -77,7 +77,7 @@ test('exactly one directory under stacks/ is a problem; none and two are not', a
 });
 
 test('a stack directory without compose.yaml is a problem naming the stack', async () => {
-  const repo = await load({ stacks: { a: { 'compose.yaml': compose() }, b: { 'PLEXUS.md': marker() } } });
+  const repo = await load({ stacks: { a: { 'compose.yaml': compose('postgres:16') }, b: { 'PLEXUS.md': marker() } } });
   assert.deepEqual(codes(repo), ['no-compose']);
   assert.match(repo.problems[0]?.message ?? '', /stacks\/b/);
   assert.equal(repo.problems[0]?.stack, 'b');
@@ -90,7 +90,9 @@ test('a stack directory without compose.yaml is a problem naming the stack', asy
 test('a stack name that is not a Compose project name is a problem', async () => {
   const names = ['Upper', '-lead', 'has space', 'dot.ed', '_x'];
   for (const bad of names) {
-    const repo = await load({ stacks: { [bad]: { 'compose.yaml': compose() }, ok: { 'compose.yaml': compose() } } });
+    const repo = await load({
+      stacks: { [bad]: { 'compose.yaml': compose('postgres:16') }, ok: { 'compose.yaml': compose('postgres:16') } },
+    });
     assert.deepEqual(codes(repo), ['bad-name'], bad);
     assert.equal(repo.problems[0]?.stack, bad);
   }
@@ -102,7 +104,7 @@ test('a stack name that is not a Compose project name is a problem', async () =>
     ),
     [],
   );
-  const repo = await load({ stack: { 'compose.yaml': compose() } }, 'Not Valid');
+  const repo = await load({ stack: { 'compose.yaml': compose('postgres:16') } }, 'Not Valid');
   assert.deepEqual(codes(repo), ['bad-name']);
 });
 
