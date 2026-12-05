@@ -86,14 +86,16 @@ const what = (step: Step): string => (step.uses ? step.uses.replace(/@.*/, '') :
 const stepsOf = (job: Job | undefined): string[] => (job?.steps ?? []).map(what);
 
 /**
- * The step of a job deploy that installs what plx deploy runs: Ansible, which brings community.docker, and the
- * collection plexus.platform at the Plexus version `version`, where Ansible looks for the later steps.
+ * The steps of a job deploy that install what plx deploy runs: Ansible, which brings community.docker, and the
+ * collection plexus.platform at the Plexus version `version`.
  */
-const ansibleStep = (version: string) =>
-  `mise use -g python@3.14 uv 'ansible[uvx=true]@latest'
-echo "ANSIBLE_COLLECTIONS_PATH=$RUNNER_TEMP/collections" >> "$GITHUB_ENV"
-ANSIBLE_COLLECTIONS_PATH=$RUNNER_TEMP/collections ansible-galaxy collection install 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,${version}'
-`;
+const ansibleSteps = (version: string) => [
+  "mise use -g python@3.14 uv 'ansible[uvx=true]@latest'",
+  `ansible-galaxy collection install 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,${version}'`,
+];
+/** Where the collection is installed, and where the verb's Ansible looks. */
+const COLLECTIONS = { ANSIBLE_COLLECTIONS_PATH: '${{ runner.temp }}/collections' };
+const SHIMS = { MISE_SYSTEM_SHIMS_DIR: '${{ runner.temp }}/mise-system-shims' };
 
 /** A workflow's text without the line that installs the collection, the one line of a tenant's workflow that names plexus-ms/tooling. */
 const withoutCollection = (text: string): string =>
@@ -167,14 +169,13 @@ test('on_push deploys after the job repo, in a job of its own: checkout, mise, s
       `mise use -g node@24 'npm:@plexus-ms/cli[allow_low_downloads=true]@${CURRENT}' 'npm:@plexus-ms/cli-ci[allow_low_downloads=true]@${CURRENT}'`,
       'plx-ci setup deploy --overlay none',
       'actions/checkout',
-      ansibleStep(CURRENT),
+      ...ansibleSteps(CURRENT),
       'plx deploy --inventory operations/inventory',
     ]);
-    // Ansible is installed outside the checkout, as plx is.
-    for (const step of [deploy?.steps?.[2], deploy?.steps?.[5]]) {
-      assert.equal(step?.['working-directory'], '${{ runner.temp }}');
-      assert.deepEqual(step?.env, { MISE_SYSTEM_SHIMS_DIR: '${{ runner.temp }}/mise-system-shims' });
-    }
+    // Ansible is installed outside the checkout, as plx is, and the collection where the verb's Ansible looks.
+    const [plx, ansible, collection, verb] = [2, 5, 6, 7].map((i) => deploy?.steps?.[i]);
+    for (const step of [plx, ansible, collection]) assert.equal(step?.['working-directory'], '${{ runner.temp }}');
+    assert.deepEqual([plx?.env, ansible?.env, collection?.env, verb?.env], [SHIMS, SHIMS, COLLECTIONS, COLLECTIONS]);
     assert.equal(deploy?.steps?.[3]?.id, 'setup');
     // The tenant's operations repo, with the token that setup minted for it alone.
     assert.deepEqual(deploy?.steps?.[4]?.with, {

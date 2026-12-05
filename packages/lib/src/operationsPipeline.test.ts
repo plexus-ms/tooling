@@ -54,14 +54,16 @@ const what = (step: Step): string => (step.uses ? step.uses.replace(/@.*/, '') :
 const stepsOf = (job: Job | undefined): string[] => (job?.steps ?? []).map(what);
 
 /**
- * The step of a job deploy that installs what plx deploy runs: Ansible, which brings community.docker, and the
- * collection plexus.platform at the Plexus version `version`, where Ansible looks for the later steps.
+ * The steps of a job deploy that install what plx deploy runs: Ansible, which brings community.docker, and the
+ * collection plexus.platform at the Plexus version `version`.
  */
-const ansibleStep = (version: string) =>
-  `mise use -g python@3.14 uv 'ansible[uvx=true]@latest'
-echo "ANSIBLE_COLLECTIONS_PATH=$RUNNER_TEMP/collections" >> "$GITHUB_ENV"
-ANSIBLE_COLLECTIONS_PATH=$RUNNER_TEMP/collections ansible-galaxy collection install 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,${version}'
-`;
+const ansibleSteps = (version: string) => [
+  "mise use -g python@3.14 uv 'ansible[uvx=true]@latest'",
+  `ansible-galaxy collection install 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,${version}'`,
+];
+/** Where the collection is installed, and where the verb's Ansible looks. */
+const COLLECTIONS = { ANSIBLE_COLLECTIONS_PATH: '${{ runner.temp }}/collections' };
+const SHIMS = { MISE_SYSTEM_SHIMS_DIR: '${{ runner.temp }}/mise-system-shims' };
 
 /** A workflow's text without the line that installs the collection, the one line of a tenant's workflow that names plexus-ms/tooling. */
 const withoutCollection = (text: string): string =>
@@ -179,17 +181,17 @@ test('the job deploy is the checkout, mise without an install, the install of pl
         'jdx/mise-action',
         `mise use -g node@24 ${tool('cli')} ${tool('cli-ci')}`,
         `plx-ci setup deploy --overlay ${answers.ci_overlay}`,
-        ansibleStep(VERSION),
+        ...ansibleSteps(VERSION),
         'plx deploy --environment production --inventory inventory',
         ...leave,
       ],
       JSON.stringify(answers),
     );
     assert.equal(deploy?.steps?.[3]?.id, 'setup');
-    assert.equal(deploy?.steps?.[4]?.['working-directory'], '${{ runner.temp }}');
-    assert.deepEqual(deploy?.steps?.[4]?.env, { MISE_SYSTEM_SHIMS_DIR: '${{ runner.temp }}/mise-system-shims' });
+    for (const i of [4, 5]) assert.equal(deploy?.steps?.[i]?.['working-directory'], '${{ runner.temp }}');
+    assert.deepEqual([deploy?.steps?.[4]?.env, deploy?.steps?.[5]?.env], [SHIMS, COLLECTIONS]);
     // The input reaches the tool through the environment, where plx reads it by its value: a push has none.
-    assert.deepEqual(deploy?.steps?.[5]?.env, { PLX_DRY_RUN: '${{ inputs.dry_run }}' });
+    assert.deepEqual(deploy?.steps?.[6]?.env, { ...COLLECTIONS, PLX_DRY_RUN: '${{ inputs.dry_run }}' });
   }
 });
 
@@ -248,7 +250,7 @@ test('started by hand, deploy.yml can be run dry: one boolean input, off by defa
   assert.deepEqual(workflow.on.workflow_dispatch, {
     inputs: {
       dry_run: {
-        description: 'Print every line the deploys would run, and change no host',
+        description: 'Run each stack’s playbook in check mode, which changes no host',
         type: 'boolean',
         default: false,
       },
