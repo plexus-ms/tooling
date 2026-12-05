@@ -159,8 +159,8 @@ export async function loadStacks(ctx: Context, rootGiven: string): Promise<RepoS
       code: 'no-repo-name',
       message:
         repoKey === undefined
-          ? `the repo has stack/, whose name is the repo's, and the root ${MARKER_FILE} has no \`repo\` key naming it`
-          : `the repo has stack/, whose name is the repo's, and the \`repo\` key of the root ${MARKER_FILE} is not a name: a repo's name is a non-empty string`,
+          ? `the repo has stack/, whose name is the repo's, and the root ${MARKER_FILE} has no \`repo\` key naming it; set \`repo\` in the root ${MARKER_FILE} to the repo's name`
+          : `the repo has stack/, whose name is the repo's, and the \`repo\` key of the root ${MARKER_FILE} is not a name, a non-empty string; set \`repo\` in the root ${MARKER_FILE} to the repo's name`,
     });
   if (names.length === 1)
     layoutProblems.push({

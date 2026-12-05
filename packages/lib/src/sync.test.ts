@@ -10,7 +10,7 @@ import { type Answers, readTree, render } from '@plexus-ms/cli-template';
 import { planSync, type Source } from './index.ts';
 import { type RenderTemplates, resolvedAnswers, type Templates } from './sync.ts';
 import { templatesRoot } from './templatesRoot.ts';
-import { CURRENT, REUSED, templatesBefore } from './testing/before.ts';
+import { APP_COMPOSE, CURRENT, REUSED, templatesBefore } from './testing/before.ts';
 import { renderAt } from './testing/bundled.ts';
 import { git, quietContext, repoWith, scratchDir, templatesAt, text, write } from './testing/siteRepo.ts';
 
@@ -378,3 +378,42 @@ test('resolvedAnswers renders with the variables the templates carry, so that th
   const bare = templatesAt(scratch.fresh('bare'), { basket: stamped });
   assert.deepEqual(await resolvedAnswers(bare, basket), { fruit: 'apple' }, 'without them the render fails');
 });
+
+for (const [profile, migrates] of [
+  ['stateful', true],
+  ['stateless', false],
+] as const)
+  test(`an unedited ${profile} app of ${APP_COMPOSE}, which answered profile, keeps migrate and seed where it had them, and its marker is given migrates: ${migrates}`, async () => {
+    const into = scratch.fresh('before');
+    mkdirSync(into);
+    const before = templatesBefore(into, CURRENT, APP_COMPOSE);
+    const answers = { tenant: 'acme', name: 'web', profile };
+    const old = await renderFrom(before)(['app-nextjs'], answers);
+    assert.deepEqual(old.errors, []);
+    const files = Object.fromEntries(
+      [...(old.rendered?.tree ?? [])].map(([path, entry]) => [path, Buffer.from(entry.bytes).toString()]),
+    );
+    const scripts = JSON.parse(files['package.json'] ?? '{}').scripts;
+    assert.equal('migrate' in scripts, migrates, 'as the old template rendered them');
+    files['PLEXUS.md'] = marker(`templates: [app-nextjs]\nname: web\nprofile: ${profile}\n`);
+    const repo = repoWith(scratch.fresh('repo'), files);
+    const site: Source = { templates: ['app-nextjs'], answers: { name: 'web', profile } };
+    const plan = await planSync(
+      quietContext(),
+      repo,
+      {
+        old: { root: before, render: renderFrom(before) },
+        new: { root: templatesRoot(), render: renderFrom(templatesRoot()) },
+      },
+      [{ dir: '.', old: { ...site, answers }, new: site }],
+    );
+    await plan.perform();
+    const report = plan.sites[0]?.report ?? [];
+    assert.deepEqual(
+      report.filter((e) => e.outcome === 'conflicted'),
+      [],
+    );
+    const kept = JSON.parse(text(repo, 'package.json')).scripts;
+    for (const script of ['migrate', 'seed']) assert.equal(script in kept, migrates, script);
+    assert.match(text(repo, 'PLEXUS.md'), new RegExp(`\\nprofile: ${profile}\\nmigrates: ${migrates}\\n---\\n`));
+  });

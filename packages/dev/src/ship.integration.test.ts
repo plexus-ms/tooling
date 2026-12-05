@@ -2294,7 +2294,9 @@ for (const [template, answers, edits] of [
         setMarkerKeys(start['PLEXUS.md']?.text ?? '', {
           version: CURRENT,
           templates: [template, 'updates'],
-          ...(template === 'repo-turbo' ? { postgres: '', turbo_cache_host: '' } : { housekeeping: false }),
+          ...(template === 'repo-turbo'
+            ? { postgres: '', repo: '', turbo_cache_host: '' }
+            : { housekeeping: false, repo: '' }),
         }),
         template === 'repo-operations' ? ['ci_registry'] : [],
       ),

@@ -7,7 +7,6 @@
         "$TURBO_DEFAULT$",
         "!**/{README,AGENTS,PLEXUS}.md",
         "!docs/**",
-        "!docker/compose*.yaml",
         "!**/*.{test,spec}.*",
         "!**/{__tests__,__snapshots__}/**",
         "!tests/**",
@@ -34,7 +33,7 @@
       {%- else %}
       "dependsOn": ["transit"],
       {%- endif %}
-      "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!docs/**", "!docker/compose*.yaml"]
+      "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!docs/**"]
     },
     "test": {
       {%- if publishes_packages %}

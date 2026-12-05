@@ -21,8 +21,6 @@
 //                    read, and shares them with every site; so a root key that
 //                    no template of the repo owns or reads is a finding even
 //                    where the root lists no template itself
-//   `repo`           the root marker's own key, the repo's name (stacks.ts); no
-//                    template asks it, and in a nested marker it is a stray key
 //   no templates     a marker that lists none is not checked, unless it is the
 //                    root and another marker lists some: a third-party app's
 //                    marker states its `profile`, and nothing renders from it
@@ -55,7 +53,6 @@ import { readTemplate } from './bundled.ts';
 import { engine } from './engine.ts';
 import { MARKER_FILE } from './marker.ts';
 import { type MarkerSite, siteAnswers } from './sites.ts';
-import { REPO_KEY } from './stacks.ts';
 
 /**
  * The templates a plx bundles, each as the engine reads it, by the name a
@@ -154,8 +151,7 @@ function judge(
     }
     const scope = root ? everywhere : mine;
     const { unused } = own && scope.length === mine.length ? own : bundled.render(trees(scope), given);
-    for (const key of unused)
-      if (Object.hasOwn(config.answers, key) && !(root && key === REPO_KEY)) stray.push({ dir, key });
+    for (const key of unused) if (Object.hasOwn(config.answers, key)) stray.push({ dir, key });
   }
   return { stray, answers: [...answers] };
 }

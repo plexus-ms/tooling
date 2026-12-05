@@ -110,6 +110,7 @@ jobs:
           path: e2e/*/test-results/
           if-no-files-found: ignore
           retention-days: 5
+      # The publish run builds where the cache has no build, and that build needs the key.
       - env:
           NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${{ steps.setup.outputs.server-actions-key }}
         run: mise run publish{% endraw %}

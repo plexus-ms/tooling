@@ -45,7 +45,20 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { born, close, git, type Launched, launch, open, put, relock, sh, tryRun, until } from './helpers.ts';
+import {
+  born,
+  bornStacks,
+  close,
+  git,
+  type Launched,
+  launch,
+  open,
+  put,
+  relock,
+  sh,
+  tryRun,
+  until,
+} from './helpers.ts';
 
 const SHARED = { PLAYWRIGHT_BROWSERS_PATH: join(import.meta.dirname, '..', 'node_modules', '.cache', 'ms-playwright') };
 
@@ -200,18 +213,25 @@ const EXTRAS: Record<string, (app: string, suite: string) => void> = {
 };
 
 /**
- * A newborn repo with an app at apps/<name> of each profile given, plus what
- * EXTRAS gives it, and its suite at e2e/<name>, committed; returns the repo.
+ * A newborn repo with an app at apps/<name> for each profile given, run by a
+ * stack of that profile at stacks/<name> and carrying the migration of a
+ * stateful one, plus what EXTRAS gives it, and its suite at e2e/<name>,
+ * committed; returns the repo.
  * `fresh` clones it.
  */
 async function newborn(
   name: string,
-  apps: Record<string, string>,
+  apps: Record<string, 'stateless' | 'stateful'>,
   answers: Record<string, string> = {},
 ): Promise<string> {
   const dir = await born(join(here, name), ['repo-turbo', 'updates'], { tenant: 'acme', ...answers });
+  await bornStacks(
+    dir,
+    Object.fromEntries(Object.entries(apps).map(([app, profile]) => [app, { profile, apps: [app] }])),
+  );
   for (const [app, profile] of Object.entries(apps)) {
-    await born(join(dir, 'apps', app), ['app-nextjs'], { name: `@acme/${app}`, profile });
+    const migrates = String(profile === 'stateful');
+    await born(join(dir, 'apps', app), ['app-nextjs'], { name: `@acme/${app}`, migrates });
     await born(join(dir, 'e2e', app), ['e2e-playwright'], { app: `@acme/${app}` });
     EXTRAS[app]?.(join(dir, 'apps', app), join(dir, 'e2e', app));
   }
