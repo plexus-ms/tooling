@@ -3,7 +3,7 @@
 // the process through Node's own process.platform and process.arch.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, test } from 'node:test';
@@ -364,9 +364,8 @@ test('a repo without apps does nothing and passes', () => {
 
 test('an app whose Dockerfile is still in docker/ is no app: at the root it is not found, in its directory it is refused', () => {
   const { root } = checkout();
-  execFileSync('git', ['mv', 'apps/website/Dockerfile', 'apps/website/docker-Dockerfile'], { cwd: root });
   mkdirSync(join(root, 'apps/website/docker'));
-  execFileSync('git', ['mv', 'apps/website/docker-Dockerfile', 'apps/website/docker/Dockerfile'], { cwd: root });
+  renameSync(join(root, 'apps/website/Dockerfile'), join(root, 'apps/website/docker/Dockerfile'));
   const fake = fakeDocker(root, {
     holds: [`ghcr.io/acme/website:build-${HASH}`, `ghcr.io/acme/solver:build-${SOLVER}`],
   });
@@ -378,5 +377,5 @@ test('an app whose Dockerfile is still in docker/ is no app: at the root it is n
   );
   const one = plxCi(join(root, 'apps', 'website'), ['image'], fake.bin, ROOT_ENV);
   assert.equal(one.status, 2);
-  assert.match(one.stderr, /website.*apps\/<app>\/Dockerfile/);
+  assert.match(one.stderr, /website is no app.*apps\/website\/Dockerfile/);
 });
