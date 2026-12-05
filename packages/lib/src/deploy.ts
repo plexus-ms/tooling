@@ -42,7 +42,8 @@
 //      with stdin from /dev/null and the default callback printing its results
 //      as JSON. A run's output, both streams in one, is held until it ends and
 //      then written as one block under `── <stack>-<environment> → <target> ──`,
-//      so no two runs' lines meet.
+//      so no two runs' lines meet. A run that takes more than an hour is
+//      stopped and fails.
 //   6. The summary, one line per stack of the checkout, by name:
 //        ✓ <stack>-<environment>: deployed | unchanged | would deploy
 //        ✗ <stack>-<environment>: rolled back: <why> | failed: <why>
@@ -54,6 +55,12 @@
 //      <environment>; not deployed`. A stack's failure stops no other's run;
 //      the verb fails when any line is ✗. The directory of the run is removed.
 //
+// Every process the verb starts runs in a process group of its own. A SIGINT
+// or SIGTERM to plx stops each of them; once runs are under way it then
+// prints the summary, each stack whose run was stopped as `✗ …: interrupted:
+// …`, removes the directory of the run, and ends plx by the same signal, a
+// non-zero exit.
+//
 // Under --dry-run every read happens, the digests among them, and each run is
 // the playbook's own dry run, `--check --diff`, which reaches the host,
 // changes nothing and ends `would deploy` or `unchanged`. The directory of the
@@ -64,6 +71,7 @@
 //   plx deploy --inventory operations/inventory          # in a job, the environment from the branch
 //   plx -n deploy -e production --inventory inventory    # the playbook's --check --diff
 //   plx deploy -e staging --inventory inv -- -e stack_wait_timeout=180
+import { rmSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -80,7 +88,7 @@ import {
   type Untargeted,
 } from './deployTargets.ts';
 import { write } from './effects.ts';
-import { detailOf, ExecError, render } from './io.ts';
+import { detailOf, ExecError, onInterrupt, render, TimeoutError } from './io.ts';
 import { loadStacks, type Stack, type StackProblem } from './stacks.ts';
 import { UsageError } from './version.ts';
 
@@ -105,6 +113,7 @@ export type DeployOutcome =
   | 'would deploy'
   | 'rolled back'
   | 'failed'
+  | 'interrupted'
   | 'no target'
   | 'no record';
 
@@ -148,6 +157,14 @@ const TAG_SUFFIX = /:\$\{PLEXUS_TAG(?::\?[^}]*)?\}$/;
 /** Where the collection is installed from, before its version. */
 const COLLECTION = 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,';
 
+/**
+ * How long a run of the playbook may take, and a read (a digest, the syntax
+ * check): a process given a limit runs in a process group of its own, which
+ * a signal to plx stops with it (io.ts).
+ */
+const RUN_LIMIT = 60 * 60_000;
+const READ_LIMIT = 2 * 60_000;
+
 /** Ansible as the verb reads it: the default callback, its results as JSON, no colour. */
 const ANSIBLE_ENV = {
   ANSIBLE_STDOUT_CALLBACK: 'ansible.builtin.default',
@@ -186,16 +203,47 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
   if (unresolved.length > 0) throw new Error(`${unresolved.join('\n')}\nno stack was deployed`);
 
   const scratch = await mkdtemp(join(tmpdir(), 'plx-deploy-'));
-  const outcomes: StackOutcome[] = [];
+  const kept = () => ctx.say(`the compose files handed to the playbook are kept in ${scratch}`);
+  const ran: StackOutcome[] = [];
+  // A signal ends plx without unwinding: each run's exec kills its process
+  // group first (io.ts), then this reports every stack, the ones still running
+  // as interrupted, and removes the run's directory; the signal then ends plx.
+  const release = onInterrupt(() => {
+    const running = legs.filter((leg) => !ran.some((o) => o.stack === leg.app));
+    if (ctx.dryRun) kept();
+    else rmSync(scratch, { recursive: true, force: true });
+    report(ctx, everyStack([...ran, ...running.map((leg) => interrupted(leg, environment))]));
+  });
+  const everyStack = (outcomes: StackOutcome[]) => withTheRest(outcomes, untargeted, names, environment);
   try {
     await checkAnsible(ctx, scratch, options.version);
-    const runs = legs.map((leg, i) => runStack(ctx, options, leg, (rendered[i] as { text: string }).text, scratch));
-    outcomes.push(...(await Promise.all(runs)));
+    await Promise.all(
+      legs.map(async (leg, i) => {
+        ran.push(await runStack(ctx, options, leg, (rendered[i] as { text: string }).text, scratch));
+      }),
+    );
   } finally {
-    if (ctx.dryRun) ctx.say(`the compose files handed to the playbook are kept in ${scratch}`);
+    release();
+    if (ctx.dryRun) kept();
     else await rm(scratch, { recursive: true, force: true });
   }
-  outcomes.push(...untargeted.map((u) => noTarget(u, environment)));
+  const outcomes = everyStack(ran);
+  report(ctx, outcomes);
+  const used = commit === undefined ? undefined : await commit;
+  return { environment, ...(used ? { commit: used } : {}), stacks: outcomes, ok: outcomes.every((o) => o.ok) };
+}
+
+/**
+ * The outcomes of the runs with every other stack of the checkout: a record
+ * without a target, or no record; sorted by stack.
+ */
+function withTheRest(
+  ran: StackOutcome[],
+  untargeted: Untargeted[],
+  names: string[],
+  environment: string,
+): StackOutcome[] {
+  const outcomes = [...ran, ...untargeted.map((u) => noTarget(u, environment))];
   for (const name of names)
     if (!outcomes.some((o) => o.stack === name))
       outcomes.push({
@@ -205,13 +253,25 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
         ok: true,
         line: `${name}-${environment}: no record in ${environment}; not deployed`,
       });
-  outcomes.sort((a, b) => a.stack.localeCompare(b.stack));
+  return outcomes.sort((a, b) => a.stack.localeCompare(b.stack));
+}
+
+/** The summary: one line per stack. */
+function report(ctx: Context, outcomes: StackOutcome[]): void {
   for (const o of outcomes)
     if (o.outcome === 'no record') ctx.say(`- ${o.line}`);
     else ctx.done(o.line, o.ok);
-  const used = commit === undefined ? undefined : await commit;
-  return { environment, ...(used ? { commit: used } : {}), stacks: outcomes, ok: outcomes.every((o) => o.ok) };
 }
+
+/** A stack whose run was under way when a signal ended plx. */
+const interrupted = (leg: DeployLeg, environment: string): StackOutcome => ({
+  stack: leg.app,
+  environment,
+  target: leg.host,
+  outcome: 'interrupted',
+  ok: false,
+  line: `${leg.app}-${environment}: interrupted: plx was stopped while the playbook ran, which may have left the host mid-deploy`,
+});
 
 /** A stack whose record names no target: a failure that names the file. */
 const noTarget = ({ app: stack, files }: Untargeted, environment: string): StackOutcome => ({
@@ -292,7 +352,9 @@ function pinImages(text: string, stack: Stack, pinnedOf: Map<string, string>): s
 async function resolve(ctx: Context, ref: string): Promise<{ digest?: string; why?: string }> {
   let answer: string;
   try {
-    answer = await ctx.read('docker', ['buildx', 'imagetools', 'inspect', '--format', '{{json .Manifest}}', ref]);
+    answer = await ctx.read('docker', ['buildx', 'imagetools', 'inspect', '--format', '{{json .Manifest}}', ref], {
+      timeout: READ_LIMIT,
+    });
   } catch (error) {
     if (error instanceof ExecError) return { why: detailOf(error) };
     return { why: `docker could not run (${detailOf(error)}); the digests are read with Docker's buildx` };
@@ -307,6 +369,7 @@ async function checkAnsible(ctx: Context, scratch: string, version = '<the Plexu
     await ctx.read('ansible-playbook', ['--syntax-check', '-i', 'localhost,', PLAYBOOK], {
       cwd: scratch,
       env: { ...process.env, ...ANSIBLE_ENV },
+      timeout: READ_LIMIT,
     });
   } catch (error) {
     if (!(error instanceof ExecError))
@@ -375,13 +438,17 @@ async function runStack(
   let output: string;
   let code = 0;
   try {
-    // Both streams in one, in the order they were written.
+    // Both streams in one, in the order they were written; in a process
+    // group of its own, which a signal to plx stops with it (io.ts).
     output = await ctx.io.exec('/bin/sh', ['-c', 'exec "$0" "$@" 2>&1', 'ansible-playbook', ...args], {
       cwd: scratch,
       env: { ...process.env, ...ANSIBLE_ENV },
+      timeout: RUN_LIMIT,
     });
   } catch (error) {
     if (!(error instanceof ExecError)) throw error;
+    if (error instanceof TimeoutError)
+      return failed(`ansible-playbook did not end within ${RUN_LIMIT / 60_000} minutes and was stopped`);
     output = error.stdout;
     code = error.code ?? 1;
   }
