@@ -96,6 +96,22 @@
             cleanup: true
             tty: false
             interactive: false
+          register: stack_migrate
+          failed_when: false
+
+        # The module says only "Unknown error" where migrate fails; the line
+        # says how it exited and the last line it wrote, to stderr, else to
+        # stdout. Compose's own lines of progress on stderr are left out.
+        - name: Check that migrate succeeded
+          when: stack_migrate is not skipped and stack_migrate.rc | default(1) != 0
+          vars:
+            stack_migrate_said: >-
+              {{ (stack_migrate.stderr | default('')).splitlines()
+                 | reject('match', '^ (Container|Network|Volume|Image) \\S+ \\w+\\s*$') | map('trim') | select | list
+                 or (stack_migrate.stdout | default('')).splitlines() | map('trim') | select | list
+                 or [stack_migrate.msg | default('no output')] }}
+          ansible.builtin.fail:
+            msg: "migrate exited {{ stack_migrate.rc | default('without an exit code') }}: {{ stack_migrate_said | last }}"
 
         - name: Bring the stack up
           ansible.builtin.include_tasks: up.yml
