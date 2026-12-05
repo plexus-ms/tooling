@@ -6,12 +6,14 @@
 // The environment is --environment, else follows from the branch of the
 // forge's run (GITHUB_EVENT_NAME, GITHUB_REF_NAME). The records are read from
 // --inventory, the operations repo's inventory directory. The images are the
-// commit's, --commit, else the checkout's HEAD. Exit code 1 when any stack
-// failed. An empty option value is the same as an absent one, so a mount can
+// commit's, --commit, else the checkout's HEAD. Arguments after `--` go to
+// every run of ansible-playbook; an operand before it is refused. Exit code 1
+// when any stack failed. An empty option value is the same as an absent one, so a mount can
 // always pass the flag.
 //
 //   plx deploy --environment staging --inventory ../operations/inventory
 //   plx deploy --inventory operations/inventory          # in a job, on a push to main or develop
+//   plx deploy -e production --inventory inventory -- -e stack_wait_timeout=180
 import { resolve } from 'node:path';
 import { deploy, ENVIRONMENT_BRANCHES, environmentOf, UsageError } from '@plexus-ms/lib';
 import type { Command } from 'commander';
@@ -30,6 +32,7 @@ export function register(program: Command): void {
     .description(
       'deploy every stack of the checkout that has a record in the environment: render its compose file with each app’s image pinned by digest, run the stack playbook against its host, all stacks at once',
     )
+    .argument('[ansible-playbook-arguments...]', 'after --: arguments for every run of ansible-playbook')
     .option(
       '-e, --environment <name>',
       'the environment deployed into (default: from the branch, in a job of the forge)',
@@ -37,8 +40,9 @@ export function register(program: Command): void {
     .option('--inventory <dir>', 'the operations repo’s inventory, which holds each stack’s record')
     .option('--commit <sha>', 'the commit whose images are deployed (default: the checkout’s HEAD)')
     .option('-C, --dir <dir>', 'the checkout to read', '.')
-    .action(async (opts: Opts, command: Command) => {
+    .action(async (operands: string[], opts: Opts, command: Command) => {
       const ctx = contextOf(command);
+      const ansible = afterDoubleDash(command, operands);
       if (!opts.inventory) throw new UsageError('plx deploy needs --inventory, the operations repo’s inventory');
       if (opts.commit && !/^[0-9a-f]{40}$/.test(opts.commit))
         throw new UsageError(`--commit ${opts.commit}: a full commit hash, 40 hex digits in lower case`);
@@ -53,9 +57,28 @@ export function register(program: Command): void {
         inventory: resolve(opts.inventory),
         commit: opts.commit || undefined,
         dir: resolve(opts.dir),
+        ansible,
         version,
       });
       ctx.result(result, () => '');
       if (!result.ok) process.exitCode = 1;
     });
+}
+
+/**
+ * The operands that came after `--`, which commander gives with those before
+ * it; an operand before it is a usage error, since the verb takes none.
+ */
+function afterDoubleDash(command: Command, operands: string[]): string[] {
+  let root = command;
+  while (root.parent) root = root.parent;
+  const raw = (root as unknown as { rawArgs: string[] }).rawArgs;
+  const at = raw.indexOf('--');
+  const after = at < 0 ? 0 : raw.length - at - 1;
+  const before = operands.slice(0, operands.length - after);
+  if (before.length > 0)
+    throw new UsageError(
+      `plx deploy takes no operand (${before.join(' ')}); arguments for ansible-playbook go after --`,
+    );
+  return operands.slice(operands.length - after);
 }

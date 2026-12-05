@@ -34,8 +34,8 @@
 //        ansible-playbook -i <address>, [-u <user>] [-e ansible_port=<port>]
 //          --ssh-common-args '-o StrictHostKeyChecking=accept-new'
 //          -e stack_name=<stack> -e stack_environment=<environment>
-//          -e stack_compose_file=<rendered file> [<arguments after -->]
-//          plexus.platform.stack
+//          -e stack_compose_file=<rendered file> [--check --diff]
+//          [<arguments after -->] plexus.platform.stack
 //      in the run's directory, so that no ansible.cfg of the checkout is read,
 //      with stdin from /dev/null and the default callback printing its results
 //      as JSON. A run's output, both streams in one, is held until it ends and
@@ -52,8 +52,15 @@
 //      <environment>; not deployed`. A stack's failure stops no other's run;
 //      the verb fails when any line is ✗. The directory of the run is removed.
 //
+// Under --dry-run every read happens, the digests among them, and each run is
+// the playbook's own dry run, `--check --diff`, which reaches the host,
+// changes nothing and ends `would deploy` or `unchanged`. The directory of the
+// run is kept and named, so that each command printed runs as it stands;
+// without `--check --diff` it is the deploy.
+//
 //   plx deploy --environment staging --inventory ../operations/inventory
 //   plx deploy --inventory operations/inventory          # in a job, the environment from the branch
+//   plx -n deploy -e production --inventory inventory    # the playbook's --check --diff
 //   plx deploy -e staging --inventory inv -- -e stack_wait_timeout=180
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -183,7 +190,8 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
     const runs = legs.map((leg, i) => runStack(ctx, options, leg, (rendered[i] as { text: string }).text, scratch));
     outcomes.push(...(await Promise.all(runs)));
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    if (ctx.dryRun) ctx.say(`the compose files handed to the playbook are kept in ${scratch}`);
+    else await rm(scratch, { recursive: true, force: true });
   }
   outcomes.push(...untargeted.map((u) => noTarget(u, environment)));
   for (const name of names)
@@ -339,6 +347,7 @@ async function runStack(
     `stack_environment=${environment}`,
     '-e',
     `stack_compose_file=${file}`,
+    ...(ctx.dryRun ? ['--check', '--diff'] : []),
     ...(options.ansible ?? []),
     PLAYBOOK,
   );
