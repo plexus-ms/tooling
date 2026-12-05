@@ -1,9 +1,10 @@
 ---
-# The deployment's slug (§ 3 PLX-Platform): the app name in production,
-# <name>-<environment> in any other environment.
+# The deployment's slug (§ 3 PLX-Platform): <name>-<environment>, in every
+# environment; the stack playbook works in the same directory under the same
+# project name.
 - name: "{{ app.name }} | resolve the deployment slug"
   ansible.builtin.set_fact:
-    apps_slug: "{{ app.name if (app.environment | default('production')) == 'production' else app.name ~ '-' ~ app.environment }}"
+    apps_slug: "{{ app.name ~ '-' ~ app.environment }}"
 
 - name: "{{ app.name }} | resolve app dir"
   ansible.builtin.set_fact:
