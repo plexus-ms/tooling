@@ -1,5 +1,62 @@
 ---
 # The stack playbook: deploys one environment of one stack onto one host.
+# It runs where the deploy starts, a CI job or a person's machine, connects
+# as the deploy user, and is never installed on the host. The deploy itself
+# is the role plexus.platform.stack; the platform playbook
+# (plexus.platform.playbook) lays the environment out before its first deploy.
+#
+#   ansible-playbook -i deploy@app-1.example.com, plexus.platform.stack \
+#     -e stack_name=shop -e stack_environment=staging -e stack_compose_file=./compose.yaml
+#
+# Variables, documented in the role's defaults: stack_name, stack_environment
+# and stack_compose_file, given on every run; stack_root (/opt/stacks) and
+# stack_wait_timeout (60 seconds).
+#
+# What it expects on the host: the directory <stack_root>/<stack>-<environment>,
+# which the user it connects as may write, holding the .env (and .env.secret
+# where the environment has secrets) that the platform playbook writes; Docker
+# with its compose plugin, which that user may run (the docker group); and
+# Python. It uses no privilege escalation. The compose project is
+# <stack>-<environment>, the name the platform playbook writes into .env.
+#
+# In order:
+#   1. Checks its variables, that the inventory holds one host, and that the
+#      directory and its .env are there.
+#   2. Compares the compose file with the compose.yaml in place. Where they are
+#      the same, 3 to 5 are left out.
+#   3. Keeps the compose.yaml in place as compose.yaml.prev and writes the new one.
+#   4. Pulls the images.
+#   5. Runs the service `migrate` once, where the file has one, and removes its
+#      container.
+#   6. Brings up every service Compose starts by itself, `migrate` excepted, with
+#      --no-deps, so that a service that depends on migrate's completion does
+#      not run it again, and --remove-orphans, so that a service the file no
+#      longer has goes. Then waits, at most stack_wait_timeout seconds, for every
+#      service that declares a healthcheck to turn healthy; a service without
+#      one counts as soon as it runs. Compose re-creates a container only where
+#      its service changed: an image pinned by digest that did not change leaves
+#      its line, and its container, as they were.
+# A failure after 3 restores compose.yaml.prev and runs 6 again. After a first
+# deploy, where there is no previous file, it removes the stack's containers
+# and networks and the compose.yaml; the volumes stay. Where the file was the
+# one in place, a failure undoes nothing. .env and .env.secret are the platform
+# playbook's and are neither written nor restored here.
+#
+# The last task, Result, prints one line as its `msg`:
+#   <stack>-<environment>: deployed               the file changed, or a container was started; healthy
+#   <stack>-<environment>: unchanged              nothing changed, and healthy
+#   <stack>-<environment>: would deploy           under --check, where compose.yaml would change
+#   <stack>-<environment>: rolled back: <why>     the previous compose.yaml is up and healthy again
+#   <stack>-<environment>: failed: <why>          nothing was rolled back, or the undo failed too
+# <why> names the step that failed and the first line of its error, as in
+# `'Bring the stack up and wait for health' failed (rc 1): General error:
+# container shop-staging-web-1 is unhealthy`. Where the check of the
+# variables fails, the line begins `the stack:`. The task, and with it the
+# run, fails unless the line says deployed, unchanged or would deploy.
+#
+# --check, with --diff, runs 1 and 2 and shows whether compose.yaml would
+# change, and how. It pulls, migrates and starts nothing, so it says nothing
+# about the images, migrate or health.
 - name: Deploy one environment of a stack
   hosts: all
   gather_facts: false
