@@ -1,9 +1,10 @@
 // A fake builder and a fake forge's registry, for the tests that run plx-ci as
 // a process: a `docker` on the PATH that answers the buildx commands plx-ci
 // gives, keeps what the registry holds in a file of its directory, and records
-// every call with the environment a build is given; and an `npx` whose Turbo
-// prunes into the directory it is told, as `turbo prune --docker` lays it out.
-// Not shipped (excluded in tsconfig).
+// every call with the environment a build is given; and a `turbo` whose dry
+// run of `build` answers, for each package a filter names, the hash it is
+// given, as `turbo run build --dry=json` lays it out, and records each call
+// with the variables a dry run reads. Not shipped (excluded in tsconfig).
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -17,12 +18,17 @@ export interface FakeDocker {
   /** The directory to put first on the PATH. */
   bin: string;
   calls(): Call[];
+  /** The calls of the fake turbo, with the variables of SEEN_BY_TURBO that were set. */
+  dryRuns(): Call[];
   /** What the registry holds, reference → digest. */
   held(): Record<string, string>;
 }
 
 /** The variables of a build the tests look at. */
-const SEEN = ['SOURCE_DATE_EPOCH', 'NEXT_SERVER_ACTIONS_ENCRYPTION_KEY'];
+const SEEN = ['SOURCE_DATE_EPOCH'];
+
+/** The variables of a dry run the tests look at: one a build's hash reads, and Turbo's remote cache. */
+const SEEN_BY_TURBO = ['PLX_PLATFORM', 'TURBO_API', 'TURBO_TEAM', 'TURBO_TEAMID', 'TURBO_TOKEN', 'TURBO_CACHE'];
 
 const DOCKER = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -63,25 +69,39 @@ if (verb === 'imagetools' && sub === 'inspect') {
 } else fail('fake docker: no ' + args.join(' '));
 `;
 
-// npx --yes turbo@<version> prune <package> --docker --out-dir <out>: the lockfile beside full/ and json/.
-const NPX = `#!/usr/bin/env node
+// turbo run build --dry=json --filter=<package>...: one task per package, with the hash the state gives it.
+const TURBO = `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
+const dir = path.dirname(fs.realpathSync(process.argv[1]));
+const s = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
 const args = process.argv.slice(2);
-if (!args.includes('prune')) { process.stderr.write('fake npx: no ' + args.join(' ') + '\\n'); process.exit(1); }
-const out = args[args.indexOf('--out-dir') + 1];
-for (const sub of ['full', 'json']) fs.mkdirSync(path.join(out, sub), { recursive: true });
-fs.writeFileSync(path.join(out, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\\n');
+const env = Object.fromEntries(${JSON.stringify(SEEN_BY_TURBO)}.filter((n) => n in process.env).map((n) => [n, process.env[n]]));
+fs.appendFileSync(path.join(dir, 'turbo.jsonl'), JSON.stringify({ args, env }) + '\\n');
+const fail = (line) => { process.stderr.write(line + '\\n'); process.exit(1); };
+if (args[0] !== 'run' || args[1] !== 'build' || !args.includes('--dry=json')) fail('fake turbo: no ' + args.join(' '));
+const tasks = args.filter((a) => a.startsWith('--filter=')).map((a) => a.slice('--filter='.length)).map((name) => {
+  if (!(name in s.hashes)) fail('  x No package found with name \\'' + name + '\\' in workspace');
+  return { taskId: name + '#build', task: 'build', package: name, hash: s.hashes[name] };
+});
+process.stdout.write(JSON.stringify({ id: 'dry', tasks }, null, 2) + '\\n');
 `;
 
 /**
  * The fakes in `dir`, with a registry that holds `holds` (each under its own digest) and the builders `builders`;
  * `fails` is the error the registry's every lookup ends in, as buildx prints it; `raced` has another process make
- * the builder a create names just before that create, which then fails.
+ * the builder a create names just before that create, which then fails; `hashes` is the hash of each package's
+ * build, by the package's name, that the dry run answers.
  */
 export function fakeDocker(
   dir: string,
-  options: { holds?: string[]; builders?: string[]; fails?: string; raced?: boolean } = {},
+  options: {
+    holds?: string[];
+    builders?: string[];
+    fails?: string;
+    raced?: boolean;
+    hashes?: Record<string, string>;
+  } = {},
 ): FakeDocker {
   const bin = join(dir, 'bin');
   mkdirSync(bin, { recursive: true });
@@ -93,26 +113,28 @@ export function fakeDocker(
       builders: options.builders ?? [],
       fails: options.fails ?? '',
       raced: options.raced ?? false,
+      hashes: options.hashes ?? {},
     }),
   );
   for (const [name, script] of [
     ['docker', DOCKER],
-    ['npx', NPX],
+    ['turbo', TURBO],
   ] as const) {
     writeFileSync(join(bin, name), script);
     chmodSync(join(bin, name), 0o755);
   }
-  const callsFile = join(bin, 'calls.jsonl');
+  const lines = (file: string): Call[] =>
+    existsSync(file)
+      ? readFileSync(file, 'utf8')
+          .trim()
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as Call)
+      : [];
   return {
     bin,
-    calls: () =>
-      existsSync(callsFile)
-        ? readFileSync(callsFile, 'utf8')
-            .trim()
-            .split('\n')
-            .filter(Boolean)
-            .map((line) => JSON.parse(line) as Call)
-        : [],
+    calls: () => lines(join(bin, 'calls.jsonl')),
+    dryRuns: () => lines(join(bin, 'turbo.jsonl')),
     held: () => JSON.parse(readFileSync(join(bin, 'state.json'), 'utf8')).held,
   };
 }

@@ -1,0 +1,187 @@
+---
+- name: Deploy, and roll back what a failure after the write of compose.yaml leaves
+  block:
+    - name: Check the variables
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - stack_name | default('') is match('^[a-z0-9][a-z0-9_-]*$')
+          - stack_environment | default('') is match('^[a-z0-9]+$')
+          - stack_compose_file | default('') | length > 0
+        fail_msg: >-
+          the stack playbook deploys one environment onto one host: an inventory of one host, a stack_name of
+          lowercase letters, digits, - and _, a stack_environment of lowercase letters and digits, and a
+          stack_compose_file
+        quiet: true
+
+    - name: Resolve the environment's project, directory and compose file
+      ansible.builtin.set_fact:
+        stack_project: "{{ stack_name }}-{{ stack_environment }}"
+        stack_dir: "{{ stack_root }}/{{ stack_name }}-{{ stack_environment }}"
+        stack_compose: "{{ stack_compose_file | ansible.builtin.realpath }}"
+
+    - name: Look for the environment's directory
+      ansible.builtin.stat:
+        path: "{{ stack_dir }}"
+      register: stack_laid_out
+
+    - name: Look for the environment's .env
+      ansible.builtin.stat:
+        path: "{{ stack_dir }}/.env"
+      register: stack_env
+
+    - name: Check that the platform playbook has laid the environment out
+      ansible.builtin.assert:
+        that:
+          - stack_laid_out.stat.isdir | default(false)
+          - stack_env.stat.exists
+        fail_msg: >-
+          {{ stack_dir ~ ('/.env' if stack_laid_out.stat.exists else '') }} is not there; the platform playbook
+          lays out an environment's directory and writes its .env before the environment's first deploy
+        quiet: true
+
+    - name: Read the compose file
+      ansible.builtin.set_fact:
+        stack_text: "{{ lookup('ansible.builtin.file', stack_compose, rstrip=false) }}"
+
+    - name: Look for the compose.yaml in place
+      ansible.builtin.stat:
+        path: "{{ stack_dir }}/compose.yaml"
+        checksum_algorithm: sha1
+      register: stack_present
+
+    # Nothing to pull or migrate where the file is the one in place: Compose
+    # re-creates nothing then, and the run reports no change.
+    - name: Compare the compose file with the one in place
+      ansible.builtin.set_fact:
+        stack_changed: "{{ not stack_present.stat.exists or stack_present.stat.checksum != stack_text | hash('sha1') }}"
+        stack_services: "{{ (stack_text | from_yaml).services | default({}, true) }}"
+
+    - name: Keep the compose.yaml in place as the previous copy
+      when: stack_changed and stack_present.stat.exists
+      ansible.builtin.copy:
+        src: "{{ stack_dir }}/compose.yaml"
+        dest: "{{ stack_dir }}/compose.yaml.prev"
+        remote_src: true
+        mode: "0640"
+
+    - name: Write compose.yaml
+      when: stack_changed
+      ansible.builtin.copy:
+        src: "{{ stack_compose }}"
+        dest: "{{ stack_dir }}/compose.yaml"
+        mode: "0640"
+
+    - name: Note that a failure from here on is undone
+      ansible.builtin.set_fact:
+        stack_written: "{{ stack_changed }}"
+
+    # A dry run stops here: Compose would run against the file in place,
+    # which the dry run has not replaced.
+    - name: Pull, migrate and bring the stack up
+      when: not ansible_check_mode
+      block:
+        - name: Pull the images
+          when: stack_changed
+          community.docker.docker_compose_v2_pull:
+            project_src: "{{ stack_dir }}"
+            project_name: "{{ stack_project }}"
+
+        - name: Run the service migrate
+          when: stack_changed and 'migrate' in stack_services
+          community.docker.docker_compose_v2_run:
+            project_src: "{{ stack_dir }}"
+            project_name: "{{ stack_project }}"
+            service: migrate
+            cleanup: true
+            tty: false
+            interactive: false
+          register: stack_migrate
+          failed_when: false
+
+        # The module says only "Unknown error" where migrate fails; the line
+        # says how it exited and the last line it wrote. The module returns
+        # migrate's stdout as stdout, and as stderr Compose's own lines, of
+        # progress (" Container <name> Created ") and of warning
+        # (time="…" level=warning msg="…"), among migrate's stderr: the last
+        # line is taken from stderr without Compose's, else from stdout. A line
+        # of migrate's own in either form is dropped too; logfmt lines of any
+        # other level are kept.
+        - name: Check that migrate succeeded
+          when: stack_migrate is not skipped and stack_migrate.rc | default(1) != 0
+          vars:
+            stack_migrate_said: >-
+              {{ (stack_migrate.stderr | default('')).splitlines()
+                 | reject('match', '^ (Container|Network|Volume|Image) \S+ |^time="[^"]*" level=warning ') | map('trim') | select | list
+                 or (stack_migrate.stdout | default('')).splitlines() | map('trim') | select | list }}
+          ansible.builtin.fail:
+            msg: >-
+              {{ ('migrate did not run: ' ~ stack_migrate.msg | default('no message')) if stack_migrate.rc is not defined
+                 else ('migrate exited ' ~ stack_migrate.rc ~ ((': ' ~ stack_migrate_said | last) if stack_migrate_said
+                                                              else ' and wrote nothing')) }}
+
+        - name: Bring the stack up
+          ansible.builtin.include_tasks: up.yml
+
+    - name: Note that the environment is deployed
+      ansible.builtin.set_fact:
+        stack_outcome: >-
+          {{ ('would deploy' if stack_changed else 'unchanged') if ansible_check_mode
+             else ('deployed' if stack_changed or stack_up is changed or stack_down is changed else 'unchanged') }}
+
+  rescue:
+    - name: Note why the deploy failed
+      ansible.builtin.set_fact:
+        stack_outcome: >-
+          failed: '{{ ansible_failed_task.name }}' failed
+          {{- (' (rc ' ~ ansible_failed_result.rc ~ ')') if ansible_failed_result.rc is defined else '' }}:
+          {{ (ansible_failed_result.msg | default('no message') | string).splitlines() | first | default('') }}
+
+    # Back to the previous compose.yaml, or, after a first deploy, to none:
+    # its containers and networks go, its volumes stay.
+    - name: Undo the write of compose.yaml
+      when: stack_written | default(false)
+      block:
+        - name: Restore the previous compose.yaml
+          when: stack_present.stat.exists
+          ansible.builtin.copy:
+            src: "{{ stack_dir }}/compose.yaml.prev"
+            dest: "{{ stack_dir }}/compose.yaml"
+            remote_src: true
+            mode: "0640"
+
+        - name: Bring the previous stack up
+          when: stack_present.stat.exists
+          ansible.builtin.include_tasks: up.yml
+
+        - name: Note that the environment is rolled back
+          when: stack_present.stat.exists
+          ansible.builtin.set_fact:
+            stack_outcome: "rolled back: {{ stack_outcome | regex_replace('^failed: ', '') }}"
+
+        - name: Take down what the first deploy started
+          when: not stack_present.stat.exists
+          community.docker.docker_compose_v2:
+            project_src: "{{ stack_dir }}"
+            project_name: "{{ stack_project }}"
+            state: absent
+            remove_orphans: true
+
+        - name: Remove the compose.yaml of the first deploy
+          when: not stack_present.stat.exists
+          ansible.builtin.file:
+            path: "{{ stack_dir }}/compose.yaml"
+            state: absent
+
+      rescue:
+        - name: Note that the undo failed too
+          ansible.builtin.set_fact:
+            stack_outcome: >-
+              {{ stack_outcome }}; the undo failed too, at '{{ ansible_failed_task.name }}':
+              {{ (ansible_failed_result.msg | default('no message') | string).splitlines() | first | default('') }}
+
+# The one line `plx deploy` reads (the playbook's header says its form).
+- name: Result
+  ansible.builtin.debug:
+    msg: "{{ stack_project | default('the stack') }}: {{ stack_outcome }}"
+  failed_when: stack_outcome not in ['deployed', 'unchanged', 'would deploy']

@@ -3,7 +3,6 @@ import { test } from 'node:test';
 import { Context } from './context.ts';
 import {
   deployLegs,
-  deploymentSlug,
   ENVIRONMENT_BRANCHES,
   environmentOf,
   parseInventoryFile,
@@ -11,7 +10,6 @@ import {
   recordsWithoutTarget,
   selectDeployTargets,
   targetsIn,
-  untargetedError,
 } from './deployTargets.ts';
 import { fakeIo } from './testing/fakeIo.ts';
 
@@ -98,12 +96,6 @@ test('an app declared with a target in two files for the same environment is an 
   );
 });
 
-test('the deployment slug is the app in production and app-environment elsewhere', () => {
-  assert.equal(deploymentSlug('website'), 'website');
-  assert.equal(deploymentSlug('website', 'production'), 'website');
-  assert.equal(deploymentSlug('website', 'staging'), 'website-staging');
-});
-
 test('deployLegs: a leg per app of the repo with a target, sorted; the rest are named, and foreign records start nothing', () => {
   const targets = { beszel: 'ssh://plexus@host-c', website: 'ssh://plexus@host-a' };
   assert.deepEqual(deployLegs(targets, ['pocket-id', 'beszel']), {
@@ -126,7 +118,7 @@ test('recordsWithoutTarget: the records of an environment in files without a tar
   assert.deepEqual(recordsWithoutTarget(files, 'staging'), { website: ['inventory/host_vars/vm103.yml'] });
 });
 
-test('an app of the repo with a record and no target is neither a leg nor without: the error names it and its file', async () => {
+test('an app of the repo with a record and no target is neither a leg nor without, with its file', async () => {
   const io = fakeIo({
     inv: {
       host_vars: {
@@ -144,10 +136,6 @@ test('an app of the repo with a record and no target is neither a leg nor withou
   assert.deepEqual(legs, [{ app: 'beszel', host: 'ssh://plexus@vm104' }]);
   assert.deepEqual(without, ['unrecorded']);
   assert.deepEqual(untargeted, [{ app: 'pocket-id', files: ['/inv/host_vars/vm103.yml'] }]);
-  assert.match(
-    untargetedError(untargeted, 'production').message,
-    /^pocket-id has a record in production in \/inv\/host_vars\/vm103\.yml, which names no plexus_deploy_target$/,
-  );
 });
 
 test('the environment follows the branch on a push or a run by hand, and a given one stands in', () => {

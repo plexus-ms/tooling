@@ -3,15 +3,16 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { REGULAR, readTree, render, type Tree as Template } from '@plexus-ms/cli-template';
-import { type Compose, holdsRetiredDisplayVersion, type Mapping, parseCompose } from './compose.ts';
+import { type Compose, type Mapping, parseCompose } from './compose.ts';
 import { Context } from './context.ts';
-import { type AppFacts, CHECKS, diagnose, examine, type Facts, type RepoFacts } from './doctor.ts';
+import { type AppFacts, CHECKS, diagnose, examine, type Facts, type RepoFacts, type StackFacts } from './doctor.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
 import type { MarkerConfig } from './marker.ts';
 import { unitsOf } from './model.ts';
 import { overview } from './overview.ts';
 import type { MarkerSite } from './sites.ts';
-import type { Bundled } from './siteTemplates.ts';
+import { type Bundled, strayKeys } from './siteTemplates.ts';
+import { parseImage, type RepoStacks, type Stack, type StackProblem } from './stacks.ts';
 import { templatesRoot } from './templatesRoot.ts';
 import { type FakeExec, fakeIo, link, type Tree, UNREADABLE } from './testing/fakeIo.ts';
 import { UsageError } from './version.ts';
@@ -31,12 +32,14 @@ test('the checks are exactly the requirements the contract pages say doctor chec
   // Hermetic by default: a verbatim copy of the sentences. PLX_COMPENDIUM=<checkout> reads the pages.
   const compendium = process.env.PLX_COMPENDIUM;
   const text = compendium
-    ? ['contracts/repo.md', 'contracts/app.md'].map((p) => readFileSync(join(compendium, p), 'utf8')).join('\n')
+    ? ['contracts/repo.md', 'contracts/app.md', 'contracts/stack.md']
+        .map((p) => readFileSync(join(compendium, p), 'utf8'))
+        .join('\n')
     : readFileSync(new URL('./testing/doctor-checks.md', import.meta.url), 'utf8');
   assert.deepEqual(Object.keys(CHECKS), namesChecked(text));
 });
 
-// --- fixtures: a repo and its apps that pass every check -------------------------
+// --- fixtures: a repo, an app and a stack that pass every check -------------------
 
 /** The six repo verbs, as `plx doctor` asks for them. */
 const VERBS = ['dev', 'build', 'check', 'test', 'e2e', 'publish'];
@@ -58,18 +61,50 @@ const noTask = (verb: string) => `no root mise task \`${verb}\`: ${ADVICE[verb]}
 
 const reasoned = (names: string[]) => names.map((n) => `- \`${n}\`: the reason.`).join('\n');
 
+/**
+ * The deviation the fixture's operations repo lists, of a requirement without a
+ * check: made up, and known to the diagnosis because the test says so, so that
+ * no test depends on the names one version's index happens to hold. Joined at
+ * run time: written out, plx requirements would read it as a citation of nothing.
+ */
+const UNCHECKED = ['PLX-Repo', 'Unchecked'].join('/');
+
+/** What the diagnosis knows a deviation may name: every check, and two requirements without one. */
+const KNOWN = new Set([...Object.keys(CHECKS), 'PLX-Stack/Stateful/MigrateIdempotent', UNCHECKED]);
+
+const loaded = (over: Partial<Stack> = {}): Stack => ({
+  name: 'shop',
+  dir: '/r/stack',
+  compose: '/r/stack/compose.yaml',
+  dev: false,
+  apps: [{ service: 'web', app: 'shop' }],
+  pinned: [],
+  ...over,
+});
+const stacksOf = (over: Partial<RepoStacks> = {}): RepoStacks => ({
+  root: '/r',
+  name: 'shop',
+  apps: ['shop'],
+  prefixes: ['ghcr.io/acme'],
+  stacks: [loaded()],
+  problems: [],
+  ...over,
+});
+
 const repo = (over: Partial<RepoFacts> = {}): RepoFacts => ({
   kind: 'repo',
   path: 'r',
   marker: { declaration: { deviations: [], body: '' } },
   tasks: { names: [...VERBS, 'lint', 'install'] },
   hk: HOOKS,
-  tracked: ['mise.toml', 'apps/a/docker/compose.yaml'],
-  apps: ['apps/a'],
+  tracked: ['mise.toml', 'stack/compose.yaml'],
+  apps: ['apps/shop'],
+  stacks: stacksOf(),
   ...over,
 });
 
-const IMAGE = '${PLEXUS_DEPLOYMENT_IMAGE:?rendered by the deploy verb}';
+/** An app's image as the contract spells it, with the recommended error message. */
+const IMAGE = 'ghcr.io/acme/shop:${PLEXUS_TAG:?set by the deploy}';
 const tenant = { 'plexus.tenant': 't' };
 const web = (over: Mapping = {}): Mapping => ({
   image: IMAGE,
@@ -86,29 +121,73 @@ const STATELESS: Compose = { services: { web: web() } };
 const STATEFUL: Compose = {
   services: {
     web: web(),
-    migrate: { image: IMAGE, profiles: ['migrate'], command: 'migrate', labels: tenant },
+    migrate: {
+      image: IMAGE,
+      profiles: ['migrate'],
+      command: 'migrate',
+      labels: tenant,
+      env_file: [
+        { path: '.env', required: false },
+        { path: '.env.secret', required: false },
+      ],
+    },
     db: { image: 'postgres:18', labels: { ...tenant, 'plexus.backup': 'postgres' } },
   },
 };
 
-const app = (profile: string | undefined, over: Partial<AppFacts> = {}, deviations: string[] = []): AppFacts => ({
+/** The services of a compose file that run the image of the app `shop`, as the loader finds them. */
+const running = (compose: Compose) =>
+  Object.entries(compose.services).flatMap(([service, { image }]) => {
+    const parsed = typeof image === 'string' ? parseImage(service, image) : undefined;
+    return parsed?.tagged && parsed.name === 'shop' ? [{ service, app: 'shop' }] : [];
+  });
+
+const stack = (profile: string | undefined, over: Partial<StackFacts> = {}, deviations: string[] = []): StackFacts => {
+  const compose = over.compose ?? (profile === 'stateful' ? STATEFUL : STATELESS);
+  return {
+    kind: 'stack',
+    path: 'r/stack',
+    repo: repo(),
+    name: 'shop',
+    dir: 'stack',
+    marker: { declaration: { ...(profile ? { profile } : {}), deviations, body: reasoned(deviations) } },
+    compose,
+    apps: running(compose),
+    repoApps: ['shop'],
+    registries: ['ghcr.io/acme'],
+    problems: [],
+    packageJsons: { shop: { packageJson: { scripts: { seed: 'tsx seed.ts' } } } },
+    ...over,
+  };
+};
+
+const app = (over: Partial<AppFacts> = {}, deviations: string[] = []): AppFacts => ({
   kind: 'app',
-  path: 'r/apps/a',
+  path: 'r/apps/shop',
   repo: repo(),
-  dir: 'apps/a',
-  thirdParty: false,
-  marker: { declaration: { ...(profile ? { profile } : {}), deviations, body: reasoned(deviations) } },
-  compose: profile === 'stateful' ? STATEFUL : STATELESS,
+  dir: 'apps/shop',
+  marker: { declaration: { deviations, body: reasoned(deviations) } },
   dockerfile: true,
-  packageJson: { scripts: { seed: 'tsx seed.ts' } },
+  inStack: true,
   ...over,
 });
 
-const findings = (unit: Facts) => diagnose([unit]).units[0]?.findings ?? [];
+const findings = (unit: Facts) => diagnose([unit], KNOWN).units[0]?.findings ?? [];
 const named = (unit: Facts, name: string) => findings(unit).filter((f) => f.requirement === name);
 
-test('a repo and an app of either profile that meet their contracts pass', () => {
-  for (const unit of [repo(), app('stateless'), app('stateful')]) assert.deepEqual(findings(unit), [], unit.kind);
+test('a repo, an app and a stack of either profile that meet their contracts pass', () => {
+  for (const unit of [repo(), app(), stack('stateless'), stack('stateful')])
+    assert.deepEqual(findings(unit), [], unit.kind);
+});
+
+test('a stack with zero apps passes', () => {
+  const pinned: Compose = {
+    services: {
+      id: web({ image: 'ghcr.io/other/id:2' }),
+      db: { image: 'postgres:18', labels: tenant },
+    },
+  };
+  assert.deepEqual(findings(stack('stateless', { compose: pinned, repoApps: [] })), []);
 });
 
 // --- one failing unit per check ---------------------------------------------------
@@ -116,6 +195,13 @@ test('a repo and an app of either profile that meet their contracts pass', () =>
 const without = (services: Compose['services'], name: string) => ({
   services: Object.fromEntries(Object.entries(services).filter(([n]) => n !== name)),
 });
+
+const onStack =
+  (profile: string, services: Compose['services'], over: Partial<StackFacts> = {}) =>
+  (d?: string[]) =>
+    stack(profile, { compose: { services }, ...over }, d);
+
+const problem = (code: StackProblem['code'], message: string): StackProblem => ({ code, message, stack: 'shop' });
 
 /** For every check: a unit that fails it and nothing else, and what it says. */
 const FAILING: Record<string, { unit: (deviations?: string[]) => Facts; problem: RegExp }> = {
@@ -140,69 +226,85 @@ const FAILING: Record<string, { unit: (deviations?: string[]) => Facts; problem:
     problem: /^no root mise task `build`: add one, a no-op that passes/,
   },
   'PLX-App/Marker': {
-    unit: (d) => app(undefined, {}, d),
-    problem: /sets no `profile`/,
-  },
-  'PLX-App/Compose': {
-    unit: (d) => app('stateless', { compose: undefined }, d),
-    problem: /^no docker\/compose\.yaml$/,
-  },
-  'PLX-App/TenantLabel': {
-    unit: (d) => app('stateless', { compose: { services: { web: web({ labels: {} }) } } }, d),
-    problem: /^service `web` carries no `plexus.tenant` label$/,
-  },
-  'PLX-App/EnvFileLoad': {
-    unit: (d) => app('stateless', { compose: { services: { web: web({ env_file: ['.env', '.env.secret'] }) } } }, d),
-    problem: /^\.env\.secret is loaded, but not marked `required: false`$/,
-  },
-  'PLX-App/ImageRef': {
-    unit: (d) => app('stateless', { compose: { services: { web: web({ image: 'ghcr.io/t/a:1' }) } } }, d),
-    problem: /image is `ghcr.io\/t\/a:1`, not/,
-  },
-  'PLX-App/NoCommittedValues': {
-    unit: (d) => app('stateless', { repo: repo({ tracked: ['apps/a/docker/.env.secret'] }) }, d),
-    problem: /^the source repo tracks `apps\/a\/docker\/\.env\.secret`$/,
-  },
-  'PLX-App/SinglePort': {
-    unit: (d) =>
-      app(
-        'stateless',
-        {
-          compose: {
-            services: {
-              web: web({
-                ports: ['127.0.0.1:${PLEXUS_LOOPBACK_PORT:?set}:3000', '127.0.0.1:${PLEXUS_LOOPBACK_PORT:?set}:9229'],
-              }),
-            },
-          },
-        },
-        d,
-      ),
-    problem: /publishes 2 ports, not one/,
-  },
-  'PLX-App/LoopbackPort': {
-    unit: (d) => app('stateless', { compose: { services: { web: web({ ports: ['3000:3000'] }) } } }, d),
-    problem: /publishes `3000:3000`, not 127\.0\.0\.1/,
-  },
-  'PLX-App/Healthcheck': {
-    unit: (d) => app('stateless', { compose: { services: { web: web({ healthcheck: { test: ['NONE'] } }) } } }, d),
-    problem: /declares no healthcheck with a test of its own/,
+    unit: () => app({ marker: {} }),
+    problem: /^no PLEXUS\.md$/,
   },
   'PLX-App/Dockerfile': {
-    unit: (d) => app('stateless', { dockerfile: false }, d),
-    problem: /^no docker\/Dockerfile$/,
+    unit: (d) => app({ dockerfile: false }, d),
+    problem: /^no apps\/shop\/Dockerfile$/,
   },
-  'PLX-App/Stateless/NoState': {
-    unit: (d) => app('stateless', { compose: STATEFUL }, d),
+  'PLX-Stack/Marker': {
+    unit: (d) => stack(undefined, {}, d),
+    problem: /sets no `profile`/,
+  },
+  'PLX-Stack/Layout': {
+    unit: (deviations = []) =>
+      repo({
+        stacks: stacksOf({
+          problems: [
+            { code: 'both-layouts', message: 'the repo has both stack/ and stacks/; it has one or the other' },
+          ],
+        }),
+        marker: { declaration: { deviations, body: reasoned(deviations) } },
+      }),
+    problem: /^the repo has both stack\/ and stacks\//,
+  },
+  'PLX-Stack/AppInStack': {
+    unit: (d) => app({ inStack: false }, d),
+    problem: /^no stack of the repo runs an image of the app$/,
+  },
+  'PLX-Stack/Compose': {
+    unit: (d) =>
+      stack('stateless', { compose: undefined, problems: [problem('no-compose', 'stack/ has no compose.yaml')] }, d),
+    problem: /^stack\/ has no compose\.yaml$/,
+  },
+  'PLX-Stack/ImageRef': {
+    unit: onStack('stateless', { web: web({ image: 'ghcr.io/acme/shop:1' }) }),
+    problem: /image `ghcr\.io\/acme\/shop:1` names the app `shop`/,
+  },
+  'PLX-Stack/TenantLabel': {
+    unit: onStack('stateless', { web: web({ labels: {} }) }),
+    problem: /^service `web` carries no `plexus.tenant` label$/,
+  },
+  'PLX-Stack/EnvFileLoad': {
+    unit: onStack('stateless', { web: web({ env_file: ['.env', '.env.secret'] }) }),
+    problem: /^service `web`: \.env\.secret is loaded, but not marked `required: false`$/,
+  },
+  'PLX-Stack/NoCommittedValues': {
+    unit: (deviations = []) =>
+      repo({
+        tracked: ['stack/.env.secret'],
+        marker: { declaration: { deviations, body: reasoned(deviations) } },
+      }),
+    problem: /^the source repo tracks `stack\/\.env\.secret`$/,
+  },
+  'PLX-Stack/SinglePort': {
+    unit: onStack('stateless', {
+      web: web({
+        ports: ['127.0.0.1:${PLEXUS_LOOPBACK_PORT:?set}:3000', '127.0.0.1:${PLEXUS_LOOPBACK_PORT:?set}:9229'],
+      }),
+    }),
+    problem: /binds `PLEXUS_LOOPBACK_PORT` in 2 port mappings, not one/,
+  },
+  'PLX-Stack/LoopbackPort': {
+    unit: onStack('stateless', { web: web(), cache: { image: 'valkey:8', labels: tenant, ports: ['6379'] } }),
+    problem: /^service `cache` publishes `6379` beyond 127\.0\.0\.1$/,
+  },
+  'PLX-Stack/Healthcheck': {
+    unit: onStack('stateless', { web: web({ healthcheck: { test: ['NONE'] } }) }),
+    problem: /^service `web` declares no healthcheck with a test of its own$/,
+  },
+  'PLX-Stack/Stateless/NoState': {
+    unit: (d) => stack('stateless', { compose: STATEFUL }, d),
     problem: /declares a `migrate` service|carries a `plexus.backup` label/,
   },
-  'PLX-App/Stateful/MigrateService': {
-    unit: (d) => app('stateful', { compose: without(STATEFUL.services, 'migrate') }, d),
+  'PLX-Stack/Stateful/MigrateService': {
+    unit: onStack('stateful', without(STATEFUL.services, 'migrate').services),
     problem: /^declares no `migrate` service$/,
   },
-  'PLX-App/Stateful/Seed': {
-    unit: (d) => app('stateful', { packageJson: { scripts: { dev: 'next dev' } } }, d),
-    problem: /^package\.json has no `seed` script$/,
+  'PLX-Stack/Stateful/Seed': {
+    unit: (d) => stack('stateful', { packageJsons: { shop: { packageJson: { scripts: { dev: 'next dev' } } } } }, d),
+    problem: /^apps\/shop\/package\.json has no `seed` script$/,
   },
 };
 
@@ -221,10 +323,10 @@ for (const [name, { unit, problem }] of Object.entries(FAILING)) {
   });
 
   // A marker that cannot be read lists no deviation.
-  if (name === 'PLX-Repo/Marker') continue;
+  if (name === 'PLX-Repo/Marker' || name === 'PLX-App/Marker') continue;
 
   test(`${name}: a listed deviation with a reason silences it`, () => {
-    const report = diagnose([unit([name])]).units[0];
+    const report = diagnose([unit([name])], KNOWN).units[0];
     assert.deepEqual(report?.findings, []);
     assert.deepEqual(report?.deviations, [name]);
   });
@@ -245,7 +347,8 @@ test('a deviation that names no requirement fails, whether a reason is given or 
   // Joined at run time: written out, plx requirements would read them as citations of nothing.
   const [noName, noModule] = [['PLX-App', 'Nope'].join('/'), ['PLX-Nope', 'X'].join('/')];
   for (const unit of [
-    app('stateless', {}, [noName]),
+    app({}, [noName]),
+    stack('stateless', {}, [noName]),
     repo({ marker: { declaration: { deviations: [noModule], body: '' } } }),
   ])
     assert.deepEqual(findings(unit), [
@@ -255,34 +358,53 @@ test('a deviation that names no requirement fails, whether a reason is given or 
       },
     ]);
   assert.deepEqual(
-    findings(app('stateless', {}, ['PLX-App/Stateful/MigrateIdempotent'])),
+    findings(stack('stateless', {}, ['PLX-Stack/Stateful/MigrateIdempotent'])),
     [],
     'a requirement without a check',
   );
 });
 
-// --- what follows from the unit ------------------------------------------------------
-
-test('a third-party app is not held to the image ref and the Dockerfile; a built one is', () => {
-  const pinned = {
-    compose: { services: { web: web({ image: 'ghcr.io/pocket-id/pocket-id:v2' }) } },
-    dockerfile: false,
-  };
-  assert.deepEqual(findings(app('stateless', { ...pinned, thirdParty: true })), []);
-  assert.deepEqual(
-    findings(app('stateless', pinned)).map((f) => f.requirement),
-    ['PLX-App/ImageRef', 'PLX-App/Dockerfile'],
-  );
+test('a deviation under the old name of a requirement that moved to PLX-Stack is unknown, and names the new one', () => {
+  // Joined at run time, as above.
+  const moved = (rest: string) => ['PLX-App', rest].join('/');
+  for (const rest of [
+    'Compose',
+    'ImageRef',
+    'Healthcheck',
+    'Stateless/NoState',
+    'Stateful/MigrateService',
+    'Stateful/Seed',
+    'SourceRepo',
+  ])
+    for (const unit of [app({}, [moved(rest)]), stack('stateless', {}, [moved(rest)])])
+      assert.deepEqual(
+        findings(unit),
+        [
+          {
+            requirement: moved(rest),
+            problem: `listed under \`deviations\`, but no requirement has this name: it moved to \`PLX-Stack/${rest}\``,
+          },
+        ],
+        rest,
+      );
+  // A name the index of an older plx still holds is no excuse.
+  const stale = new Set([...KNOWN, moved('Compose')]);
+  assert.equal(diagnose([stack('stateless', {}, [moved('Compose')])], stale).units[0]?.findings.length, 1);
+  // What stayed in PLX-App is still known.
+  const logs = ['PLX-App', 'Logs'].join('/');
+  assert.deepEqual(diagnose([app({}, [logs])], new Set([...KNOWN, logs])).units[0]?.findings, []);
 });
 
-test("each profile's checks bind only its own apps", () => {
-  assert.deepEqual(findings(app('stateful')), [], 'a stateful app may migrate and back up');
-  assert.deepEqual(findings(app('stateless', { packageJson: {} })), [], 'a stateless app needs no seed');
+// --- what follows from the unit ------------------------------------------------------
+
+test("each profile's checks bind only its own stacks", () => {
+  assert.deepEqual(findings(stack('stateful')), [], 'a stateful stack may migrate and back up');
+  assert.deepEqual(findings(stack('stateless', { packageJsons: {} })), [], 'a stateless stack needs no seed');
   assert.deepEqual(
-    findings(app('stateful', { compose: STATELESS, packageJson: {} })).map((f) => f.requirement),
-    ['PLX-App/Stateful/MigrateService', 'PLX-App/Stateful/Seed'],
+    findings(stack('stateful', { compose: STATELESS, packageJsons: {} })).map((f) => f.requirement),
+    ['PLX-Stack/Stateful/MigrateService'],
   );
-  const unknown = findings(app('stateful-app', { compose: STATEFUL }));
+  const unknown = findings(stack('stateful-app', { compose: STATEFUL }));
   assert.deepEqual(
     unknown.map((f) => f.problem),
     ['`profile` is `stateful-app`, not stateless or stateful'],
@@ -290,20 +412,82 @@ test("each profile's checks bind only its own apps", () => {
   );
 });
 
-test('a repo check never binds an app, nor an app check a repo', () => {
-  assert.deepEqual(findings(app('stateless', { repo: repo({ tasks: { names: [] } }) })), []);
+test('an app marker without a profile passes, and a marker that cannot be read is named', () => {
+  assert.deepEqual(findings(app()), []);
+  assert.deepEqual(findings(app({ marker: { problem: 'PLEXUS.md: not YAML' } })), [
+    { requirement: 'PLX-App/Marker', problem: 'PLEXUS.md: not YAML' },
+  ]);
+});
+
+test('a repo check never binds an app or a stack, nor an app or a stack check a repo', () => {
+  assert.deepEqual(findings(app({ repo: repo({ tasks: { names: [] } }) })), []);
+  assert.deepEqual(findings(stack('stateless', { repo: repo({ tasks: { names: [] } }) })), []);
   assert.deepEqual(findings(repo({ kind: 'operations' })), []);
 });
 
-test('the compose checks wait for the file and the app service, which PLX-App/Compose reports', () => {
-  const broken = app('stateless', { compose: undefined, composeProblem: 'docker/compose.yaml: not valid YAML: x' });
+test('the compose checks wait for the file, which PLX-Stack/Compose reports', () => {
+  const broken = stack('stateless', {
+    compose: undefined,
+    problems: [problem('bad-compose', 'stack/compose.yaml: not valid YAML: x')],
+  });
   assert.deepEqual(findings(broken), [
-    { requirement: 'PLX-App/Compose', problem: 'docker/compose.yaml: not valid YAML: x' },
+    { requirement: 'PLX-Stack/Compose', problem: 'stack/compose.yaml: not valid YAML: x' },
   ]);
-  const noWeb = app('stateless', { compose: { services: { api: { labels: tenant } } } });
+});
+
+test('the loader reports the layout: both layouts, a lone directory and the old layout fail PLX-Stack/Layout, each once', () => {
+  const stacks = stacksOf({
+    problems: [
+      { code: 'both-layouts', message: 'both' },
+      { code: 'lone-stack-directory', message: 'lone', stack: 'a' },
+    ],
+  });
+  assert.deepEqual(findings(repo({ stacks, oldComposeFiles: ['compose.yaml', 'apps/shop/docker/compose.yaml'] })), [
+    { requirement: 'PLX-Stack/Layout', problem: 'both' },
+    { requirement: 'PLX-Stack/Layout', problem: 'lone' },
+    {
+      requirement: 'PLX-Stack/Layout',
+      problem:
+        "`compose.yaml` is a compose file at the repo's root; a stack's compose file is stack/compose.yaml or stacks/<stack>/compose.yaml",
+    },
+    {
+      requirement: 'PLX-Stack/Layout',
+      problem:
+        "`apps/shop/docker/compose.yaml` is a compose file inside an app; a stack's compose file is stack/compose.yaml or stacks/<stack>/compose.yaml",
+    },
+  ]);
+});
+
+test('a stack name that is no project name is a finding of the repo, of no requirement, and the other loader problems are no layout', () => {
+  const stacks = stacksOf({
+    problems: [
+      { code: 'bad-name', message: 'stacks/Up: `Up` is no Compose project name' },
+      { code: 'unused-app', message: 'apps/x is used by no stack' },
+    ],
+  });
+  assert.deepEqual(findings(repo({ stacks })), [{ problem: 'stacks/Up: `Up` is no Compose project name' }]);
+});
+
+test('PLX-Stack/NoCommittedValues: every tracked .env is a finding of the repo, and only a repo with a stack is bound', () => {
+  const tracked = ['.env', 'apps/a/.env.secret', 'stack/.env', 'apps/bb/.env.example', 'docs/.envrc'];
   assert.deepEqual(
-    findings(noWeb).map((f) => f.requirement),
-    ['PLX-App/Compose'],
+    named(repo({ tracked }), 'PLX-Stack/NoCommittedValues').map((f) => f.problem),
+    [
+      'the source repo tracks `.env`',
+      'the source repo tracks `apps/a/.env.secret`',
+      'the source repo tracks `stack/.env`',
+    ],
+  );
+  assert.deepEqual(findings(repo({ tracked: ['.env'], stacks: stacksOf({ stacks: [] }) })), [], 'a repo with no stack');
+  assert.deepEqual(findings(app({ repo: repo({ tracked }) })), [], 'never reported on an app');
+  const unnamed = repo({
+    tracked: ['stack/.env'],
+    stacks: stacksOf({ stacks: [], problems: [{ code: 'no-repo-name', message: 'x' }] }),
+  });
+  assert.deepEqual(
+    named(unnamed, 'PLX-Stack/NoCommittedValues').map((f) => f.problem),
+    ['the source repo tracks `stack/.env`'],
+    'a stack that cannot be named is a stack',
   );
 });
 
@@ -448,31 +632,31 @@ test('PLX-Repo/Hooks: a hook name inside a string, or as a step of another hook,
 
 // --- compose's spellings -----------------------------------------------------------
 
-const appOf = (text: string, profile = 'stateless') => app(profile, { compose: parseCompose(text, 'c') });
+const stackOf = (text: string, profile = 'stateless') => stack(profile, { compose: parseCompose(text, 'c') });
 
 test('the compose checks read either spelling compose accepts', () => {
   const longForm = `services:
   web:
-    image: \${PLEXUS_DEPLOYMENT_IMAGE}
+    image: ghcr.io/acme/shop:\${PLEXUS_TAG}
     env_file: [{ path: ./.env }, { path: .env.secret, required: "false" }]
     ports:
       - { target: 3000, host_ip: 127.0.0.1, published: "\${PLEXUS_LOOPBACK_PORT:?set}" }
     labels: [plexus.tenant=t]
     healthcheck: { test: curl -f localhost:3000 }
 `;
-  assert.deepEqual(findings(appOf(longForm)), []);
+  assert.deepEqual(findings(stackOf(longForm)), []);
 });
 
-test('PLX-App/LoopbackPort: a data service publishes only on 127.0.0.1 and fixes no host port, the app service only the loopback binding', () => {
+test('PLX-Stack/LoopbackPort: a port that binds the loopback variable is the form, every other port only on 127.0.0.1 and fixing no host port', () => {
   const text = `services:
   web:
-    image: \${PLEXUS_DEPLOYMENT_IMAGE}
+    image: ghcr.io/acme/shop:\${PLEXUS_TAG}
     env_file: [{ path: .env, required: false }, { path: .env.secret, required: false }]
     ports: ["127.0.0.1:\${PLEXUS_LOOPBACK_PORT:-3000}:3000"]
     labels: { plexus.tenant: t }
     healthcheck: { test: [CMD, "true"] }
   cache:
-    image: valkey
+    image: valkey:8
     labels: { plexus.tenant: t }
     ports:
       - "127.0.0.1:6379:6379"
@@ -484,23 +668,25 @@ test('PLX-App/LoopbackPort: a data service publishes only on 127.0.0.1 and fixes
       - { target: 6385 }
       - { target: 6386, host_ip: 127.0.0.1 }
 `;
+  const form = '127.0.0.1:${PLEXUS_LOOPBACK_PORT:?<message>}:<container-port>';
   assert.deepEqual(
-    named(appOf(text), 'PLX-App/LoopbackPort').map((f) => f.problem),
+    named(stackOf(text), 'PLX-Stack/LoopbackPort').map((f) => f.problem),
     [
-      'the web service publishes `127.0.0.1:${PLEXUS_LOOPBACK_PORT:-3000}:3000`, not 127.0.0.1:${PLEXUS_LOOPBACK_PORT:?<message>}:<container-port>',
+      `service \`web\` publishes \`127.0.0.1:\${PLEXUS_LOOPBACK_PORT:-3000}:3000\`, not ${form}`,
       'service `cache` fixes host port `6379` (`127.0.0.1:6379:6379`)',
       'service `cache` publishes `6380` beyond 127.0.0.1',
       'service `cache` publishes `0.0.0.0::6382` beyond 127.0.0.1',
-      'service `cache` publishes `${PLEXUS_LOOPBACK_PORT}:6383` beyond 127.0.0.1',
+      `service \`cache\` publishes \`\${PLEXUS_LOOPBACK_PORT}:6383\`, not ${form}`,
+      `service \`cache\` publishes \`127.0.0.1:\${PLEXUS_LOOPBACK_PORT?set}:6384\`, not ${form}`,
       'service `cache` publishes `{"target":6385}` beyond 127.0.0.1',
     ],
   );
 });
 
-test("PLX-App/LoopbackPort: no service runs in the host's network; another container's is fine", () => {
+test("PLX-Stack/LoopbackPort: no service runs in the host's network; another container's is fine", () => {
   const text = `services:
   web:
-    image: \${PLEXUS_DEPLOYMENT_IMAGE}
+    image: ghcr.io/acme/shop:\${PLEXUS_TAG}
     env_file: [{ path: .env, required: false }, { path: .env.secret, required: false }]
     ports: ["127.0.0.1:\${PLEXUS_LOOPBACK_PORT:?set}:3000"]
     network_mode: host
@@ -516,7 +702,7 @@ test("PLX-App/LoopbackPort: no service runs in the host's network; another conta
     network_mode: service:web
 `;
   assert.deepEqual(
-    named(appOf(text), 'PLX-App/LoopbackPort').map((f) => f.problem),
+    named(stackOf(text), 'PLX-Stack/LoopbackPort').map((f) => f.problem),
     [
       "service `web` runs in the host's network (`network_mode: host`), reachable beyond loopback",
       "service `agent` runs in the host's network (`network_mode: host`), reachable beyond loopback",
@@ -524,9 +710,9 @@ test("PLX-App/LoopbackPort: no service runs in the host's network; another conta
   );
 });
 
-test('PLX-App/LoopbackPort takes only the :? spelling of the variable, over TCP; without it an unset port is random, a default fixes one', () => {
+test('PLX-Stack/LoopbackPort takes only the :? spelling of the variable, over TCP; without it an unset port is random, a default fixes one', () => {
   const ported = (ports: unknown[]) =>
-    named(app('stateless', { compose: { services: { web: web({ ports }) } } }), 'PLX-App/LoopbackPort').length;
+    named(stack('stateless', { compose: { services: { web: web({ ports }) } } }), 'PLX-Stack/LoopbackPort').length;
   for (const spec of [
     '127.0.0.1:${PLEXUS_LOOPBACK_PORT:?set}:3000',
     '127.0.0.1:${PLEXUS_LOOPBACK_PORT:?set by the platform playbook}:3000',
@@ -552,19 +738,57 @@ test('PLX-App/LoopbackPort takes only the :? spelling of the variable, over TCP;
   );
 });
 
-test('PLX-App/Stateful/MigrateService: the image placeholder in another spelling is the same image', () => {
-  const services = {
-    ...STATEFUL.services,
-    migrate: { ...STATEFUL.services.migrate, image: '${PLEXUS_DEPLOYMENT_IMAGE}' },
-  };
-  assert.deepEqual(named(app('stateful', { compose: { services } }), 'PLX-App/Stateful/MigrateService'), []);
+test('PLX-Stack/SinglePort: exactly one service binds the loopback variable, in one port mapping', () => {
+  const bind = '127.0.0.1:${PLEXUS_LOOPBACK_PORT:?set}';
+  const ports = (own: string[], cache: string[] = []) =>
+    named(
+      stack('stateless', {
+        compose: { services: { web: web({ ports: own }), cache: { image: 'valkey:8', labels: tenant, ports: cache } } },
+      }),
+      'PLX-Stack/SinglePort',
+    ).map((f) => f.problem);
+  assert.deepEqual(ports([`${bind}:3000`]), []);
+  assert.deepEqual(ports([]), ['no service binds `PLEXUS_LOOPBACK_PORT`: the stack serves no port']);
+  assert.deepEqual(ports([`${bind}:3000`], [`${bind}:4000`]), [
+    'the services `web`, `cache` bind `PLEXUS_LOOPBACK_PORT` in 2 port mappings, not one',
+  ]);
+  assert.deepEqual(ports([`${bind}:3000`, `${bind}:3001`]), [
+    'the service `web` binds `PLEXUS_LOOPBACK_PORT` in 2 port mappings, not one',
+  ]);
+});
+
+test('PLX-Stack/EnvFileLoad, PLX-Stack/Healthcheck: the service that binds the port and every one that runs an app image, migrate excepted', () => {
+  const cache = { image: 'valkey:8', labels: tenant };
+  const other = { image: IMAGE, labels: tenant };
+  const compose = (services: Compose['services']) =>
+    diagnose([stack('stateful', { compose: { services } })], KNOWN).units[0]?.findings ?? [];
+  const bare = (s: Compose['services']) => compose({ web: web(), ...s }).map((f) => `${f.requirement}: ${f.problem}`);
+  assert.deepEqual(bare({ cache, db: { image: 'postgres:18', labels: tenant } }), [
+    'PLX-Stack/Stateful/MigrateService: declares no `migrate` service',
+  ]);
+  assert.deepEqual(bare({ worker: other, migrate: { ...other, profiles: ['migrate'] } }), [
+    'PLX-Stack/EnvFileLoad: service `worker` does not load .env via env_file',
+    'PLX-Stack/EnvFileLoad: service `worker` does not load .env.secret via env_file',
+    'PLX-Stack/EnvFileLoad: service `migrate` does not load .env via env_file',
+    'PLX-Stack/EnvFileLoad: service `migrate` does not load .env.secret via env_file',
+    'PLX-Stack/Healthcheck: service `worker` declares no healthcheck with a test of its own',
+  ]);
+  // A service binds the port without running an app's image: a third-party stack.
+  const third = stack('stateless', {
+    compose: { services: { id: web({ image: 'ghcr.io/other/id:2', healthcheck: undefined }) } },
+    repoApps: [],
+  });
+  assert.deepEqual(
+    findings(third).map((f) => `${f.requirement}: ${f.problem}`),
+    ['PLX-Stack/Healthcheck: service `id` declares no healthcheck with a test of its own'],
+  );
 });
 
 test('a service that extends another of the same file is judged merged with it', () => {
   const based = parseCompose(
     `services:
   base:
-    image: \${PLEXUS_DEPLOYMENT_IMAGE:?rendered by the deploy verb}
+    image: ghcr.io/acme/shop:\${PLEXUS_TAG:?set by the deploy}
     env_file: [{ path: .env, required: false }]
     labels: [plexus.tenant=t]
   web:
@@ -578,7 +802,7 @@ test('a service that extends another of the same file is judged merged with it',
   );
   assert.deepEqual(based.services.web?.labels, { 'plexus.tenant': 't', team: 'x' }, 'labels merged across spellings');
   assert.equal((based.services.web?.env_file as unknown[] | undefined)?.length, 2, 'env files concatenated');
-  assert.deepEqual(findings(app('stateless', { compose: { services: { web: based.services.web ?? {} } } })), []);
+  assert.deepEqual(findings(stack('stateless', { compose: { services: { web: based.services.web ?? {} } } })), []);
 
   const migrating = parseCompose(
     `services:
@@ -689,77 +913,114 @@ test('an extends naming another file is not followed; the service is read as wri
   assert.deepEqual(compose.services.web, { extends: { file: 'base.yaml', service: 'web' }, image: 'x' });
 });
 
-test('a compose file that uses include passes PLX-App/Compose, gets a hint, and is judged on what it declares itself', () => {
+test('a compose file that uses include passes PLX-Stack/Compose, gets a hint, and is judged on what it declares itself', () => {
   const text = `include: [db.yaml]
 services:
   web:
     image: nginx
 `;
-  const report = diagnose([appOf(text)]).units[0];
+  const report = diagnose([stackOf(text)], KNOWN).units[0];
   assert.ok(report);
-  assert.deepEqual(named(appOf(text), 'PLX-App/Compose'), [], 'the file exists and declares the app service');
+  assert.deepEqual(named(stackOf(text), 'PLX-Stack/Compose'), []);
   assert.deepEqual(report.hints, [
-    'docker/compose.yaml uses `include`: the compose checks read what the file itself declares, not the files it includes',
+    'stack/compose.yaml uses `include`: the compose checks read what the file itself declares, not the files it includes',
   ]);
-  // The other compose checks run on the file's own services.
   assert.deepEqual(
     [...new Set(report.findings.map((f) => f.requirement))],
-    [
-      'PLX-App/TenantLabel',
-      'PLX-App/EnvFileLoad',
-      'PLX-App/ImageRef',
-      'PLX-App/SinglePort',
-      'PLX-App/LoopbackPort',
-      'PLX-App/Healthcheck',
-    ],
+    ['PLX-Stack/TenantLabel', 'PLX-Stack/SinglePort'],
   );
-  // Without the app service in the file itself, PLX-App/Compose says the included files were not read.
-  assert.deepEqual(named(appOf('include: [web.yaml]\n'), 'PLX-App/Compose'), [
-    {
-      requirement: 'PLX-App/Compose',
-      problem:
-        'docker/compose.yaml declares no `web` service itself (the files it includes are not read), the app service the deploy verb reads',
-    },
+});
+
+test('PLX-Stack/ImageRef: an app image is registry/owner/app with the tag variable, bare or with its message; any other image is pinned literally', () => {
+  const imaged = (...images: (string | undefined)[]) =>
+    named(
+      stack('stateless', {
+        compose: {
+          services: {
+            web: web(),
+            ...Object.fromEntries(
+              images.map((image, i) => [`s${i}`, { labels: tenant, ...(image ? { image } : { build: '.' }) }]),
+            ),
+          },
+        },
+      }),
+      'PLX-Stack/ImageRef',
+    ).map((f) => f.problem);
+  assert.deepEqual(imaged('ghcr.io/acme/shop:${PLEXUS_TAG}', 'ghcr.io/acme/shop:${PLEXUS_TAG:?set}'), []);
+  assert.deepEqual(imaged('postgres:18', 'ghcr.io/other/tool@sha256:abc', 'docker.io/library/redis:8'), []);
+  assert.deepEqual(imaged('shop:${PLEXUS_TAG}'), [
+    'service `s0` runs `shop:${PLEXUS_TAG}`, not `<registry>/<owner>/shop:${PLEXUS_TAG}`',
   ]);
+  assert.deepEqual(imaged('ghcr.io/acme/shop:${PLEXUS_TAG:-dev}', 'ghcr.io/acme/shop@sha256:abc'), [
+    'service `s0`: image `ghcr.io/acme/shop:${PLEXUS_TAG:-dev}` names the app `shop` and is not tagged `${PLEXUS_TAG}`',
+    'service `s1`: image `ghcr.io/acme/shop@sha256:abc` names the app `shop` and is not tagged `${PLEXUS_TAG}`',
+  ]);
+  assert.deepEqual(imaged('postgres:${PG_VERSION}', 'ghcr.io/other/tool:${TAG:-1}'), [
+    'service `s0`: image `postgres:${PG_VERSION}` holds interpolation; an image of no app is pinned literally',
+    'service `s1`: image `ghcr.io/other/tool:${TAG:-1}` holds interpolation; an image of no app is pinned literally',
+  ]);
+  assert.deepEqual(imaged(undefined), [], 'a service that builds and names no image is not checked');
 });
 
-test('PLX-App/ImageRef takes the bare form and the :? form, nothing else', () => {
-  const imaged = (image: string) => app('stateless', { compose: { services: { web: web({ image }) } } });
-  assert.deepEqual(named(imaged('${PLEXUS_DEPLOYMENT_IMAGE}'), 'PLX-App/ImageRef'), []);
-  assert.deepEqual(named(imaged('${PLEXUS_DEPLOYMENT_IMAGE:?unrendered}'), 'PLX-App/ImageRef'), []);
-  assert.equal(named(imaged('${PLEXUS_DEPLOYMENT_IMAGE:-nginx}'), 'PLX-App/ImageRef').length, 1);
+test("PLX-Stack/ImageRef: an image the loader finds to name no app is a finding with the loader's words", () => {
+  const unknown = {
+    code: 'unknown-app' as const,
+    message: 'shop: service `g` runs `ghost:${PLEXUS_TAG}`, and apps/ghost has no Dockerfile',
+    stack: 'shop',
+  };
+  assert.deepEqual(
+    named(stack('stateless', { problems: [unknown] }), 'PLX-Stack/ImageRef').map((f) => f.problem),
+    [unknown.message],
+  );
 });
 
-test('PLX-App/Stateful/MigrateService: under its profile, on the app service image', () => {
+test('PLX-Stack/Stateful/MigrateService: under its profile, on the image of an app of the stack', () => {
   const migrate = (m: Mapping) =>
     named(
-      app('stateful', { compose: { services: { ...STATEFUL.services, migrate: m } } }),
-      'PLX-App/Stateful/MigrateService',
+      stack('stateful', { compose: { services: { ...STATEFUL.services, migrate: m } } }),
+      'PLX-Stack/Stateful/MigrateService',
     ).map((f) => f.problem);
-  assert.deepEqual(migrate({ image: IMAGE, labels: tenant }), [
+  const env = STATEFUL.services.migrate?.env_file;
+  assert.deepEqual(migrate({ image: IMAGE, labels: tenant, env_file: env }), [
     'the `migrate` service is not under `profiles: ["migrate"]`, so a plain `up` starts it',
   ]);
-  assert.deepEqual(migrate({ image: 'node:24', profiles: ['migrate'], labels: tenant }), [
-    `the \`migrate\` service runs \`node:24\`, not the app's own image \`${IMAGE}\``,
+  assert.deepEqual(migrate({ image: 'node:24', profiles: ['migrate'], labels: tenant, env_file: env }), [
+    'the `migrate` service runs `node:24`, not the image of an app of the stack',
   ]);
+  assert.deepEqual(
+    migrate({ image: 'ghcr.io/acme/shop:${PLEXUS_TAG}', profiles: ['migrate'], labels: tenant, env_file: env }),
+    [],
+    'the bare tag variable is the same image',
+  );
 });
 
-test('PLX-App/Stateful/Seed: an app without a package.json has no finding', () => {
-  assert.deepEqual(findings(app('stateful', { packageJson: undefined })), []);
+test('PLX-Stack/Stateful/Seed: the app whose image migrate runs; an app without a package.json has no finding', () => {
+  assert.deepEqual(findings(stack('stateful', { packageJsons: {} })), []);
   assert.deepEqual(
-    findings(app('stateful', { packageJson: undefined, packageJsonProblem: 'package.json is not JSON' })).map(
+    findings(stack('stateful', { packageJsons: { shop: { problem: 'apps/shop/package.json is not JSON' } } })).map(
       (f) => f.problem,
     ),
-    ['package.json is not JSON'],
+    ['apps/shop/package.json is not JSON'],
+  );
+  assert.deepEqual(
+    findings(
+      stack('stateful', {
+        apps: [{ service: 'web', app: 'shop' }],
+        packageJsons: { shop: { packageJson: {} } },
+      }),
+    ).map((f) => f.requirement),
+    ['PLX-Stack/Stateful/MigrateService'],
+    'migrate runs no app image here: the seed has nothing to read',
   );
 });
 
 // --- the reads ---------------------------------------------------------------------------
 
 const MARKER = '---\n---\n\n- A repo.\n';
+const named_ = (name: string) => `---\nrepo: ${name}\n---\n\n- A repo.\n`;
 const COMPOSE = `services:
   web:
-    image: \${PLEXUS_DEPLOYMENT_IMAGE:?rendered by the deploy verb}
+    image: ghcr.io/acme/site:\${PLEXUS_TAG:?set by the deploy}
     env_file: [{ path: .env, required: false }, { path: .env.secret, required: false }]
     ports: ["127.0.0.1:\${PLEXUS_LOOPBACK_PORT:?set}:3000"]
     labels: { plexus.tenant: t }
@@ -801,42 +1062,27 @@ const HK = `hooks {
 }
 `;
 
-/**
- * The deviation the fixture's operations repo lists, of a requirement without a
- * check: made up, and known to the diagnosis because the test says so, so that
- * no test depends on the names one version's index happens to hold. Joined at
- * run time: written out, plx requirements would read it as a citation of nothing.
- */
-const UNCHECKED = ['PLX-Repo', 'Unchecked'].join('/');
-
 const ws = (): Tree => ({
   'mise.toml': '',
   web: {
     '.git': {},
-    'PLEXUS.md': MARKER,
+    'PLEXUS.md': named_('web'),
     'hk.pkl': HK,
     'mise.toml': '',
+    stack: { 'PLEXUS.md': '---\nprofile: stateless\n---\n', 'compose.yaml': COMPOSE },
     apps: {
-      site: {
-        'PLEXUS.md': '---\nprofile: stateless\n---\n',
-        docker: { 'compose.yaml': COMPOSE, Dockerfile: 'FROM node' },
-        'package.json': '{"scripts":{}}',
-      },
+      site: { 'PLEXUS.md': '---\n---\n', Dockerfile: 'FROM node', 'package.json': '{"scripts":{}}' },
       kept: { '.gitkeep': '' },
     },
   },
   ops: {
     '.git': {},
-    'PLEXUS.md': `---\nversion: 0.1.0\ntemplates: [repo-operations]\ntenant: acme\ndeviations: [${UNCHECKED}]\n---\n\n${reasoned([UNCHECKED])}\n`,
+    'PLEXUS.md': `---\nversion: 0.1.0\ntemplates: [repo-operations]\ntenant: acme\nrepo: ops\ndeviations: [${UNCHECKED}]\n---\n\n${reasoned([UNCHECKED])}\n`,
     'mise.toml': '[tools]\n"npm:@plexus-ms/cli" = "0.1.0"\n',
     'hk.pkl': HK,
-    apps: {
-      id: {
-        'PLEXUS.md': '---\nprofile: stateful\n---\n',
-        docker: {
-          'compose.yaml': COMPOSE.replace('${PLEXUS_DEPLOYMENT_IMAGE:?rendered by the deploy verb}', 'ghcr.io/x/id:2'),
-        },
-      },
+    stack: {
+      'PLEXUS.md': '---\nprofile: stateful\n---\n',
+      'compose.yaml': COMPOSE.replace('ghcr.io/acme/site:${PLEXUS_TAG:?set by the deploy}', 'ghcr.io/x/id:2'),
     },
   },
 });
@@ -852,7 +1098,10 @@ async function doctorOver(
   around: Tree = {},
   plx?: string,
 ) {
-  const files: Record<string, string[]> = { '/ws/web': ['PLEXUS.md', 'apps/site/docker/compose.yaml'], ...tracked };
+  const files: Record<string, string[]> = {
+    '/ws/web': ['PLEXUS.md', 'stack/PLEXUS.md', 'stack/compose.yaml', 'apps/site/PLEXUS.md'],
+    ...tracked,
+  };
   const git = (cwd: string, args: string[]) =>
     args[0] === 'ls-files' && files[cwd] ? files[cwd].map((f) => `${f}\0`).join('') : undefined;
   const mise = miseTasks({ '/ws/web': webTasks, '/ws/ops': VERBS });
@@ -872,6 +1121,7 @@ test('doctor in a repo fails on a missing build task and passes once it exists',
     [
       ['.', 'repo', [{ requirement: 'PLX-Repo/Verbs', problem: noTask('build') }]],
       ['apps/site', 'app', []],
+      ['stack', 'stack', []],
     ],
   );
   const after = await doctorOver(ws(), '/ws/web', [...verbs, 'build']);
@@ -885,35 +1135,32 @@ test('doctor over a workspace checks every Plexus repo beneath, apps by their re
     [
       ['ops', 'operations', undefined, [UNCHECKED], []],
       [
-        'ops/apps/id',
-        'app',
+        'ops/stack',
+        'stack',
         'stateful',
         [],
-        [{ requirement: 'PLX-App/Stateful/MigrateService', problem: 'declares no `migrate` service' }],
+        [{ requirement: 'PLX-Stack/Stateful/MigrateService', problem: 'declares no `migrate` service' }],
       ],
       ['web', 'repo', undefined, [], []],
-      ['web/apps/site', 'app', 'stateless', [], []],
+      ['web/apps/site', 'app', undefined, [], []],
+      ['web/stack', 'stack', 'stateless', [], []],
     ],
   );
 });
 
-test('a repo that has not crossed over is judged by the plx it pins: what needs its kind or its templates does not run, and a hint says so', async () => {
+test('a repo that has not crossed over is judged by the plx it pins: what needs its templates does not run, and a hint says so', async () => {
   const tree = ws();
-  // Its markers say nothing yet, so this plx cannot tell the operations repo from another, and its app is third-party or built.
-  (tree.ops as Tree)['PLEXUS.md'] = '---\n---\n\n- Third-party apps.\n';
+  // Its markers say nothing yet: they list no template, and the answers file keeps them.
+  (tree.ops as Tree)['PLEXUS.md'] = '---\nrepo: ops\n---\n\n- Third-party stacks.\n';
   const report = await doctorOver(tree, '/ws/ops', ALL_TASKS, { '/ws/ops': ['PLEXUS.md', '.copier-answers.yml'] });
-  const [repo, app] = report.units;
+  const [repo, stack] = report.units;
   assert.deepEqual(
-    app?.findings.map((f) => f.requirement),
-    ['PLX-App/Stateful/MigrateService'],
-    'no PLX-App/ImageRef or PLX-App/Dockerfile: the app may be third-party',
+    stack?.findings.map((f) => f.requirement),
+    ['PLX-Stack/Stateful/MigrateService'],
+    'the checks of the stack run',
   );
   assert.match(repo?.hints?.join('\n') ?? '', /has not crossed over.*judged by the plx it pins/);
   const crossed = await doctorOver(tree, '/ws/ops', ALL_TASKS, { '/ws/ops': ['PLEXUS.md'] });
-  assert.ok(
-    crossed.units[1]?.findings.some((f) => f.requirement === 'PLX-App/ImageRef'),
-    'a crossed-over repo is judged',
-  );
   assert.equal(crossed.units[0]?.hints, undefined);
 });
 
@@ -924,7 +1171,7 @@ test('a repo without a marker, run in, fails PLX-Repo/Marker and still has its a
   assert.deepEqual(
     report.units.map((u) => [u.path, u.findings.map((f) => f.requirement)]),
     [
-      ['.', ['PLX-Repo/Marker']],
+      ['.', ['PLX-Repo/Marker', undefined]],
       ['apps/site', []],
     ],
   );
@@ -948,6 +1195,7 @@ test('(a) a checkout nested in a repo is not part of it: run on the repo, doctor
   assert.deepEqual(requirements(await doctorOver(tree, '/ws/web')), [
     ['.', 'repo', []],
     ['apps/site', 'app', []],
+    ['stack', 'stack', []],
   ]);
   // From inside it, the nested checkout is the repo; a linked worktree's `.git` is a file.
   const inside = await doctorOver(tree, '/ws/web/.claude/worktrees/x/apps/other');
@@ -965,7 +1213,7 @@ test('(b) in a workspace, a repo without a marker is still the repo, its apps st
   assert.deepEqual(
     requirements(report).filter(([path]) => String(path).startsWith('web')),
     [
-      ['web', 'repo', ['PLX-Repo/Marker']],
+      ['web', 'repo', ['PLX-Repo/Marker', undefined]],
       ['web/apps/site', 'app', []],
     ],
   );
@@ -974,14 +1222,17 @@ test('(b) in a workspace, a repo without a marker is still the repo, its apps st
 test('(c) an app directory without a marker fails PLX-App/Marker; one holding only dotfiles is no app', async () => {
   const tree = ws();
   const apps = webOf(tree).apps as Tree;
-  apps.shop = { docker: { 'compose.yaml': COMPOSE, Dockerfile: 'FROM node' }, 'package.json': '{}' };
+  apps.shop = { Dockerfile: 'FROM node', 'package.json': '{}' };
   const report = await doctorOver(tree, '/ws/web');
   assert.deepEqual(
     report.units.map((u) => u.path),
-    ['.', 'apps/shop', 'apps/site'],
+    ['.', 'apps/shop', 'apps/site', 'stack'],
     'apps/kept holds only .gitkeep',
   );
-  assert.deepEqual(report.units[1]?.findings, [{ requirement: 'PLX-App/Marker', problem: 'no PLEXUS.md' }]);
+  assert.deepEqual(report.units[1]?.findings, [
+    { requirement: 'PLX-App/Marker', problem: 'no PLEXUS.md' },
+    { requirement: 'PLX-Stack/AppInStack', problem: 'no stack of the repo runs an image of the app' },
+  ]);
 });
 
 test('(d) run from inside an app, doctor checks the repo the app is in, from its root', async () => {
@@ -991,6 +1242,7 @@ test('(d) run from inside an app, doctor checks the repo the app is in, from its
   assert.deepEqual(requirements(report), [
     ['.', 'repo', []],
     ['apps/site', 'app', []],
+    ['stack', 'stack', []],
   ]);
 });
 
@@ -1015,7 +1267,7 @@ test('(e) git roots beneath make a workspace, whatever lies above; with none ben
   assert.equal(workspace.root, '/ws');
   assert.deepEqual(
     workspace.units.map((u) => u.path),
-    ['ops', 'ops/apps/id', 'web', 'web/apps/site'],
+    ['ops', 'ops/stack', 'web', 'web/apps/site', 'web/stack'],
   );
   const inside = await doctorOver(tree, '/ws/notes', ALL_TASKS, {}, around);
   assert.equal(inside.inRepo, true, 'nothing beneath: the directory is part of the repo above');
@@ -1041,7 +1293,7 @@ test('(f) overview and doctor find the same apps: one named like a pruned direct
   apps.build = { 'PLEXUS.md': '---\nprofile: stateless\n---\n' };
   apps.plain = { 'README.md': 'an app without a marker\n' };
   const found = await appsBoth(tree);
-  assert.deepEqual(found.doctor, ['ops/apps/id', 'web/apps/build', 'web/apps/plain', 'web/apps/site']);
+  assert.deepEqual(found.doctor, ['web/apps/build', 'web/apps/plain', 'web/apps/site']);
   assert.deepEqual(found.overview, found.doctor);
 });
 
@@ -1056,7 +1308,7 @@ test('(g) a directory that cannot be read is named with why, in both verbs, and 
   ]);
   assert.deepEqual(
     workspace.units.map((u) => u.path),
-    ['ops', 'ops/apps/id', 'web', 'web/apps/site'],
+    ['ops', 'ops/stack', 'web', 'web/apps/site', 'web/stack'],
   );
   const repo = await doctorOver(tree, '/ws/web');
   assert.deepEqual(repo.unreadable, [{ path: 'apps/secret', why: 'EACCES' }]);
@@ -1092,9 +1344,7 @@ test('(h) a symlinked directory in apps/ and a symlinked repo are not followed, 
 test('a marker that still carries plexus or modules gets a hint, not a finding', () => {
   const report = diagnose([
     repo({ marker: { declaration: { deviations: [], body: '', obsolete: ['plexus', 'modules'] } } }),
-    app('stateless', {
-      marker: { declaration: { profile: 'stateless', deviations: [], body: '', obsolete: ['modules'] } },
-    }),
+    app({ marker: { declaration: { deviations: [], body: '', obsolete: ['modules'] } } }),
   ]);
   assert.equal(report.failed, 0);
   assert.deepEqual(
@@ -1124,6 +1374,7 @@ test('mise not on PATH is one PLX-Repo/Verbs finding, and every other check stil
     [
       ['.', [{ requirement: 'PLX-Repo/Verbs', problem: 'mise could not list the tasks: mise is not on PATH' }]],
       ['apps/site', []],
+      ['stack', []],
     ],
   );
 });
@@ -1182,25 +1433,6 @@ test('a task list without `source` fails with one clear message, not every task 
   ]);
 });
 
-test('PLX-App/NoCommittedValues: a tracked .env is one finding, on the app that holds it, else on the repo', () => {
-  const tracked = ['.env', 'apps/a/.env.secret', 'apps/b/docker/.env', 'apps/bb/.env.example', 'docs/.envrc'];
-  const source = repo({ tracked, apps: ['apps/a', 'apps/b'] });
-  const report = diagnose([
-    source,
-    app('stateless', { repo: source }),
-    app('stateless', { repo: source, path: 'r/apps/b', dir: 'apps/b' }),
-  ]);
-  assert.deepEqual(
-    report.units.map((u) => [u.path, u.findings.map((f) => `${f.requirement}: ${f.problem}`)]),
-    [
-      ['r', ['PLX-App/NoCommittedValues: the source repo tracks `.env`']],
-      ['r/apps/a', ['PLX-App/NoCommittedValues: the source repo tracks `apps/a/.env.secret`']],
-      ['r/apps/b', ['PLX-App/NoCommittedValues: the source repo tracks `apps/b/docker/.env`']],
-    ],
-  );
-  assert.deepEqual(findings(repo({ tracked: ['.env'], apps: [] })), [], 'a repo with no app is no source repo');
-});
-
 // --- the marker as configuration -----------------------------------------------------------
 
 const config = (over: Partial<MarkerConfig> = {}): MarkerConfig => ({ deviations: [], answers: {}, ...over });
@@ -1232,7 +1464,7 @@ test('the root marker names a version other than the plx pin: a finding of no re
   };
   assert.deepEqual(findings(deviating), expected);
   assert.equal(diagnose([stale]).failed, 1);
-  assert.deepEqual(findings(app('stateless', { repo: stale })), [], 'reported once, on the repo');
+  assert.deepEqual(findings(app({ repo: stale })), [], 'reported once, on the repo');
 });
 
 test('a repo with a version but no plx pin, or with templates but no version, fails', () => {
@@ -1325,7 +1557,7 @@ test('the marker checks are skipped in a repo that still tracks a copier answers
 test('doctor reads the plx pin and the tracked markers, and fails the repo for each marker finding', async () => {
   const tree = ws();
   const web = tree.web as Tree;
-  web['PLEXUS.md'] = '---\nversion: 0.130.0\ntemplates: [repo-turbo]\ntenant: plexus\n---\n';
+  web['PLEXUS.md'] = '---\nversion: 0.130.0\ntemplates: [repo-turbo]\ntenant: acme\nrepo: web\n---\n';
   web['mise.toml'] = '[tools]\n"npm:@plexus-ms/cli" = "0.131.0"\n';
   const site = (web.apps as Tree).site as Tree;
   site['PLEXUS.md'] = '---\nprofile: stateless\nversion: 0.131.0\n---\n';
@@ -1345,6 +1577,7 @@ test('doctor reads the plx pin and the tracked markers, and fails the repo for e
         ],
       ],
       ['apps/site', []],
+      ['stack', []],
     ],
   );
 });
@@ -1383,7 +1616,9 @@ test('a tracked marker that cannot be read is a finding of its repo and stops no
   const tracked = { '/ws/web': ['PLEXUS.md', 'apps/x/PLEXUS.md', 'apps/site/docker/compose.yaml'] };
   const report = await doctorOver(broken(), '/ws', ALL_TASKS, tracked);
   assert.deepEqual(
-    report.units.filter((u) => u.kind !== 'app').map((u) => [u.path, u.findings.map((f) => f.problem)]),
+    report.units
+      .filter((u) => u.kind === 'repo' || u.kind === 'operations')
+      .map((u) => [u.path, u.findings.map((f) => f.problem)]),
     [
       ['ops', []],
       ['web', ['the tracked PLEXUS.md files could not be read: EISDIR: /ws/web/apps/x/PLEXUS.md']],
@@ -1405,7 +1640,7 @@ test('a tracked file holding a conflict marker is a finding of the repo, of no r
     marker: { declaration: { deviations: ['PLX-Repo/Verbs'], body: reasoned(['PLX-Repo/Verbs']) } },
   });
   assert.deepEqual(findings(deviating), [{ problem: '`mise.toml` holds a conflict marker' }]);
-  assert.deepEqual(findings(app('stateless', { repo: marked })), [], 'reported once, on the repo');
+  assert.deepEqual(findings(app({ repo: marked })), [], 'reported once, on the repo');
   assert.equal(diagnose([marked]).failed, 1);
 });
 
@@ -1430,172 +1665,239 @@ test('doctor reads which tracked files hold a conflict marker, and fails the rep
     [
       ['.', [{ problem: '`mise.toml` holds a conflict marker' }]],
       ['apps/site', []],
+      ['stack', []],
     ],
   );
 });
 
-// --- the retired display-version placeholder ---------------------------------------------
+// --- through the public entry point: the layout, the images, the markers ------------------
 
-/** The compose file of the fixtures with `extra` lines under the app service's `environment`. */
-const composeWith = (...extra: string[]): string =>
-  `${COMPOSE}    environment:\n${extra.map((line) => `      ${line}\n`).join('')}`;
-
-/** The workspace's `web` repo with its apps' compose files replaced: by app name, a text, or a path under the app to a text. */
-function webWith(composes: Record<string, string | Record<string, string>>): { tree: Tree; tracked: string[] } {
+/** The `web` repo of the workspace with `change` applied to its tree, examined from its root; its stack and repo findings. */
+async function webReport(change: (web: Tree) => void, tracked: string[] = []) {
   const tree = ws();
-  const apps = (tree.web as Tree).apps as Tree;
-  for (const [name, files] of Object.entries(composes)) {
-    const site = (apps[name] ?? {}) as Tree;
-    site['PLEXUS.md'] = '---\nprofile: stateless\n---\n';
-    site['package.json'] = '{"scripts":{}}';
-    site.docker = { Dockerfile: 'FROM node' };
-    for (const [path, text] of Object.entries(typeof files === 'string' ? { 'docker/compose.yaml': files } : files)) {
-      if (path.startsWith('docker/')) (site.docker as Tree)[path.slice('docker/'.length)] = text;
-      else site[path] = text;
-    }
-    apps[name] = site;
-  }
-  return { tree, tracked: ['PLEXUS.md', ...Object.keys(composes).map((n) => `apps/${n}/PLEXUS.md`)] };
-}
-
-const retired = (file: string) =>
-  `\`${file}\` still uses PLEXUS_DISPLAY_VERSION, which the deploy verb refuses: remove it`;
-
-async function placeholderFindings(composes: Record<string, string | Record<string, string>>) {
-  const { tree, tracked } = webWith(composes);
-  const report = await doctorOver(tree, '/ws/web', ALL_TASKS, { '/ws/web': tracked });
-  // Only what belongs to no requirement: the report of the placeholder is one.
-  return report.units.map((u) => [u.path, u.findings.filter((f) => !f.requirement).map((f) => f.problem)] as const);
-}
-
-test('an app whose compose file carries the commit and no display version is reported for nothing', async () => {
-  const text = composeWith('PLEXUS_COMMIT_SHA: ${PLEXUS_COMMIT_SHA:-}');
-  assert.deepEqual(await placeholderFindings({ site: text }), [
-    ['.', []],
-    ['apps/site', []],
-  ]);
-});
-
-test('an app with a compose file of its own that still interpolates the display version is reported, one line naming the file', async () => {
-  const text = composeWith('PLEXUS_DISPLAY_VERSION: ${PLEXUS_DISPLAY_VERSION:-}');
-  assert.deepEqual(await placeholderFindings({ site: text }), [
-    ['.', []],
-    ['apps/site', [retired('apps/site/docker/compose.yaml')]],
-  ]);
-});
-
-test('the file is the one the deploy verb reads: docker/compose.yaml first, then compose.yaml in the app directory', async () => {
-  const bad = composeWith('V: $PLEXUS_DISPLAY_VERSION');
-  assert.deepEqual(await placeholderFindings({ site: { 'docker/compose.yaml': COMPOSE, 'compose.yaml': bad } }), [
-    ['.', []],
-    ['apps/site', []],
-  ]);
-  assert.deepEqual(await placeholderFindings({ site: { 'compose.yaml': bad } }), [
-    ['.', []],
-    ['apps/site', [retired('apps/site/compose.yaml')]],
-  ]);
-});
-
-test('an app with no compose file at either place is reported for nothing here', async () => {
-  const { tree, tracked } = webWith({ site: { 'package.json': '{"scripts":{}}' } });
-  const site = ((tree.web as Tree).apps as Tree).site as Tree;
-  delete (site.docker as Tree)['compose.yaml'];
-  const report = await doctorOver(tree, '/ws/web', ALL_TASKS, { '/ws/web': tracked });
-  assert.deepEqual(
-    report.units.map((u) => [u.path, u.findings.filter((f) => !f.requirement)]),
-    [
-      ['.', []],
-      ['apps/site', []],
-    ],
-  );
-});
-
-test('a docker/compose.yaml that cannot be read leaves the compose.yaml beside it to be read, as the verb does', async () => {
-  assert.deepEqual(
-    await placeholderFindings({
-      site: { 'docker/compose.yaml': UNREADABLE, 'compose.yaml': composeWith('V: $PLEXUS_DISPLAY_VERSION') },
-    }),
-    [
-      ['.', []],
-      ['apps/site', [retired('apps/site/compose.yaml')]],
-    ],
-  );
-});
-
-test('what the verb lets through is not reported: a name that merely holds the words, an escaped dollar, a longer name', async () => {
-  const quiet = [
-    '# PLEXUS_DISPLAY_VERSION was dropped',
-    'PLEXUS_DISPLAY_VERSION: "1.0"',
-    'V: $$PLEXUS_DISPLAY_VERSION',
-    'V: $PLEXUS_DISPLAY_VERSION_X',
-  ];
-  for (const line of quiet)
-    assert.deepEqual(
-      await placeholderFindings({ site: line.startsWith('#') ? `${COMPOSE}${line}\n` : composeWith(line) }),
-      [
-        ['.', []],
-        ['apps/site', []],
-      ],
-      line,
-    );
-});
-
-test('what the verb refuses is reported the same, a comment that spells the dollar form included', async () => {
-  const text = `${COMPOSE}# was $\{PLEXUS_DISPLAY_VERSION:-}\n`;
-  assert.deepEqual(await placeholderFindings({ site: text }), [
-    ['.', []],
-    ['apps/site', [retired('apps/site/docker/compose.yaml')]],
-  ]);
-});
-
-test('the one definition tells the spellings compose interpolates from the ones it does not', () => {
-  for (const spelling of [
-    '${PLEXUS_DISPLAY_VERSION}',
-    '${PLEXUS_DISPLAY_VERSION:-}',
-    '${PLEXUS_DISPLAY_VERSION?x}',
-    '$PLEXUS_DISPLAY_VERSION',
-  ])
-    assert.equal(holdsRetiredDisplayVersion(`V: ${spelling}\n`), true, spelling);
-  for (const other of ['$$PLEXUS_DISPLAY_VERSION', '$PLEXUS_DISPLAY_VERSION_X', 'PLEXUS_DISPLAY_VERSION: "1"'])
-    assert.equal(holdsRetiredDisplayVersion(`V: ${other}\n`), false, other);
-});
-
-test('every app is judged on its own file, and no deviation silences the report', async () => {
-  const bad = composeWith('V: ${PLEXUS_DISPLAY_VERSION}');
-  const good = composeWith('V: ${PLEXUS_COMMIT_SHA:-}');
-  const { tree, tracked } = webWith({ one: bad, two: good, three: bad });
-  const web = tree.web as Tree;
-  const silenced = ((web.apps as Tree).three as Tree)['PLEXUS.md'] as string;
-  assert.ok(silenced);
-  (web.apps as Tree).three = {
-    ...((web.apps as Tree).three as Tree),
-    'PLEXUS.md': `---\nprofile: stateless\ndeviations: [${UNCHECKED}]\n---\n\n${reasoned([UNCHECKED])}\n`,
-  };
-  const report = await doctorOver(tree, '/ws/web', ALL_TASKS, { '/ws/web': tracked });
-  assert.deepEqual(
-    report.units.map((u) => [u.path, u.findings.map((f) => [f.requirement, f.problem])]),
-    [
-      ['.', []],
-      ['apps/one', [[undefined, retired('apps/one/docker/compose.yaml')]]],
-      ['apps/site', []],
-      ['apps/three', [[undefined, retired('apps/three/docker/compose.yaml')]]],
-      ['apps/two', []],
-    ],
-  );
-});
-
-test('a third-party app of an operations repo is reported too', async () => {
-  const tree = ws();
-  const id = (((tree.ops as Tree).apps as Tree).id as Tree).docker as Tree;
-  id['compose.yaml'] = `${String(id['compose.yaml'])}\n# $PLEXUS_DISPLAY_VERSION\n`;
-  const report = await doctorOver(tree, '/ws/ops', ALL_TASKS, {
-    '/ws/ops': ['PLEXUS.md', 'apps/id/PLEXUS.md'],
+  change(webOf(tree));
+  const report = await doctorOver(tree, '/ws/web', ALL_TASKS, {
+    '/ws/web': ['PLEXUS.md', 'stack/PLEXUS.md', 'stack/compose.yaml', 'apps/site/PLEXUS.md', ...tracked],
   });
-  const found = report.units.find((u) => u.path === 'apps/id');
+  const of = (path: string) => report.units.find((u) => u.path === path)?.findings ?? [];
+  return {
+    report,
+    of,
+    text: (path: string, name?: string) =>
+      of(path)
+        .filter((f) => !name || f.requirement === name)
+        .map((f) => f.problem),
+  };
+}
+
+const withStack = (web: Tree, files: Tree) => {
+  web.stack = { ...(web.stack as Tree), ...files };
+};
+const SITE_SERVICES = `    env_file: [{ path: .env, required: false }, { path: .env.secret, required: false }]
+    labels: { plexus.tenant: t }
+`;
+const compose = (...services: string[]) => `services:\n${services.join('')}`;
+const SITE_WEB = `  web:\n    image: ghcr.io/acme/site:\${PLEXUS_TAG:?set}\n${SITE_SERVICES}    ports: ["127.0.0.1:\${PLEXUS_LOOPBACK_PORT:?set}:3000"]\n    healthcheck: { test: [CMD, "true"] }\n`;
+const STATEFUL_STACK = '---\nprofile: stateful\n---\n';
+const SITE_MIGRATE = `  migrate:\n    image: ghcr.io/acme/site:\${PLEXUS_TAG:?set}\n    profiles: [migrate]\n${SITE_SERVICES}`;
+
+test('PLX-Stack/Layout: a compose file of any of the four names at the root or at any depth under an app, none in node_modules or a dot directory', async () => {
+  const { text } = await webReport((web) => {
+    web['compose.yaml'] = 'services: {}\n';
+    web['docker-compose.yml'] = 'services: {}\n';
+    web['compose.dev.yaml'] = 'services: {}\n';
+    const site = (web.apps as Tree).site as Tree;
+    site['compose.yaml'] = 'services: {}\n';
+    site['docker-compose.yml'] = 'services: {}\n';
+    site.docker = { 'compose.yaml': 'services: {}\n', Dockerfile: 'FROM node' };
+    site.deploy = { 'compose.yml': 'services: {}\n', 'docker-compose.yaml': 'services: {}\n' };
+    site.node_modules = { dep: { 'compose.yaml': 'services: {}\n' } };
+    site['.cache'] = { 'compose.yaml': 'services: {}\n' };
+  }, []);
+  const where = (file: string) => (file.includes('/') ? 'inside an app' : "at the repo's root");
+  const files = [
+    'apps/site/compose.yaml',
+    'apps/site/deploy/compose.yml',
+    'apps/site/deploy/docker-compose.yaml',
+    'apps/site/docker-compose.yml',
+    'apps/site/docker/compose.yaml',
+    'compose.yaml',
+    'docker-compose.yml',
+  ];
   assert.deepEqual(
-    found?.findings.filter((f) => f.requirement === undefined).map((f) => f.problem),
-    [retired('apps/id/docker/compose.yaml')],
+    text('.', 'PLX-Stack/Layout'),
+    files.map(
+      (f) =>
+        `\`${f}\` is a compose file ${where(f)}; a stack's compose file is stack/compose.yaml or stacks/<stack>/compose.yaml`,
+    ),
   );
+});
+
+test('PLX-Stack/ImageRef: a third party image that shares an app’s name is no app’s; a pinned image in the registry of the repo is', async () => {
+  const { text } = await webReport((web) => {
+    withStack(web, {
+      'compose.yaml': compose(
+        SITE_WEB,
+        `  cache:\n    image: docker.io/library/site:8\n    labels: { plexus.tenant: t }\n`,
+      ),
+    });
+  });
+  assert.deepEqual(text('stack', 'PLX-Stack/ImageRef'), []);
+  const pinned = await webReport((web) => {
+    withStack(web, {
+      'compose.yaml': compose(SITE_WEB, `  old:\n    image: ghcr.io/acme/site:1.0\n    labels: { plexus.tenant: t }\n`),
+    });
+  });
+  assert.deepEqual(pinned.text('stack', 'PLX-Stack/ImageRef'), [
+    'service `old`: image `ghcr.io/acme/site:1.0` names the app `site` and is not tagged `${PLEXUS_TAG}`',
+  ]);
+});
+
+test('PLX-Stack/ImageRef: an app’s image has a registry and an owner', async () => {
+  const run = async (image: string) =>
+    (
+      await webReport((web) =>
+        withStack(web, { 'compose.yaml': compose(SITE_WEB.replace('ghcr.io/acme/site:', `${image}:`)) }),
+      )
+    ).text('stack', 'PLX-Stack/ImageRef');
+  assert.deepEqual(await run('ghcr.io/acme/site'), []);
+  for (const bad of ['site', 'ghcr.io/site'])
+    assert.deepEqual(await run(bad), [
+      `service \`web\` runs \`${bad}:\${PLEXUS_TAG:?set}\`, not \`<registry>/<owner>/site:\${PLEXUS_TAG}\``,
+    ]);
+});
+
+test('PLX-Stack/Marker: a stack with no PLEXUS.md, and one whose frontmatter is broken, fail it alone', async () => {
+  const missing = await webReport((web) => delete (web.stack as Tree)['PLEXUS.md']);
+  assert.deepEqual(missing.of('stack'), [{ requirement: 'PLX-Stack/Marker', problem: 'no PLEXUS.md' }]);
+  const broken = await webReport((web) => withStack(web, { 'PLEXUS.md': '---\na: [\n---\n' }));
+  const found = broken.of('stack');
+  assert.equal(found.length, 1);
+  assert.equal(found[0]?.requirement, 'PLX-Stack/Marker');
+  assert.match(found[0]?.problem ?? '', /^PLEXUS\.md: /);
+});
+
+test('PLX-Stack/Stateless/NoState: a migrate service alone fails it, and so does a backup label alone', async () => {
+  const migrate = await webReport((web) => withStack(web, { 'compose.yaml': compose(SITE_WEB, SITE_MIGRATE) }));
+  assert.deepEqual(migrate.text('stack', 'PLX-Stack/Stateless/NoState'), [
+    'a stateless stack declares a `migrate` service',
+  ]);
+  const label = await webReport((web) =>
+    withStack(web, {
+      'compose.yaml': compose(
+        SITE_WEB,
+        '  db:\n    image: postgres:18\n    labels: { plexus.tenant: t, plexus.backup: postgres }\n',
+      ),
+    }),
+  );
+  assert.deepEqual(label.text('stack', 'PLX-Stack/Stateless/NoState'), [
+    'service `db` of a stateless stack carries a `plexus.backup` label',
+  ]);
+});
+
+test('PLX-Stack/Stateful/Seed: the package.json of the app whose image migrate runs', async () => {
+  const seeded = async (manifest: string | undefined) =>
+    (
+      await webReport((web) => {
+        withStack(web, { 'PLEXUS.md': STATEFUL_STACK, 'compose.yaml': compose(SITE_WEB, SITE_MIGRATE) });
+        const site = (web.apps as Tree).site as Tree;
+        if (manifest === undefined) delete site['package.json'];
+        else site['package.json'] = manifest;
+      })
+    ).text('stack', 'PLX-Stack/Stateful/Seed');
+  assert.deepEqual(await seeded('{"scripts":{"seed":"tsx seed.ts"}}'), []);
+  assert.deepEqual(await seeded('{"scripts":{}}'), ['apps/site/package.json has no `seed` script']);
+  assert.deepEqual(await seeded('not json'), ['apps/site/package.json is not JSON']);
+  assert.deepEqual(await seeded(undefined), []);
+});
+
+test('two stacks: what is wrong with one is reported on it and not on the other', async () => {
+  const { of } = await webReport((web) => {
+    delete web.stack;
+    const good = { 'PLEXUS.md': '---\nprofile: stateless\n---\n', 'compose.yaml': compose(SITE_WEB) };
+    web.stacks = {
+      a: good,
+      b: {
+        ...good,
+        'compose.yaml':
+          compose(SITE_WEB.replace('labels: { plexus.tenant: t }', 'labels: {}')) +
+          '  ghost:\n    image: ghcr.io/acme/ghost:${PLEXUS_TAG}\n',
+      },
+    };
+  });
+  assert.deepEqual(of('stacks/a'), []);
+  assert.deepEqual(
+    of('stacks/b').map((f) => f.requirement),
+    ['PLX-Stack/ImageRef', 'PLX-Stack/TenantLabel', 'PLX-Stack/TenantLabel'],
+  );
+});
+
+test('PLX-Stack/AppInStack: of two apps, only the one no stack runs is reported', async () => {
+  const { of } = await webReport((web) => {
+    (web.apps as Tree).mailer = { Dockerfile: 'FROM node', 'PLEXUS.md': '---\n---\n' };
+  });
+  assert.deepEqual(of('apps/site'), []);
+  assert.deepEqual(
+    of('apps/mailer').map((f) => f.requirement),
+    ['PLX-Stack/AppInStack'],
+  );
+});
+
+test('PLX-Stack/NoCommittedValues: a tracked .env is reported beside a repo name that is missing', async () => {
+  const { text } = await webReport((web) => (web['PLEXUS.md'] = MARKER), ['stack/.env']);
+  assert.deepEqual(text('.', 'PLX-Stack/NoCommittedValues'), ['the source repo tracks `stack/.env`']);
+  assert.equal(text('.').includes(NO_NAME), true);
+});
+
+// --- the repo's name ----------------------------------------------------------------------
+
+const NO_NAME =
+  "the repo has stack/, whose name is the repo's, and the root PLEXUS.md has no `repo` key naming it; set `repo` in the root PLEXUS.md to the repo's name";
+const unnamed: RepoStacks = {
+  root: '/r',
+  apps: [],
+  stacks: [],
+  problems: [{ code: 'no-repo-name', message: NO_NAME }],
+};
+
+test('a repo whose stack/ cannot be named fails, with a finding of no requirement that no deviation silences', () => {
+  assert.deepEqual(findings(repo({ stacks: unnamed })), [{ problem: NO_NAME }]);
+  assert.deepEqual(
+    findings(
+      repo({
+        stacks: unnamed,
+        marker: { declaration: { deviations: ['PLX-Repo/Verbs'], body: reasoned(['PLX-Repo/Verbs']) } },
+      }),
+    ),
+    [{ problem: NO_NAME }],
+  );
+});
+
+test('doctor reads the repo name from the root marker: stack/ with no `repo` key fails, with it passes', async () => {
+  const tracked = { '/ws/web': ['PLEXUS.md', 'stack/compose.yaml'] };
+  const withStack = (marker: string) => {
+    const tree = ws();
+    const web = webOf(tree);
+    web['PLEXUS.md'] = marker;
+    web.stack = { 'compose.yaml': 'services:\n  db:\n    image: postgres:16\n' };
+    return tree;
+  };
+  const unkeyed = await doctorOver(withStack(MARKER), '/ws/web', ALL_TASKS, tracked);
+  assert.deepEqual(
+    unkeyed.units[0]?.findings.map((f) => f.problem),
+    [NO_NAME],
+  );
+  assert.equal(unkeyed.failed, 1);
+  const keyed = await doctorOver(withStack('---\nrepo: web\n---\n\n- A repo.\n'), '/ws/web', ALL_TASKS, tracked);
+  assert.deepEqual(keyed.units[0]?.findings, []);
+});
+
+test('`repo` is a question like any other: a root marker whose templates do not ask it holds a stray key', () => {
+  const root = site('.', { version: '0.131.0', templates: ['repo-turbo'], answers: { tenant: 'acme', repo: 'shop' } });
+  assert.deepEqual(withTemplates([root]), [{ problem: UNKNOWN_ROOT('repo') }]);
+  assert.deepEqual(strayKeys([root], QUESTIONED), [{ dir: '.', key: 'repo' }]);
+  const asked = bundle({ 'repo-turbo': 'questions:\n  tenant: {default: acme}\n  repo: {default: ""}\n' });
+  assert.deepEqual(findings(crossed([root], { templates: asked })), []);
 });
 
 // --- the marker against the templates this plx bundles -------------------------------------
@@ -1943,6 +2245,7 @@ const CROSSED = { '/ws/web': ['PLEXUS.md', 'mise.toml', 'apps/site/docker/compos
 const PIN_130 = '[tools]\n"npm:@plexus-ms/cli" = "0.130.0"\n';
 const marked = (marker: string) => {
   const tree = ws();
+  delete (tree.web as Tree).stack;
   (tree.web as Tree)['PLEXUS.md'] = marker;
   (tree.web as Tree)['mise.toml'] = PIN_130;
   return tree;

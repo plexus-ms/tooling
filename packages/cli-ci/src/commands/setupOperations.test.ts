@@ -41,7 +41,7 @@ test('a deploy job of the operations repo holds the deploy key in an agent, and 
   );
   assert.deepEqual(job.output, {});
   const socket = join(job.temp, 'ssh-agent.sock');
-  assert.deepEqual(job.env, { SSH_AUTH_SOCK: socket });
+  assert.deepEqual(job.env, { DOCKER_CONFIG: join(job.temp, 'docker'), SSH_AUTH_SOCK: socket });
   assert.equal(job.calls.find((c) => c.tool === 'ssh-add')?.input, `${SSH_KEY}\n`);
 });
 

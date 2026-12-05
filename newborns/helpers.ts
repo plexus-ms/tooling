@@ -407,6 +407,23 @@ export async function born(
   return dir;
 }
 
+/**
+ * The stacks of a newborn app repo, each created by `plx new` from the template `stack` with its profile and the
+ * apps it runs: at stack/ where one is given, which needs the answer `repo` in the root marker, else each at
+ * stacks/<name>/.
+ */
+export async function bornStacks(
+  repo: string,
+  stacks: Record<string, { profile: 'stateless' | 'stateful'; apps: string[] }>,
+): Promise<void> {
+  const entries = Object.entries(stacks);
+  for (const [name, { profile, apps }] of entries)
+    await born(join(repo, ...(entries.length === 1 ? ['stack'] : ['stacks', name])), ['stack'], {
+      profile,
+      apps: apps.join(','),
+    });
+}
+
 /** The newborn's own `mise run <task>`; extra arguments follow the task. */
 export const mise = (dir: string, ...args: string[]) => tryRun('mise', ['run', ...args], dir);
 

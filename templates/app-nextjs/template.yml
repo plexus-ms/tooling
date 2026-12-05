@@ -2,22 +2,23 @@
 # template carries it with the suffix, which renders it to the same bytes.
 name: app-nextjs
 
-# The enclosing repo's answer; whoever renders the app passes it.
-reads:
-  tenant:
-
 questions:
   name:
     type: str
     help: "App name (for package.json)"
 
+  # True by default where the marker still answers the app's profile from before the stacks as stateful, so that an
+  # update keeps the scripts of an app that had them.
+  migrates:
+    type: bool
+    help: "Does the app carry its stack's migration, as the app whose image the migrate service of a stateful stack runs (§ 9 PLX-Stack)? Adds the scripts migrate and seed to write; the profile is the stack's"
+    default: "{{ profile == 'stateful' }}"
+
+# The profile an app's marker answered before it moved to the stack's, where it still does; read for the default of
+# migrates alone.
+reads:
   profile:
-    type: str
-    help: "The app's profile (§§ 8 and 9 PLX-App), which its marker states: stateless, an app holding no state of its own; stateful, an app with data services of its own, which gets a migrate service in its compose file and migrate and seed scripts to write"
-    choices:
-      - stateless
-      - stateful
-    default: stateless
+    default: ""
 
 policies:
   # The app's source and its marker are rendered at birth only: an update would fight what the author

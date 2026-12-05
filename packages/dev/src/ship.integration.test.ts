@@ -2294,7 +2294,9 @@ for (const [template, answers, edits] of [
         setMarkerKeys(start['PLEXUS.md']?.text ?? '', {
           version: CURRENT,
           templates: [template, 'updates'],
-          ...(template === 'repo-turbo' ? { postgres: '', turbo_cache_host: '' } : { housekeeping: false }),
+          ...(template === 'repo-turbo'
+            ? { postgres: '', repo: '', turbo_cache_host: '' }
+            : { housekeeping: false, repo: '' }),
         }),
         template === 'repo-operations' ? ['ci_registry'] : [],
       ),
@@ -2394,7 +2396,11 @@ test('update: an app repo born on the reusable workflows takes the workflows in 
   // A file the version no longer renders is gone from the branch.
   for (const path of Object.keys(born).filter((p) => !fresh.files.has(p)))
     assert.throws(() => onVersion('acme-shop', CURRENT, path), `${path} is still on the branch`);
-  for (const path of now.slice(0, 3)) assert.doesNotMatch(onVersion('acme-shop', CURRENT, path), /plexus-ms\/tooling/);
+  // No workflow calls one of tooling's: on_push names it only for the collection its job deploy installs.
+  const collection =
+    /^ +run: ansible-galaxy collection install 'git\+https:\/\/github\.com\/plexus-ms\/tooling\.git#.*$/m;
+  for (const path of now.slice(0, 3))
+    assert.doesNotMatch(onVersion('acme-shop', CURRENT, path).replace(collection, ''), /plexus-ms\/tooling/);
   assert.match(onVersion('acme-shop', CURRENT, 'mise.toml'), /^\[tasks\.mine\]\nrun = "echo mine"$/m, 'the edit kept');
 });
 

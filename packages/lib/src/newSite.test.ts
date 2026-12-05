@@ -311,19 +311,46 @@ test('a directory inside a repo whose root has no marker is a new repo of its ow
 // The two sites the verb exists for, from the bundled templates.
 const bundled = createRequire(import.meta.url)('../package.json') as { version: string };
 
-test('a repo from repo-turbo with updates beside it and an app from app-nextjs in it: the trees and the markers, and the newborn repo passes the doctor', async () => {
+/** A newborn of repo-turbo with updates beside it, named `shop`, its birth faked and git made by hand: the app finds its repo by git. */
+async function bornTurbo() {
   const target = scratch.fresh('turbo');
   const { ctx, ran } = recording();
-  const repo = await newSite(ctx, {
+  const created = await newSite(ctx, {
     dir: target,
     templates: ['repo-turbo', 'updates'],
-    answers: { tenant: 'acme' },
+    answers: { tenant: 'acme', repo: 'shop' },
     plxVersion: bundled.version,
     root: templatesRoot(),
   });
+  git(target, 'init', '-q', '-b', 'main');
+  return { target, ran, created };
+}
+
+/** `plx new` of the bundled `templates` at `dir` inside a repo. */
+const nested = (dir: string, templates: string[], answers: Record<string, unknown>) =>
+  newSite(recording().ctx, { dir, templates, answers, plxVersion: bundled.version, root: templatesRoot() });
+
+/** What the doctor finds in `target`, each finding as `<unit>: <problem>`, and how many units it looked at. */
+async function doctorOf(target: string): Promise<{ findings: string[]; units: number }> {
+  // The doctor reads what git tracks, and lists the tasks of a mise.toml that `mise trust` (faked) would have trusted.
+  process.env.MISE_TRUSTED_CONFIG_PATHS = target;
+  try {
+    git(target, 'add', '-A');
+    const { facts } = await examine(new Context({}, realIo()), target, bundled.version);
+    const report = diagnose(facts);
+    return {
+      findings: report.units.flatMap((u) => u.findings.map((f) => `${u.path}: ${f.problem}`)),
+      units: report.units.length,
+    };
+  } finally {
+    delete process.env.MISE_TRUSTED_CONFIG_PATHS;
+  }
+}
+
+test('a repo from repo-turbo with updates beside it, an app from app-nextjs and a stack from stack in it: the trees and the markers, and the newborn repo passes the doctor', async () => {
+  const { target, ran, created: repo } = await bornTurbo();
   assert.equal(repo.kind, 'repo');
   assert.deepEqual(repo.files, [
-    '.dockerignore',
     '.github/workflows/on_commit.yml',
     '.github/workflows/on_pr.yml',
     '.github/workflows/on_push.yml',
@@ -357,26 +384,20 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
   assert.match(marker, /\npr_reviewers: ""\n/);
   assert.match(marker, /\nupdate_max_age: 7\n/);
   assert.match(marker, /\ntenant: acme\n/);
+  assert.match(marker, /\nrepo: shop\n/);
 
-  // The birth commands were faked, so the repo is made a git repo here: the app finds its repo by git.
-  git(target, 'init', '-q', '-b', 'main');
-  const app = await newSite(recording().ctx, {
-    dir: join(target, 'apps', 'web'),
-    templates: ['app-nextjs'],
-    answers: { name: 'web' },
-    plxVersion: bundled.version,
-    root: templatesRoot(),
-  });
+  const app = await nested(join(target, 'apps', 'web'), ['app-nextjs'], { name: 'web' });
   assert.equal(app.kind, 'app');
   const appMarker = text(target, 'apps/web/PLEXUS.md');
-  assert.match(appMarker, /^---\ntemplates: \[app-nextjs\]\nname: web\nprofile: stateless\n---\n\n/);
+  assert.match(appMarker, /^---\ntemplates: \[app-nextjs\]\nmigrates: false\nname: web\n---\n\n/);
   assert.ok(!appMarker.includes('version'));
   assert.ok(!appMarker.includes('tenant'));
+  assert.ok(!appMarker.includes('profile'));
   assert.deepEqual(app.files, [
+    '.dockerignore',
     '.gitignore',
+    'Dockerfile',
     'PLEXUS.md',
-    'docker/Dockerfile',
-    'docker/compose.yaml',
     'next.config.ts',
     'package.json',
     'postcss.config.mjs',
@@ -387,20 +408,42 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
     'turbo.json',
   ]);
 
-  // The doctor reads what git tracks, and lists the tasks of a mise.toml that `mise trust` (faked above) would have trusted.
-  process.env.MISE_TRUSTED_CONFIG_PATHS = target;
-  try {
-    git(target, 'add', '-A');
-    const { facts } = await examine(new Context({}, realIo()), target, bundled.version);
-    const report = diagnose(facts);
-    assert.deepEqual(
-      report.units.flatMap((u) => u.findings.map((f) => `${u.path}: ${f.problem}`)),
-      [],
-    );
-    assert.equal(report.units.length, 2);
-  } finally {
-    delete process.env.MISE_TRUSTED_CONFIG_PATHS;
-  }
+  const stack = await nested(join(target, 'stack'), ['stack'], { apps: 'web' });
+  assert.deepEqual(stack.files, ['PLEXUS.md', 'compose.yaml']);
+  assert.match(text(target, 'stack/PLEXUS.md'), /^---\ntemplates: \[stack\]\nprofile: stateless\n---\n\n/);
+  assert.match(
+    text(target, 'stack/compose.yaml'),
+    /^ {4}image: ghcr\.io\/acme\/web:\$\{PLEXUS_TAG:\?set by the deploy\}$/m,
+  );
+
+  const report = await doctorOf(target);
+  assert.deepEqual(report.findings, []);
+  assert.equal(report.units, 3);
+});
+
+test('a stateful stack whose app carries the migration passes the doctor as born', async () => {
+  const { target } = await bornTurbo();
+  await nested(join(target, 'apps', 'web'), ['app-nextjs'], { name: 'web', migrates: 'true' });
+  await nested(join(target, 'stack'), ['stack'], { apps: 'web', profile: 'stateful' });
+  assert.match(text(target, 'apps/web/PLEXUS.md'), /\nmigrates: true\n/);
+  assert.match(text(target, 'stack/PLEXUS.md'), /\nprofile: stateful\n/);
+  assert.deepEqual((await doctorOf(target)).findings, []);
+});
+
+test('a second app joins the stack by a service the person writes, as the stack’s marker says', async () => {
+  const { target } = await bornTurbo();
+  await nested(join(target, 'apps', 'web'), ['app-nextjs'], { name: 'web' });
+  await nested(join(target, 'stack'), ['stack'], { apps: 'web' });
+  await nested(join(target, 'apps', 'admin'), ['app-nextjs'], { name: 'admin' });
+  const compose = text(target, 'stack/compose.yaml');
+  // The service of web, copied under the name of admin, its image renamed and its port left out.
+  const web = compose.slice(compose.indexOf('  web:\n'));
+  const admin = web
+    .replace('  web:\n', '  admin:\n')
+    .replace('/web:', '/admin:')
+    .replace(/ {4}ports:\n {6}- .*\n/, '');
+  write(target, { 'stack/compose.yaml': `${compose}${admin}` });
+  assert.deepEqual((await doctorOf(target)).findings, []);
 });
 
 // The version the repo is on is the running plx's: the bundled templates are that version's.
@@ -645,12 +688,12 @@ test('a read of a key another rendered template owns is written once, as the own
   assert.equal(text(target, 'PLEXUS.md').match(/stalls/g)?.length, 1);
 });
 
-test('a repo made from app-nextjs alone, with the tenant it reads, raises no finding of the checks of the doctor against the templates', async () => {
+test('a repo made from stack alone, with the tenant it reads, raises no finding of the checks of the doctor against the templates', async () => {
   const target = scratch.fresh('readonly');
   await newSite(recording().ctx, {
     dir: target,
-    templates: ['app-nextjs'],
-    answers: { name: 'o', tenant: 'acme' },
+    templates: ['stack'],
+    answers: { tenant: 'acme' },
     plxVersion: bundled.version,
     root: templatesRoot(),
   });
@@ -659,12 +702,12 @@ test('a repo made from app-nextjs alone, with the tenant it reads, raises no fin
   git(target, 'add', '-A');
   const { facts } = await examine(new Context({}, realIo()), target, bundled.version);
   const report = diagnose(facts);
-  // Such a repo has no mise.toml and no hk.pkl, so the repo contract's checks fail; what is pinned is that the
-  // marker's keys, the read `tenant` among them, raise no finding against the templates.
+  // Such a repo has no mise.toml and no hk.pkl, so the repo contract's checks fail, and its compose file lies at its
+  // root; what is pinned is that the marker's keys, the read `tenant` among them, raise no finding against the templates.
   const problems = report.units.flatMap((u) => u.findings.map((f) => f.problem));
   assert.ok(problems.length > 0, 'the repo contract finds the missing mise.toml and hk.pkl');
   assert.deepEqual(
-    problems.filter((p) => !/mise|plx|hk\.pkl/.test(p)),
+    problems.filter((p) => !/mise|plx|hk\.pkl|compose file/.test(p)),
     [],
   );
   assert.equal(report.units.length, 1);

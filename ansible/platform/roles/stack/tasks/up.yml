@@ -1,0 +1,41 @@
+---
+# Up, and the wait for health, of whatever compose.yaml is in place: for the
+# deploy and for the rollback alike. Every service compose would start by
+# itself but `migrate`, which has run before (main.yml) and would end the wait
+# by exiting; `--no-deps`, so that a service that depends on its completion
+# does not start it again, while the order among the services started still
+# holds. `--remove-orphans`: a service the file no longer has goes.
+- name: List the services the stack runs
+  ansible.builtin.command:
+    cmd: docker compose --project-name {{ stack_project }} config --services
+    chdir: "{{ stack_dir }}"
+  register: stack_config
+  changed_when: false
+
+- name: Note the services up starts
+  ansible.builtin.set_fact:
+    stack_start: "{{ stack_config.stdout_lines | reject('equalto', 'migrate') | list }}"
+
+- name: Bring the stack up and wait for health
+  when: stack_start | length > 0
+  community.docker.docker_compose_v2:
+    project_src: "{{ stack_dir }}"
+    project_name: "{{ stack_project }}"
+    services: "{{ stack_start }}"
+    dependencies: false
+    remove_orphans: true
+    wait: true
+    wait_timeout: "{{ stack_wait_timeout }}"
+  register: stack_up
+
+# With no service to start, up would start every service, `migrate` among
+# them; down instead removes what the project still runs, an orphan included,
+# and its networks. Its volumes stay.
+- name: Take down a stack that runs no service
+  when: stack_start | length == 0
+  community.docker.docker_compose_v2:
+    project_src: "{{ stack_dir }}"
+    project_name: "{{ stack_project }}"
+    state: absent
+    remove_orphans: true
+  register: stack_down
