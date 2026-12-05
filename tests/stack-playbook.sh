@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# The stack playbook (plexus.platform.stack) against the Docker daemon of this
+# machine: ansible-playbook on localhost with a local connection, a scratch
+# directory in place of /opt/stacks, and a stack of two images built here
+# (web and worker, busybox with a line or two) and a service `migrate`, every
+# image pinned by digest from a throwaway registry on 127.0.0.1. Each case
+# runs the playbook as `plx deploy` would and reads its last line, the
+# containers and the files in the environment's directory.
+#
+# Run by `mise test` (its task test-ansible), on every push by the hook and
+# in CI: it tests the playbook beside its source and needs no build, which is
+# `test`'s and not `e2e`'s (§ 3 PLX-Repo). It needs a Docker daemon, and the
+# network once for busybox and registry:2; where no daemon answers it says so
+# and passes. Everything it creates is named plxstack-<pid>… (the registry's
+# image references carry 127.0.0.1:<port>/ before it), publishes on
+# 127.0.0.1 only, and is removed when it ends, whether a case failed or not.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if ! docker info >/dev/null 2>&1; then
+  echo "stack-playbook: no Docker daemon reachable; skipped"
+  exit 0
+fi
+
+run=plxstack-$$
+work=$(mktemp -d)
+stacks=$work/stacks
+
+# Every container, network, volume and image of this run, the registry's
+# among them, whatever happened.
+cleanup() {
+  docker ps -a --format '{{.Names}}' | grep "^$run" | xargs -r docker rm -f -v >/dev/null || true
+  docker network ls --format '{{.Name}}' | grep "^$run" | xargs -r docker network rm >/dev/null || true
+  docker volume ls --format '{{.Name}}' | grep "^$run" | xargs -r docker volume rm >/dev/null || true
+  # By reference, never by id: a run beside this one may have built the same image.
+  docker image ls --digests --format '{{.Repository}}:{{.Tag}} {{.Repository}}@{{.Digest}}' | grep "/$run-" |
+    tr ' ' '\n' | grep -v '<none>$' | xargs -r docker image rm >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+fail() {
+  echo "✗ $case: $*" >&2
+  [ ! -f "$work/out" ] || sed 's/^/    /' "$work/out" >&2
+  exit 1
+}
+
+# The registry the images are pinned from, its storage an anonymous volume.
+docker run -d --rm --name "$run-registry" -p 127.0.0.1::5000 registry:2 >/dev/null
+port=$(docker port "$run-registry" 5000/tcp | head -1 | sed 's/.*://')
+
+# image <name:tag> <dockerfile> [build args…]: built, pushed, and printed as name@digest.
+image() {
+  local tag=127.0.0.1:$port/$run-$1 dockerfile=$2
+  shift 2
+  printf '%s\n' "$dockerfile" | docker build -q "$@" -t "$tag" - >/dev/null
+  docker push -q "$tag" >/dev/null
+  docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$tag" | grep -m1 "^${tag%:*}@"
+}
+web_dockerfile='FROM busybox:1.37
+ARG VERSION
+RUN echo "$VERSION" > /version'
+worker_dockerfile='FROM busybox:1.37
+LABEL org.opencontainers.image.title=worker'
+web_v1=$(image web:v1 "$web_dockerfile" --build-arg VERSION=v1)
+worker=$(image worker:v1 "$worker_dockerfile")
+
+# compose <web image> [migrate's shell command]: the stack's rendered compose
+# file. web turns healthy once migrate has left its mark in the shared volume,
+# and never where its image says it is broken; worker has no healthcheck.
+# Nothing orders migrate or puts it behind a profile, the shape that makes a
+# plain `up --wait` fail.
+compose() {
+  cat <<EOF
+services:
+  web:
+    image: $1
+    init: true
+    command: ["sleep", "3600"]
+    volumes: [data:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /data/migrated && ! grep -qx broken /version"]
+      interval: 1s
+      retries: 3
+  worker:
+    image: $worker
+    init: true
+    command: ["sleep", "3600"]
+  migrate:
+    image: $1
+    command: ["sh", "-c", "${2:-touch /data/migrated}"]
+    volumes: [data:/data]
+volumes:
+  data:
+EOF
+}
+
+# environment <name>: its directory and .env, as the platform playbook lays them out.
+environment() {
+  mkdir -p "$stacks/$run-shop-$1"
+  printf 'COMPOSE_PROJECT_NAME=%s\n' "$run-shop-$1" >"$stacks/$run-shop-$1/.env"
+}
+
+# deploy <environment> <compose file>: one run of the playbook; its exit code in
+# $status, its last line in $line.
+deploy() {
+  status=0
+  ansible-playbook -i localhost, -c local -e ansible_python_interpreter=auto_silent \
+    -e stack_name="$run-shop" -e stack_environment="$1" -e stack_compose_file="$2" -e stack_root="$stacks" \
+    plexus.platform.stack </dev/null >"$work/out" 2>&1 || status=$?
+  line=$(sed -n 's/^ *"msg": "\(.*\)"$/\1/p' "$work/out" | tail -1)
+}
+
+# The id of the container of a service in an environment, and its image and health.
+container() { docker ps -q --filter "label=com.docker.compose.project=$run-shop-$1" --filter "label=com.docker.compose.service=$2"; }
+image_of() { docker inspect --format '{{.Config.Image}}' "$(container "$1" "$2")"; }
+health_of() { docker inspect --format '{{.State.Health.Status}}' "$(container "$1" "$2")"; }
+
+case='a first deploy'
+environment staging
+compose "$web_v1" >"$work/v1.yaml"
+deploy staging "$work/v1.yaml"
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-shop-staging: deployed" ] || fail "last line: $line"
+[ "$(image_of staging web)" = "$web_v1" ] || fail "web does not run $web_v1"
+[ "$(health_of staging web)" = healthy ] || fail "web is not healthy"
+[ "$(image_of staging worker)" = "$worker" ] || fail "worker does not run $worker"
+[ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$run-shop-staging" --filter label=com.docker.compose.service=migrate)" ] ||
+  fail "migrate left a container"
+cmp -s "$work/v1.yaml" "$stacks/$run-shop-staging/compose.yaml" || fail "compose.yaml is not the file deployed"
+echo "✓ $case"

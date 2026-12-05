@@ -75,7 +75,7 @@ run = 'mise run check-js ${usage_name:+"$usage_name"}'
 
 [tasks.test]
 depends = ["install"]
-description = "Run check, then the tests of the Terraform modules (against a mocked provider, and offline), the order of the tasks of plexus.ci.playbook and the unit tests of the packages (the roles are exercised by the dogfood tenant's playbook runs, the mounts by its pipelines)"
+description = "Run check, then the tests of the Terraform modules (against a mocked provider, and offline), the order of the tasks of plexus.ci.playbook, the stack playbook against this machine's Docker daemon (skipped without one) and the unit tests of the packages (the other roles are exercised by the dogfood tenant's playbook runs, the mounts by its pipelines)"
 usage = 'arg "[name]" help="Package to test, by its directory name under packages/ (e.g. lib, defaults to all)"'
 run = '''
 dir=
@@ -166,9 +166,9 @@ hide = true
 run = 'tests/terraform-modules.sh check'
 
 [tasks.test-ansible]
-description = "What the playbooks must do that their syntax check does not hold: the order of the tasks of plexus.ci.playbook (the vault's CLI after the jobs' user, before the first vault read)"
+description = "What the playbooks must do that their syntax check does not hold: the order of the tasks of plexus.ci.playbook (the vault's CLI after the jobs' user, before the first vault read), and plexus.platform.stack deploying a stack on this machine's Docker daemon (skipped without one)"
 hide = true
-run = ['./tests/link-collections.sh', './tests/runner-host-vault-cli.sh']
+run = ['./tests/link-collections.sh', './tests/runner-host-vault-cli.sh', './tests/stack-playbook.sh']
 # The collections path check-ops fills and reads; link-collections fills it here too, so that the task works alone in a fresh checkout.
 env = { ANSIBLE_HOME = "{{config_root}}/.ansible", ANSIBLE_COLLECTIONS_PATH = "{{config_root}}/.ansible/collections" }
 
