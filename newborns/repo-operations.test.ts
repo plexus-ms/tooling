@@ -9,9 +9,10 @@
 // fail: the steps by which a runner brings the checkout and the tools are stood in for by the newborn itself, whose
 // mise.toml pins the plx and plx-ci built here, and what the step setup hands on, SSH_AUTH_SOCK and DOCKER_CONFIG, is
 // read as the forge hands it to the next step. The tools it starts are stand-ins: the vault's `op`, an SSH agent,
-// `curl` (which must never be called: the operations repo's setup asks the forge for nothing), and the stack playbook
-// as `ansible-playbook`, which says what each stack came to; the real playbook runs through the verb in the cli's
-// tests. The workflow's own concurrency and conditions are the forge's, which nothing here stands in for.
+// `curl` (which must never be called: the operations repo's setup asks the forge for nothing), and the stack playbook,
+// in a collection plexus.platform of its own where the workflow installs the collection, run by the Ansible the
+// newborn pins on its own machine; it says what each stack came to, and the real playbook runs through the verb in the
+// cli's tests. The workflow's own concurrency and conditions are the forge's, which nothing here stands in for.
 import assert from 'node:assert/strict';
 import {
   appendFileSync,
@@ -421,7 +422,12 @@ const STACKS = { good: 'good.example.internal', broken: 'broken.example.internal
 const COMPOSE = `services:
   web:
     image: docker.io/acme/%STACK%:1.2.3
-    ports: ["127.0.0.1:3011:3000"]
+    env_file:
+      - path: .env
+      - path: .env.secret
+        required: false
+    ports:
+      - "127.0.0.1:\${PLEXUS_LOOPBACK_PORT:?set by the platform playbook}:3000"
     labels:
       plexus.tenant: acme
     healthcheck:
@@ -436,9 +442,7 @@ function stand(bin: string, name: string, script: string): void {
 
 /**
  * The tools of a runner that a deploy reaches, as stand-ins on a PATH of their own. `op` answers the deploy key and
- * nothing else; `ansible-playbook` is the stack playbook as plx deploy runs it, which logs each call with the agent it
- * was handed, and ends as the playbook's task Result does: `deployed`, `would deploy` under --check, and a failed pull
- * for the stack `broken`.
+ * nothing else.
  */
 function runnerTools(root: string): string {
   const bin = join(root, 'bin');
@@ -456,23 +460,40 @@ echo "op: no item $2" >&2; exit 1`,
   stand(bin, 'ssh-agent', 'echo "ssh-agent $*" >> "$LOGS/agent"');
   stand(bin, 'ssh-add', 'echo "ssh-add $* $(wc -l)" >> "$LOGS/agent"');
   stand(bin, 'curl', 'echo "curl $*" >> "$LOGS/curl"; exit 22');
-  stand(
-    bin,
-    'ansible-playbook',
-    `[[ " $* " == *" --syntax-check "* ]] && exit 0
-echo "$* | \${SSH_AUTH_SOCK:-none}" >> "$LOGS/ansible"
-name= check=
-for a in "$@"; do
-  case "$a" in stack_name=*) name=\${a#stack_name=} ;; --check) check=1 ;; esac
-done
-echo "TASK [plexus.platform.stack : Result] ****"
-if [ -n "$check" ]; then printf '    "msg": "%s-production: would deploy"\\n' "$name"; exit 0; fi
-if [ "$name" = broken ]; then
-  printf '    "msg": "%s-production: failed: '"'"'Pull the images'"'"' failed (rc 1): pull access denied"\\n' "$name"; exit 2
-fi
-printf '    "msg": "%s-production: deployed"\\n' "$name"`,
-  );
   return bin;
+}
+
+/**
+ * The stack playbook in a collection plexus.platform under `collections`, as the workflow installs it: on each host,
+ * reached without ssh, it logs the host, the stack, the environment, whether it runs in check mode and the agent it was
+ * handed, and ends as the playbook's task Result does: `deployed`, `would deploy` in check mode, and a failed pull for
+ * the stack `broken`.
+ */
+function standInCollection(collections: string): void {
+  put(join(collections, 'ansible_collections', 'plexus', 'platform'), {
+    'galaxy.yml': 'namespace: plexus\nname: platform\nversion: 0.0.0\nreadme: README.md\nauthors: [acme]\n',
+    'playbooks/stack.yml': `- name: The stack playbook, stood in for
+  hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    project: "{{ stack_name }}-{{ stack_environment }}"
+    fails: "{{ stack_name == 'broken' and not ansible_check_mode }}"
+  tasks:
+    - name: Log the run
+      ansible.builtin.set_fact:
+        logged: "{{ lookup('ansible.builtin.pipe', 'echo ' ~ ([inventory_hostname, stack_name, stack_environment, ansible_check_mode] | join(' ')) ~ ' $SSH_AUTH_SOCK >> $LOGS/ansible') }}"
+    # As the playbook's own: one debug, failed where the outcome is a failure.
+    - name: Result
+      ansible.builtin.debug:
+        msg: "{{ project }}: {{ outcome }}"
+      failed_when: fails
+      vars:
+        outcome: >-
+          {{ "failed: 'Pull the images' failed (rc 1): pull access denied" if fails
+          else 'would deploy' if ansible_check_mode else 'deployed' }}
+`,
+  });
 }
 
 /** The lines `name=value` a step appended to a file of the forge's, as a map. */
@@ -490,12 +511,6 @@ interface DeployStep {
   run?: string;
   env?: Record<string, string>;
 }
-
-/** The values of the expressions a step's environment holds here. */
-const EXPRESSIONS: Record<string, string> = {
-  '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}': 'a-service-account-token',
-  '${{ github.token }}': 'a-job-token',
-};
 
 test('the job deploy of a newborn operations repo deploys two stacks of third-party software through its own steps, and one that fails leaves the other deployed', async () => {
   const dir = await born(join(here, 'deploy-job'), ['repo-operations', 'updates'], { tenant: 'acme' });
@@ -533,16 +548,26 @@ test('the job deploy of a newborn operations repo deploys two stacks of third-pa
   };
   const workflow = parse(readFileSync(join(dir, '.github', 'workflows', 'deploy.yml'), 'utf8'));
   const steps: DeployStep[] = workflow.jobs.deploy.steps;
+  standInCollection(join(temp, 'collections'));
+  /** The values of the expressions a step's environment holds here. */
+  const expressions: Record<string, string> = {
+    '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}': 'a-service-account-token',
+    '${{ github.token }}': 'a-job-token',
+    '${{ runner.temp }}': temp,
+  };
   const envOf = (step: DeployStep, more: Record<string, string> = {}) =>
     Object.fromEntries(
-      Object.entries(step.env ?? {}).map(([name, value]) => [name, { ...EXPRESSIONS, ...more }[value] ?? value]),
+      Object.entries(step.env ?? {}).map(([name, value]) => [
+        name,
+        Object.entries({ ...expressions, ...more }).reduce((v, [from, to]) => v.replaceAll(from, to), value),
+      ]),
     );
 
   /** The job's steps in order, up to and including setup: what a step hands the next is read as the forge does. */
   let jobEnv: NodeJS.ProcessEnv = world;
   for (const step of steps) {
     // The checkout, mise and the installs of the tools are the runner's: the newborn is the checkout, and its
-    // mise.toml pins what the built tools are; the stand-in ansible-playbook is Ansible and the collection.
+    // mise.toml pins what the built tools are and Ansible, and the stand-in collection is where the workflow puts it.
     if (step.uses || /^mise use /.test(step.run ?? '')) continue;
     if (step.id !== 'setup') break;
     const ran = await tryRun('mise', ['exec', '--', ...(step.run ?? '').split(' ')], dir, {
@@ -576,6 +601,9 @@ test('the job deploy of a newborn operations repo deploys two stacks of third-pa
     [...output.matchAll(/^── (\S+) → (\S+) ──$/gm)].map((m) => `${m[1]} → ${m[2]}`).sort();
   const lines = (output: string) => output.trim().split('\n').slice(-2);
   const calls = () => readFileSync(join(logs, 'ansible'), 'utf8').trim().split('\n');
+  /** A run's line in the log: the host, the stack, production, check mode or not, and the agent setup handed on. */
+  const expect = (stack: keyof typeof STACKS, check: string) =>
+    `${STACKS[stack]} ${stack} production ${check} ${jobEnv.SSH_AUTH_SOCK}`;
   const BLOCKS = [
     'broken-production → ssh://deploy@broken.example.internal',
     'good-production → ssh://deploy@good.example.internal',
@@ -586,8 +614,7 @@ test('the job deploy of a newborn operations repo deploys two stacks of third-pa
   assert.ok(dry.ok, dry.output);
   assert.deepEqual(blocks(dry.output), BLOCKS);
   assert.deepEqual(lines(dry.output), ['✓ broken-production: would deploy', '✓ good-production: would deploy']);
-  assert.equal(calls().length, 2);
-  for (const call of calls()) assert.match(call, / --check --diff plexus\.platform\.stack \| /);
+  assert.deepEqual(calls().sort(), [expect('broken', 'True'), expect('good', 'True')]);
 
   // The run, with the input empty as on a push and false as on a manual start: one block and one last line per stack;
   // the stack that cannot pull fails and the other is deployed.
@@ -600,15 +627,8 @@ test('the job deploy of a newborn operations repo deploys two stacks of third-pa
       "✗ broken-production: failed: 'Pull the images' failed (rc 1): pull access denied",
       '✓ good-production: deployed',
     ]);
-    const good = calls().find((call) => call.includes('stack_name=good ')) ?? '';
-    assert.match(
-      good,
-      /^-i good\.example\.internal, -u deploy .*-e stack_environment=production .*plexus\.platform\.stack \| /,
-    );
-    assert.doesNotMatch(good, /--check/);
+    assert.deepEqual(calls().sort(), [expect('broken', 'False'), expect('good', 'False')]);
   }
-  // Every run of the playbook carried the agent the setup step handed on.
-  for (const call of calls()) assert.match(call, /\| .*ssh-agent\.sock$/);
 });
 
 test('the job repo of a newborn operations repo runs its steps: setup reads nothing of the vault and the forge, and test passes', async () => {
