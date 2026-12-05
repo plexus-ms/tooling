@@ -393,12 +393,13 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
     git(target, 'add', '-A');
     const { facts } = await examine(new Context({}, realIo()), target, bundled.version);
     const report = diagnose(facts);
-    // The templates still generate the layout before stacks: the compose file inside the app, which the doctor
-    // reports. This list is empty again once they generate a stack.
+    // The templates still generate the layout before stacks: the compose file inside the app, and so no stack that
+    // runs the app's image, which the doctor reports. This list is empty again once they generate a stack.
     assert.deepEqual(
       report.units.flatMap((u) => u.findings.map((f) => `${u.path}: ${f.problem}`)),
       [
         ".: `apps/web/docker/compose.yaml` is a compose file inside an app; a stack's compose file is stack/compose.yaml or stacks/<stack>/compose.yaml",
+        'apps/web: no stack of the repo runs an image of the app',
       ],
     );
     assert.equal(report.units.length, 2);
