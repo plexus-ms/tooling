@@ -5,7 +5,7 @@
 //   output   an app from app-nextjs: its Dockerfile only copies the one
 //            directory its build leaves (apps/<app>/.next/standalone), and
 //            that directory, as the caller hands it over, is the build
-//            context; the Dockerfile is apps/<app>/docker/Dockerfile of the
+//            context; the Dockerfile is apps/<app>/Dockerfile of the
 //            checkout. Nothing is built or restored here.
 //   pruned   an app with a Dockerfile of its own builds itself in it, from
 //            `turbo prune <app's package> --docker` (the Turbo the lockfile
@@ -14,8 +14,8 @@
 //            it uses, whole, and the lockfile reduced to them beside the two.
 //            The build context is `full/`, with the lockfile and the repo's
 //            root .dockerignore copied in and an empty packages/ made where
-//            the app uses none; the Dockerfile is apps/<app>/docker/Dockerfile
-//            in it, given BUILD_HASH, the app's key as a BuildKit secret and,
+//            the app uses none; the Dockerfile is apps/<app>/Dockerfile in it,
+//            given BUILD_HASH, the app's key as a BuildKit secret and,
 //            where the job has one, the npmrc of the tenant's private
 //            packages. `json/` goes unused. The directory is removed after.
 //
@@ -206,7 +206,7 @@ export async function build(ctx: Context, options: BuildOptions): Promise<Built>
   const out = join(tmpdir(), `plx-ci-build-${randomBytes(4).toString('hex')}`);
   const context = pruned ? await prunedContext(ctx, options, out) : options.output;
   if (!pruned) await ctx.apply([run('mkdir', ['-p', out])]);
-  const dockerfile = join(pruned ? context : options.root, 'apps', app, 'docker', 'Dockerfile');
+  const dockerfile = join(pruned ? context : options.root, 'apps', app, 'Dockerfile');
   const metadataFile = join(out, 'metadata.json');
   const env = {
     SOURCE_DATE_EPOCH: '0',
