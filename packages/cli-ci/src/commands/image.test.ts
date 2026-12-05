@@ -384,6 +384,10 @@ const pushed = (calls: Call[]) => calls.filter((c) => c.args[1] === 'build' || c
 
 test('at the root, a key missing for a pruned app is refused before any image is made, and names the app', () => {
   const { root } = checkout();
+  // An app of output mode that comes before the pruned one, so that it would be pushed first.
+  write(join(root, 'apps/alpha/package.json'), JSON.stringify({ name: '@acme/alpha' }));
+  write(join(root, 'apps/alpha/Dockerfile'), 'FROM scratch\n');
+  write(join(root, 'apps/alpha/.next/standalone/apps/alpha/.next/BUILD_ID'), HASH);
   const fake = fakeDocker(root);
   const ran = plxCi(root, ['image'], fake.bin, { GITHUB_REPOSITORY: 'acme/web' });
   assert.equal(ran.status, 2);
