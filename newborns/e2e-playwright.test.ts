@@ -213,8 +213,10 @@ const EXTRAS: Record<string, (app: string, suite: string) => void> = {
 };
 
 /**
- * A newborn repo with an app at apps/<name> for each stack profile given, which carries the migration of a stateful
- * one, plus what EXTRAS gives it, its suite at e2e/<name> and its stack at stacks/<name>, committed; returns the repo.
+ * A newborn repo with an app at apps/<name> for each profile given, run by a
+ * stack of that profile at stacks/<name> and carrying the migration of a
+ * stateful one, plus what EXTRAS gives it, and its suite at e2e/<name>,
+ * committed; returns the repo.
  * `fresh` clones it.
  */
 async function newborn(
