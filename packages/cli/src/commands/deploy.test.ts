@@ -388,13 +388,58 @@ test('a --commit that is not a full hash is one usage error naming it, before an
   assert.deepEqual(runs(f.fake), []);
 });
 
-test('a checkout without stacks deploys nothing and says so', async () => {
+test('a checkout without a stack is refused, for there is nothing to deploy; a compose file inside an app is named as the old layout', async () => {
   const f = fixture();
   const bare = join(f.root, 'bare');
   put(bare, { 'PLEXUS.md': '---\nrepo: shop\n---\n' });
-  const err = await plx(['deploy', '-e', 'staging', '--inventory', f.inv, '-C', bare], f.fake);
-  assert.match(err, /no stack; nothing to deploy$/m);
+  const args = ['deploy', '-e', 'staging', '--inventory', f.inv, '-C', bare];
+  await assert.rejects(
+    plx(args, f.fake),
+    (e: unknown) => e instanceof Error && /has no stack to deploy/.test(e.message) && !/apps\//.test(e.message),
+  );
+  put(bare, {
+    'apps/docs/compose.yaml': DOCS_COMPOSE,
+    'apps/shop/Dockerfile': 'FROM scratch\n',
+    'apps/shop/docker/compose.yaml': SHOP_COMPOSE,
+  });
+  await assert.rejects(
+    plx(args, f.fake),
+    (e: unknown) =>
+      e instanceof Error &&
+      /has no stack to deploy/.test(e.message) &&
+      e.message.includes('apps/docs/compose.yaml') &&
+      e.message.includes('apps/shop/docker/compose.yaml') &&
+      e.message.includes('stacks/<name>/compose.yaml'),
+  );
   assert.deepEqual(runs(f.fake), []);
+});
+
+test('where no stack has a record in the environment, each is named, and the run fails, for nothing was deployed; it needs no Ansible', async () => {
+  const f = fixture();
+  const noAnsible = fakes(join(f.root, 'no-ansible'), ['docker']);
+  const err = await plx(
+    staging(f).map((a) => (a === 'staging' ? 'production' : a)),
+    noAnsible,
+    {},
+    true,
+  );
+  assert.deepEqual(err.trimEnd().split('\n').slice(-4), [
+    '- admin-production: no record in production; not deployed',
+    '- docs-production: no record in production; not deployed',
+    '- shop-production: no record in production; not deployed',
+    '✗ no stack has a record in production: nothing was deployed',
+  ]);
+  assert.equal(process.exitCode, 1);
+  // One stack with a record: the others are skipped, and no failure.
+  put(f.inv, { 'host_vars/a.yml': record('ssh://deploy@a.example.com', 'shop') });
+  put(f.inv, { 'host_vars/b.yml': 'plexus_apps: []\n' });
+  process.exitCode = undefined;
+  const one = await plx(staging(f), f.fake);
+  assert.deepEqual(summary(one), [
+    '- admin-staging: no record in staging; not deployed',
+    '- docs-staging: no record in staging; not deployed',
+    '✓ shop-staging: deployed',
+  ]);
   assert.equal(process.exitCode, undefined);
 });
 
