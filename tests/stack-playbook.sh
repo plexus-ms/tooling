@@ -103,13 +103,13 @@ environment() {
   printf 'COMPOSE_PROJECT_NAME=%s\n' "$run-shop-$1" >"$stacks/$run-shop-$1/.env"
 }
 
-# deploy <environment> <compose file>: one run of the playbook; its exit code in
-# $status, its last line in $line.
+# deploy <environment> <compose file> [arguments]: one run of the playbook;
+# its exit code in $status, its last line in $line.
 deploy() {
   status=0
   ansible-playbook -i localhost, -c local -e ansible_python_interpreter=auto_silent \
     -e stack_name="$run-shop" -e stack_environment="$1" -e stack_compose_file="$2" -e stack_root="$stacks" \
-    plexus.platform.stack </dev/null >"$work/out" 2>&1 || status=$?
+    "${@:3}" plexus.platform.stack </dev/null >"$work/out" 2>&1 || status=$?
   line=$(sed -n 's/^ *"msg": "\(.*\)"$/\1/p' "$work/out" | tail -1)
 }
 
@@ -195,4 +195,14 @@ deploy qa "$work/v1.yaml"
 [ "$status" != 0 ] || fail "exit code 0"
 [[ $line == "$run-shop-qa: failed: "*"$stacks/$run-shop-qa/.env is not there"* ]] || fail "last line: $line"
 [ ! -e "$stacks/$run-shop-qa/compose.yaml" ] || fail "compose.yaml was written"
+echo "✓ $case"
+
+case='a dry run (--check)'
+web_id=$(container staging web)
+deploy staging "$work/v1.yaml" --check --diff
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-shop-staging: would deploy" ] || fail "last line: $line"
+grep -q '^-    image: '"$web_v2"'$' "$work/out" || fail "no diff of compose.yaml"
+cmp -s "$work/v2.yaml" "$stacks/$run-shop-staging/compose.yaml" || fail "compose.yaml was written"
+[ "$(container staging web)" = "$web_id" ] || fail "web was re-created"
 echo "✓ $case"
