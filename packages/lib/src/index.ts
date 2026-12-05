@@ -202,6 +202,7 @@ export {
   scanPage,
 } from './requirements.ts';
 export { findSites, type MarkerSite, siteAnswers } from './sites.ts';
+export { loadStacks, type RepoStacks, type Stack, type StackProblem, type StackProblemCode } from './stacks.ts';
 export {
   bundledIndex,
   parseStandardIndex,
