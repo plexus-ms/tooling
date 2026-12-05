@@ -36,11 +36,11 @@ function checkout(id: string | null = HASH): { root: string; sha: string } {
   write(join(root, 'pnpm-lock.yaml'), LOCKFILE);
   write(join(root, '.dockerignore'), '**/node_modules\n');
   write(join(root, 'apps/website/package.json'), JSON.stringify({ name: '@acme/website' }));
-  write(join(root, 'apps/website/docker/Dockerfile'), 'FROM scratch\n');
+  write(join(root, 'apps/website/Dockerfile'), 'FROM scratch\n');
   write(join(root, 'apps/website/.next/standalone/apps/website/server.js'), '\n');
   if (id !== null) write(join(root, 'apps/website/.next/standalone/apps/website/.next/BUILD_ID'), id);
   write(join(root, 'apps/solver/package.json'), JSON.stringify({ name: '@acme/solver' }));
-  write(join(root, 'apps/solver/docker/Dockerfile'), 'FROM scratch\n');
+  write(join(root, 'apps/solver/Dockerfile'), 'FROM scratch\n');
   write(join(root, 'apps/solver/.next/BUILD_ID'), SOLVER);
   const git = (...args: string[]) =>
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
@@ -130,7 +130,7 @@ test('a missing image is built from the build output with the app’s Dockerfile
     'build',
     join(app, '.next', 'standalone'),
     '--file',
-    join(app, 'docker', 'Dockerfile'),
+    join(app, 'Dockerfile'),
     '--platform',
     'linux/amd64',
   ]);
@@ -277,7 +277,7 @@ test('an app with a Dockerfile of its own builds from a pruned context, with its
   const args = build?.args ?? [];
   const out = dirname(args[2] ?? '');
   assert.equal(args[2], join(out, 'full'));
-  assert.deepEqual(args.slice(3, 5), ['--file', join(out, 'full', 'apps', 'solver', 'docker', 'Dockerfile')]);
+  assert.deepEqual(args.slice(3, 5), ['--file', join(out, 'full', 'apps', 'solver', 'Dockerfile')]);
   assert.deepEqual(flagged(args, '--build-arg'), ['APP=solver', `BUILD_HASH=${SOLVER}`]);
   assert.deepEqual(flagged(args, '--secret'), [
     'id=next-server-actions-encryption-key,env=NEXT_SERVER_ACTIONS_ENCRYPTION_KEY',
