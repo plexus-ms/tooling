@@ -128,6 +128,19 @@ test('the marker is written once, and without frontmatter, which plx writes', as
   // Third-party software is stacks of no app, as plx deploy reads them; nothing is under apps/.
   assert.match(textOf(result, 'PLEXUS.md'), /`stacks\/<name>\/`.*`stack\/`/);
   assert.doesNotMatch(textOf(result, 'PLEXUS.md'), /apps\//);
+  // And what a person adds to the compose file plx new gives such a stack, so that plx doctor passes.
+  for (const needed of [
+    '`plx new stacks/<name> stack`',
+    '`services: {}`',
+    '`repo`',
+    '`plexus.tenant: acme`',
+    '`127.0.0.1:${PLEXUS_LOOPBACK_PORT:?set by the platform playbook}:<its port>`',
+    'healthcheck',
+    '`env_file`',
+    '`.env.secret`',
+    '`required: false`',
+  ])
+    assert.ok(textOf(result, 'PLEXUS.md').includes(needed), needed);
   for (const [path, origin] of result.files) if (path !== 'PLEXUS.md') assert.equal(origin.policy, 'merge', path);
 });
 

@@ -54,11 +54,11 @@ const what = (step: Step): string => (step.uses ? step.uses.replace(/@.*/, '') :
 const stepsOf = (job: Job | undefined): string[] => (job?.steps ?? []).map(what);
 
 /**
- * The steps of a job deploy that install what plx deploy runs: Ansible, which brings community.docker, and the
- * collection plexus.platform at the Plexus version `version`.
+ * The steps of a job deploy that install what plx deploy runs: Ansible at the major the collection is tested with,
+ * which brings community.docker, and the collection plexus.platform at the Plexus version `version`.
  */
 const ansibleSteps = (version: string) => [
-  "mise use -g python@3.14 uv 'ansible[uvx=true]@latest'",
+  "mise use -g python@3.14 uv 'ansible[uvx=true]@15'",
   `ansible-galaxy collection install 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,${version}'`,
 ];
 /** Where the collection is installed, and where the verb's Ansible looks. */
