@@ -323,7 +323,6 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
   });
   assert.equal(repo.kind, 'repo');
   assert.deepEqual(repo.files, [
-    '.dockerignore',
     '.github/workflows/on_commit.yml',
     '.github/workflows/on_pr.yml',
     '.github/workflows/on_push.yml',
@@ -373,9 +372,10 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
   assert.ok(!appMarker.includes('version'));
   assert.ok(!appMarker.includes('tenant'));
   assert.deepEqual(app.files, [
+    '.dockerignore',
     '.gitignore',
+    'Dockerfile',
     'PLEXUS.md',
-    'docker/Dockerfile',
     'docker/compose.yaml',
     'next.config.ts',
     'package.json',
@@ -393,13 +393,12 @@ test('a repo from repo-turbo with updates beside it and an app from app-nextjs i
     git(target, 'add', '-A');
     const { facts } = await examine(new Context({}, realIo()), target, bundled.version);
     const report = diagnose(facts);
-    // The templates still generate the layout before stacks: the compose file inside the app and a Dockerfile beside
-    // it, which the doctor reports. This list is empty again once they generate a stack.
+    // The templates still generate the layout before stacks: the compose file inside the app, which the doctor
+    // reports. This list is empty again once they generate a stack.
     assert.deepEqual(
       report.units.flatMap((u) => u.findings.map((f) => `${u.path}: ${f.problem}`)),
       [
         ".: `apps/web/docker/compose.yaml` is a compose file inside an app; a stack's compose file is stack/compose.yaml or stacks/<stack>/compose.yaml",
-        'apps/web: no apps/web/Dockerfile',
       ],
     );
     assert.equal(report.units.length, 2);
