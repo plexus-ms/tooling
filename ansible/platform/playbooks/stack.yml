@@ -1,0 +1,7 @@
+---
+# The stack playbook: deploys one environment of one stack onto one host.
+- name: Deploy one environment of a stack
+  hosts: all
+  gather_facts: false
+  roles:
+    - { role: plexus.platform.stack }

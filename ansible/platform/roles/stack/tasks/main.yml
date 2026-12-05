@@ -1,0 +1,38 @@
+---
+- name: Resolve the environment's project, directory and compose file
+  ansible.builtin.set_fact:
+    stack_project: "{{ stack_name }}-{{ stack_environment }}"
+    stack_dir: "{{ stack_root }}/{{ stack_name }}-{{ stack_environment }}"
+    stack_compose: "{{ stack_compose_file | ansible.builtin.realpath }}"
+
+- name: Read the services the compose file declares
+  ansible.builtin.set_fact:
+    stack_services: "{{ (lookup('ansible.builtin.file', stack_compose) | from_yaml).services | default({}) }}"
+
+- name: Write compose.yaml
+  ansible.builtin.copy:
+    src: "{{ stack_compose }}"
+    dest: "{{ stack_dir }}/compose.yaml"
+    mode: "0640"
+
+- name: Pull the images
+  community.docker.docker_compose_v2_pull:
+    project_src: "{{ stack_dir }}"
+    project_name: "{{ stack_project }}"
+
+- name: Run the service migrate
+  when: "'migrate' in stack_services"
+  community.docker.docker_compose_v2_run:
+    project_src: "{{ stack_dir }}"
+    project_name: "{{ stack_project }}"
+    service: migrate
+    cleanup: true
+    tty: false
+    interactive: false
+
+- name: Bring the stack up
+  ansible.builtin.include_tasks: up.yml
+
+- name: Result
+  ansible.builtin.debug:
+    msg: "{{ stack_project }}: deployed"

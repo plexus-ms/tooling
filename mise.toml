@@ -209,7 +209,7 @@ run = [
     './tests/link-collections.sh',
     'ansible-lint ansible',
     'ansible-playbook --syntax-check -i tests/inventory.yml tests/all-roles.yml',
-    'ansible-playbook --syntax-check -i tests/inventory.yml plexus.platform.playbook plexus.infrastructure.playbook plexus.ci.playbook',
+    'ansible-playbook --syntax-check -i tests/inventory.yml plexus.platform.playbook plexus.platform.stack plexus.infrastructure.playbook plexus.ci.playbook',
     './tests/all-roles-listed.sh',
     './tests/runner-image-base.sh',
     './tests/runner-image-commands.sh',
