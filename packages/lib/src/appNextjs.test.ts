@@ -53,7 +53,15 @@ test('the app asks no profile, which is its stack’s, and carries migrate and s
   assert.ok('migrate' in scripts && 'seed' in scripts);
   assert.match(scripts.migrate, /the migrate service in the compose file of its stack/);
   assert.match(textOf(migrating, 'PLEXUS.md'), /`migrate` and `seed`/);
-  assert.deepEqual((await render({ profile: 'stateful' })).unused, ['profile']);
+});
+
+test('a profile left in the marker from before the stacks is read, and a stateful one makes the app carry the migration unless it says otherwise', async () => {
+  const left = await render({ profile: 'stateful' });
+  assert.deepEqual(left.unused, []);
+  assert.deepEqual(left.answers, { name: '@acme/web', migrates: true });
+  assert.ok('migrate' in JSON.parse(textOf(left, 'package.json')).scripts);
+  assert.equal((await render({ profile: 'stateless' })).answers.migrates, false);
+  assert.equal((await render({ profile: 'stateful', migrates: false })).answers.migrates, false);
 });
 
 test('the Dockerfile has one stage on the Debian slim base, which builds and installs nothing', async () => {

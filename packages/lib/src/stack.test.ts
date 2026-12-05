@@ -77,6 +77,40 @@ test('a stack of no app, software the tenant does not build, starts with no serv
   }
 });
 
+test('the images are under ghcr.io/<tenant> unless the stack is born with the prefix its pipeline pushes to, kept in no answer', async () => {
+  const prefix = 'ghcr.io/acme-forge';
+  const result = await render({ profile: 'stateful', image_prefix: prefix });
+  assert.deepEqual(result.answers, { profile: 'stateful' });
+  const { shop, migrate } = parse(textOf(result, 'compose.yaml')).services;
+  assert.equal(shop.image, `${prefix}/shop:\${PLEXUS_TAG:?set by the deploy}`);
+  assert.equal(migrate.image, shop.image);
+  const head = textOf(result, 'compose.yaml').split('\n').slice(0, 2).join(' ');
+  assert.match(head, /ghcr\.io\/<tenant>/);
+  assert.match(head, /where the repo's pipeline pushes/);
+  assert.match(head, /organisation that owns the repo/);
+});
+
+test('an image prefix is a registry and a path below it, in lowercase', async () => {
+  for (const image_prefix of ['ghcr.io/acme', 'registry.example.com:5000/acme/shop', 'ghcr.io/acme_forge.2'])
+    assert.deepEqual((await render({ image_prefix })).errors, [], image_prefix);
+  for (const image_prefix of [
+    '',
+    'ghcr.io',
+    'ghcr.io/acme/',
+    '/acme',
+    'ghcr.io/Acme',
+    'ghcr.io/ac me',
+    'ghcr.io//acme',
+  ]) {
+    const { errors } = await render({ image_prefix });
+    assert.deepEqual(
+      errors.map((e) => e.question),
+      ['image_prefix'],
+      image_prefix,
+    );
+  }
+});
+
 test('an app is named as its directory under apps/ may be, once', async () => {
   for (const apps of ['shop', 'shop-2,web.app,a_b', '0shop'])
     assert.deepEqual((await render({ apps })).errors, [], apps);
@@ -106,4 +140,10 @@ test('the marker has no frontmatter, which plx writes, and says how an app joins
   assert.match(marker, /plx new stacks\/<stack> stack -a apps=<app>/);
   assert.match(marker, /`migrates: true`/);
   assert.doesNotMatch(textOf(await render(), 'PLEXUS.md'), /migrates/);
+});
+
+test('the marker of a stack born with no app of the repo says it starts with services: {}, which plx doctor reports until its services are written', async () => {
+  const empty = textOf(await renderBundled(['stack'], { tenant: 'acme' }), 'PLEXUS.md');
+  assert.match(empty, /`services: \{\}`.*`plx doctor`/);
+  assert.doesNotMatch(textOf(await render(), 'PLEXUS.md'), /services: \{\}/);
 });
