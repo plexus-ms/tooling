@@ -310,7 +310,18 @@ test('no workflow of a package repo names plexus-ms/tooling or the Plexus versio
 /** A mise.toml without its task publish, which in an app repo makes every app's image since. */
 const withoutPublish = (text: string) => text.replace(/^\[tasks\.publish\]\n[\s\S]*?(?=^\[)/m, '');
 
-test('an app repo’s three workflows and its mise.toml but its publish render as they did at the last version whose package repos called the reusable workflows', () => {
+/** An on_push.yml whose publish step is given no server-actions key, which nothing in it reads since. */
+const keyless = (text: string) =>
+  text.replace(
+    / {6}- env:\n {10}NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: .*\n {8}run: mise run publish\n/,
+    '      - run: mise run publish\n',
+  );
+
+/** The file at `path` of a render, as far as an app repo's render still holds it to the earlier one. */
+const held = (path: string, text: string) =>
+  path === 'mise.toml' ? withoutPublish(text) : path.endsWith('on_push.yml') ? keyless(text) : text;
+
+test('an app repo’s three workflows but the key of its publish step, and its mise.toml but its publish, render as they did at the last version whose package repos called the reusable workflows', () => {
   const shapes = distinct({ ...CHOICES['repo-turbo'], publishes_packages: [false] }, (answers: Answers) =>
     renderAt([repoTurbo, updates], answers),
   );
@@ -325,8 +336,8 @@ test('an app repo’s three workflows and its mise.toml but its publish render a
       'mise.toml',
     ])
       assert.equal(
-        path === 'mise.toml' ? withoutPublish(textOf(result, path)) : textOf(result, path),
-        path === 'mise.toml' ? withoutPublish(textOf(then, path)) : textOf(then, path),
+        held(path, textOf(result, path)),
+        held(path, textOf(then, path)),
         `${path} ${JSON.stringify(answers)}`,
       );
   }

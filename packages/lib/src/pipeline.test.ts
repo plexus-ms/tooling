@@ -246,11 +246,11 @@ test('the job repo’s setup is handed the job’s own token, for the forge’s 
   assert.equal(workflows.on_push.workflow.jobs.deploy?.steps?.[3]?.env?.GITHUB_TOKEN, undefined);
 });
 
-test('the server-actions key reaches the build and publish steps alone, from the setup step’s output', async () => {
+test('the server-actions key reaches the build steps alone, from the setup step’s output', async () => {
   const expected: Record<AppWorkflow, string[]> = {
     on_commit: [],
     on_pr: ['mise run build'],
-    on_push: ['mise run build', 'mise run publish'],
+    on_push: ['mise run build'],
   };
   for (const answers of SHAPES) {
     const workflows = await appRepo(answers);
