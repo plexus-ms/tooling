@@ -69,10 +69,12 @@ web_broken=$(image web:broken "$web_dockerfile" --build-arg VERSION=broken)
 worker=$(image worker:v1 "$worker_dockerfile")
 
 # compose <web image> [migrate's shell command]: the stack's rendered compose
-# file. web turns healthy once migrate has left its mark in the shared volume,
-# and never where its image says it is broken; worker has no healthcheck.
-# Nothing orders migrate or puts it behind a profile, the shape that makes a
-# plain `up --wait` fail.
+# file. migrate adds a line to /data/migrated in the shared volume; web turns
+# healthy once there is one, and never where its image says it is broken or
+# its environment HEALTH=bad (it loads .env); worker has no healthcheck.
+# $web_more and $migrate_more are lines added to the two services. Without
+# them nothing orders migrate or puts it behind a profile, the shape that makes
+# a plain `up --wait` fail.
 compose() {
   cat <<EOF
 services:
@@ -80,19 +82,22 @@ services:
     image: $1
     init: true
     command: ["sleep", "3600"]
+    env_file: [.env]
     volumes: [data:/data]
     healthcheck:
-      test: ["CMD-SHELL", "test -f /data/migrated && ! grep -qx broken /version"]
+      test: ["CMD-SHELL", "test -f /data/migrated && ! grep -qx broken /version && ! printenv HEALTH | grep -qx bad"]
       interval: 1s
       retries: 3
+${web_more:-}
   worker:
     image: $worker
     init: true
     command: ["sleep", "3600"]
   migrate:
     image: $1
-    command: ["sh", "-c", "${2:-touch /data/migrated}"]
+    command: ["sh", "-c", "${2:-echo ran >> /data/migrated}"]
     volumes: [data:/data]
+${migrate_more:-}
 volumes:
   data:
 EOF
@@ -104,12 +109,13 @@ environment() {
   printf 'COMPOSE_PROJECT_NAME=%s\n' "$run-shop-$1" >"$stacks/$run-shop-$1/.env"
 }
 
-# deploy <environment> <compose file> [arguments]: one run of the playbook;
-# its exit code in $status, its last line in $line.
+# deploy <environment> <compose file> [arguments]: one run of the playbook, for
+# the stack $stack (default $run-shop); its exit code in $status, its last
+# line in $line.
 deploy() {
   status=0
   ansible-playbook -i localhost, -c local -e ansible_python_interpreter=auto_silent \
-    -e stack_name="$run-shop" -e stack_environment="$1" -e stack_compose_file="$2" -e stack_root="$stacks" \
+    -e stack_name="${stack:-$run-shop}" -e stack_environment="$1" -e stack_compose_file="$2" -e stack_root="$stacks" \
     "${@:3}" plexus.platform.stack </dev/null >"$work/out" 2>&1 || status=$?
   line=$(sed -n 's/^ *"msg": "\(.*\)"$/\1/p' "$work/out" | tail -1)
 }
@@ -118,6 +124,10 @@ deploy() {
 container() { docker ps -q --filter "label=com.docker.compose.project=$run-shop-$1" --filter "label=com.docker.compose.service=$2"; }
 image_of() { docker inspect --format '{{.Config.Image}}' "$(container "$1" "$2")"; }
 health_of() { docker inspect --format '{{.State.Health.Status}}' "$(container "$1" "$2")"; }
+# How often migrate has run in an environment, read from its volume.
+migrations() {
+  docker run --rm --name "$run-probe" -v "$run-shop-$1_data:/data" busybox:1.37 sh -c 'cat /data/migrated 2>/dev/null' | wc -l
+}
 
 case='a first deploy'
 environment staging
@@ -130,6 +140,7 @@ deploy staging "$work/v1.yaml"
 [ "$(image_of staging worker)" = "$worker" ] || fail "worker does not run $worker"
 [ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$run-shop-staging" --filter label=com.docker.compose.service=migrate)" ] ||
   fail "migrate left a container"
+[ "$(migrations staging)" = 1 ] || fail "migrate ran $(migrations staging) times"
 cmp -s "$work/v1.yaml" "$stacks/$run-shop-staging/compose.yaml" || fail "compose.yaml is not the file deployed"
 echo "✓ $case"
 
