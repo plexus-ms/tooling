@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 env_image=ansible/ci/roles/actions_runners/files/ci-runner/Dockerfile
-runtime=templates/app-nextjs/files/docker/Dockerfile
+runtime=templates/app-nextjs/files/Dockerfile
 
 # The environment image's one base, and the app's last stage, the one that ships.
 ours=$(awk '/^FROM / { print $2; exit }' "$env_image")

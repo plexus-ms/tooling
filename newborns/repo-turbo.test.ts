@@ -4,8 +4,9 @@
 // a package repo, each also with the tenant's private packages, and one repo
 // with the answer `postgres`, which installs the binary and shows its version. `check`, `build` and `test` scope
 // to an app or a package by name with what it depends on, `e2e` with what
-// depends on it, and each refuses an unknown name; `publish` runs an app's
-// publish script after its own build and no other verb. Editing a test file
+// depends on it, and each refuses an unknown name; `publish` runs every
+// project's publish script after its build, then makes every app's image, runs
+// no other verb, and accepts a name and ignores it. Editing a test file
 // moves the hash of `test` and leaves the hash of `build`. In an app repo, a
 // change to a workspace package runs `check` and `test` again of every project
 // that imports it, directly or through another package, and replays those of
@@ -108,7 +109,8 @@ describe('an app repo', () => {
     assert.ok(suite.ok, suite.output);
     assert.match(suite.output, /e2e-ran packages\/demo-app/, 'the suite of a dependent runs');
     assert.doesNotMatch(suite.output, /e2e-ran packages\/demo-other/, 'and of no unrelated project');
-    for (const verb of VERDICTS) {
+    // publish makes every app's image, so it accepts a name and ignores it.
+    for (const verb of VERDICTS.filter((v) => v !== 'publish')) {
       const unknown = await mise(dir, verb, 'demo-none');
       assert.equal(unknown.ok, false, `${verb} refuses an unknown name`);
       assert.match(unknown.output, /no app or package demo-none/, `${verb} says why`);
@@ -116,7 +118,7 @@ describe('an app repo', () => {
   });
 });
 
-test('publish runs the publish of an app after its build, never cached, and no other verb', async () => {
+test('publish runs the publish of every project after its build, never cached, then every app’s image, and no other verb; a name is ignored', async () => {
   const dir = await newborn('publishing-app');
   put(dir, {
     'apps/shipped/package.json': {
@@ -142,15 +144,16 @@ test('publish runs the publish of an app after its build, never cached, and no o
   for (const again of [1, 2]) {
     const ran = await mise(dir, 'publish', 'shipped');
     assert.ok(ran.ok, ran.output);
-    assert.match(
-      ran.output,
-      /build-ran apps\/shipped[\s\S]*publish-ran apps\/shipped/,
-      `its build, then it (${again})`,
-    );
-    assert.doesNotMatch(ran.output, /(check|test|e2e)-ran|apps\/other/, 'no other verb, no other app');
+    for (const app of ['shipped', 'other'])
+      assert.match(
+        ran.output,
+        new RegExp(`build-ran apps/${app}[\\s\\S]*publish-ran apps/${app}`),
+        `${app}'s build, then its publish (${again})`,
+      );
+    assert.doesNotMatch(ran.output, /(check|test|e2e)-ran/, 'no other verb');
+    // Neither has a Dockerfile, so neither is an app with an image; the step runs and finds none.
+    assert.match(ran.output, /image: no app found/);
   }
-  const all = await mise(dir, 'publish');
-  assert.match(all.output, /publish-ran apps\/other/, 'without a name, every project');
 });
 
 test('in a repo with one app, editing a test file moves the hash of test and leaves the hash of build', async () => {

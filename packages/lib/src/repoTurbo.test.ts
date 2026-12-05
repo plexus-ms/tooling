@@ -32,10 +32,7 @@ const COMMON = [
 test('an app repo is rendered with its apps directory and its commit workflows', async () => {
   const result = await render();
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(
-    pathsOf(result),
-    [...COMMON, '.dockerignore', '.github/workflows/on_commit.yml', 'apps/.gitkeep'].sort(),
-  );
+  assert.deepEqual(pathsOf(result), [...COMMON, '.github/workflows/on_commit.yml', 'apps/.gitkeep'].sort());
 });
 
 test('a package repo has changesets instead of apps and the commit workflows', async () => {
@@ -63,6 +60,7 @@ test('the answers of a plain app repo are the questions’ defaults', async () =
   const result = await render();
   assert.deepEqual(result.answers, {
     tenant: 'acme',
+    repo: '',
     publishes_packages: false,
     private_packages_scope: '',
     ci_strategy: 'github',
@@ -118,6 +116,17 @@ test('the tenant is required, and the error carries its help', async () => {
   assert.equal(result.errors.length, 1);
   assert.equal(result.errors[0]?.question, 'tenant');
   assert.match(result.errors[0]?.message ?? '', /Tenant slug/);
+});
+
+test('the repo is named by an answer, empty until given, and a given name is a Compose project name', async () => {
+  for (const repo of ['', 'shop', 'shop-2', 'shop_web', '0shop'])
+    assert.deepEqual((await render({ repo })).errors, [], repo);
+  for (const repo of ['Shop', '-shop', '_shop', 'shop.web', 'sh op', 'shop/web']) {
+    const { errors } = await render({ repo });
+    assert.equal(errors.length, 1, repo);
+    assert.equal(errors[0]?.question, 'repo', repo);
+    assert.match(errors[0]?.message ?? '', /A Compose project name/);
+  }
 });
 
 test('a private packages scope is empty or like @acme', async () => {
@@ -264,9 +273,12 @@ test('e2e runs the e2e of Turbo alone: it neither tests nor checks', async () =>
   }
 });
 
-test('publish runs the publish of Turbo in an app repo, and changeset publish in a package repo, and no other verb', async () => {
+test('publish runs the publish of Turbo and then plx-ci image at the root in an app repo, and changeset publish in a package repo, and no other verb', async () => {
   const app = runOf(textOf(await render(), 'mise.toml'), 'publish');
-  assert.match(app, /turbow trusted run publish/);
+  assert.ok(app.search(/turbow trusted run publish/) >= 0, app);
+  assert.ok(app.search(/^plx-ci image$/m) > app.search(/turbow trusted run publish/), 'every app is built first');
+  // Every app's image, so the name is accepted and ignored: an app outside a filter would be imaged unbuilt.
+  assert.doesNotMatch(app, /usage_name|--filter/);
   const packages = runOf(textOf(await render({ publishes_packages: true }), 'mise.toml'), 'publish');
   assert.match(packages, /changeset publish/);
   assert.doesNotMatch(packages, /turbow/);
@@ -306,16 +318,9 @@ test('publish is never cached and waits for the build of its own project only, i
   );
 });
 
-test('publish is handed where the images go, the registry’s login, the npmrc and the key by name, and hashes nothing', async () => {
-  // IMAGE_PREFIX and NPM_CONFIG_USERCONFIG Turbo would hide. DOCKER_CONFIG and the key pass by Turbo's own list
-  // today, which its documentation does not name, so the task names them too.
+test('publish is handed nothing and hashes nothing: the images are made outside Turbo', async () => {
   const { publish } = turboOf(await render());
-  assert.deepEqual(publish?.passThroughEnv, [
-    'IMAGE_PREFIX',
-    'DOCKER_CONFIG',
-    'NPM_CONFIG_USERCONFIG',
-    'NEXT_SERVER_ACTIONS_ENCRYPTION_KEY',
-  ]);
+  assert.equal(publish?.passThroughEnv, undefined);
   assert.equal(publish?.env, undefined);
 });
 

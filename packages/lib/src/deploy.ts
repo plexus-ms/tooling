@@ -1,206 +1,600 @@
-// deploy: launch a released artifact into an execution environment (§ 6
-// PLX-Delivery). A stateless procedure, not a system:
+// deploy: brings every stack of a checkout that has a record in an
+// environment onto the host the record names (§ 6 PLX-Delivery), through the
+// stack playbook, plexus.platform.stack, whose header says what it does on
+// the host. Every change on a host is the playbook's: this verb finds,
+// renders, resolves, runs ansible-playbook and reports, and holds no rollback
+// and no health logic of its own. In order:
 //
-//   render compose.yaml from the invoking checkout, pinning the image ref (§§ 2 and 3 PLX-App)
-//   → stage it on the host → docker compose pull → compose run --rm migrate (if declared),
-//     both against the staged file → swap the file into place → docker compose up -d --remove-orphans
-//     → wait for web's healthcheck → on failure: restore the previous file, up -d --remove-orphans (no pull), fail
+//   1. The stacks, from the checkout (`loadStacks`, stacks.ts). A checkout
+//      with a problem the loader reports is refused with the loader's words,
+//      among them a stack/ its root marker does not name, but for an app no
+//      stack uses; `plx doctor` reports them too. A checkout without a
+//      stack is refused, for a deploy that deploys nothing is no success,
+//      and the refusal names every compose file inside an app, where stacks
+//      lived before.
+//   2. The records, from the inventory given (deployTargets.ts): a stack's
+//      record is the one whose `name` is the stack's and whose `environment`
+//      is the one deployed, and its file's plexus_deploy_target,
+//      ssh://<user>@<address>[:<port>], is where the stack goes. Where no
+//      stack has a record, the run ends here: the summary names each stack,
+//      and the verb fails, for nothing was deployed; it needs no Ansible.
+//   3. The rendering: each compose.yaml with ${PLEXUS_TAG}, bare or with an
+//      error message, set to the commit (given, else the checkout's HEAD),
+//      and every app's image, `<name>:<commit>` then, replaced by
+//      `<name>@<digest>`, the digest the registry holds for it, read with
+//      Docker's buildx and Docker's login to the registry (`docker buildx
+//      imagetools inspect`); and the commit in place of ${PLEXUS_COMMIT_SHA}
+//      where the file uses it; where either is a whole unquoted value, the
+//      commit goes in double-quoted, so that YAML never reads it as a number.
+//      `$$` escapes either variable, which then stays as written. The digest
+//      replaces only the value of the `image:` key of each service the loader
+//      names as running an app, so a literal pin whose reference starts the
+//      same way keeps its own; every other byte of the file stays as it is.
+//      An image pinned literally is left as written, so a stack without an
+//      app reads no registry. An app's image that does not resolve refuses
+//      the whole run before any host is reached, and a registry that refuses
+//      the client names `docker login <registry>`; a read of a digest that
+//      takes more than two minutes is stopped and does not resolve. So does a
+//      service the loader names as running an app whose image in the rendered
+//      file, read again, is not pinned by its digest: one that takes its image
+//      through a merge key, or is an alias of a whole mapping, named with
+//      where its image comes from. Each rendered file is
+//      written into a directory of the run's own under the system's temporary
+//      directory.
+//   4. Ansible: `ansible-playbook --syntax-check plexus.platform.stack` once;
+//      ansible-playbook not on the PATH, or a playbook it cannot load (the
+//      collection, or its dependency community.docker, not where Ansible
+//      looks), refuses the run, naming what to install; a check that takes
+//      more than two minutes is stopped and refuses the run, saying so. Which
+//      version of the collection is installed is not checked.
+//   5. The runs, one per stack with a record, all at once:
+//        ansible-playbook -i <address>, [-u <user>] [-e ansible_port=<port>]
+//          --ssh-common-args '-o StrictHostKeyChecking=accept-new'
+//          -e stack_name=<stack> -e stack_environment=<environment>
+//          -e stack_compose_file=<rendered file> [--check --diff]
+//          [<arguments after -->] plexus.platform.stack
+//      in the run's directory, so that no ansible.cfg of the checkout is read,
+//      with stdin from /dev/null and the default callback printing its results
+//      as JSON. A run's output, both streams in one, is held until it ends and
+//      then written as one block under `── <stack>-<environment> → <target> ──`,
+//      so no two runs' lines meet. A run that takes more than an hour is
+//      stopped and fails.
+//   6. The summary, one line per stack of the checkout, by name:
+//        ✓ <stack>-<environment>: deployed | unchanged | would deploy
+//        ✗ <stack>-<environment>: rolled back: <why> | failed: <why>
+//      which is the last `msg` the run prints (its task Result); where a run
+//      ends before that line, `✗ …: failed: ansible-playbook exited <code>:
+//      <its last message>`. The exit code decides over the text: a run whose
+//      last line is a success and whose exit is not 0 is `✗ …: failed:
+//      ansible-playbook exited <code>, though its last line says <it>`. A
+//      stack whose record sits in a file without a
+//      plexus_deploy_target is `✗ …: its record in <file> names no
+//      plexus_deploy_target`, and one without a record `- …: no record in
+//      <environment>; not deployed`. A stack's failure stops no other's run;
+//      the verb fails when any line is ✗. The directory of the run is removed.
 //
-// Run from a checkout of the app's SOURCE repo (§ 2 PLX-App): an app repo's
-// CI, or the operations repo for third-party software the tenant merely
-// operates. The run shape, apps/<app>/docker/compose.yaml (or
-// apps/<app>/compose.yaml), is read from there, rendered with the concrete
-// image ref in place of ${PLEXUS_DEPLOYMENT_IMAGE} (and, where it is given
-// and the file uses it, the commit sha in place of ${PLEXUS_COMMIT_SHA}, so a
-// rollback restores the one it showed),
-// staged on the host, and swapped into place only once pull and migrate
-// have succeeded, so the compose file on the host always names the image it
-// serves, and a failed deploy leaves the host exactly as it was. Three files in the app dir, one writer
-// each (PLX-Secrets): the platform playbook owns .env (its `apps` role) and
-// .env.secret (its `secrets` role), this verb owns compose.yaml. Compose
-// reads .env implicitly, so every command here and by a human is a bare
-// `docker compose …` in the app dir.
+// What a run needs where it runs: Docker with buildx, logged in to every
+// registry an app's image is in (for the digests); ansible-playbook on the
+// PATH and the collection plexus.platform where Ansible looks, which brings
+// community.docker at the version its galaxy.yml names (for any stack with a
+// record); and SSH access as the user of each target, whose host key is taken
+// on first contact (accept-new) into the known_hosts of whoever runs it.
 //
-// Every command sent to the host is one line of shell over ssh, carried in
-// the plan and printed verbatim by the dry run, so a stranded operator copies
-// the lines; the host needs bash and docker and nothing else. The ssh
-// calls share one connection (ControlMaster), opened by the first and closed
-// at the end. Reality is the source of truth: the previous image is read from
-// the running container, never from a file this verb owns.
+// Every process the verb starts runs in a process group of its own, with a
+// limit: two minutes for a read (a digest, the syntax check), an hour for a
+// run. A SIGINT or SIGTERM to plx stops each of them and ends plx by the same
+// signal, a non-zero exit. While the digests are read it prints nothing more.
+// From the syntax check on it first prints the summary, each stack not done
+// as `✗ …: interrupted: plx was stopped before the playbook ran; no host was
+// reached`, or, once the runs are under way, `✗ …: interrupted: plx was
+// stopped while the playbook ran, which may have left the host mid-deploy`,
+// and removes the directory of the run.
 //
-// Migrations are an artifact capability, not a host toolchain: an app that
-// has them declares a one-shot `migrate` service (same image, migrate command,
-// `profiles: ["migrate"]` so plain `up` never starts it). The `web` service is
-// the app service by convention; it is the one the live image and the
-// health status are read from, and the one that must declare a healthcheck
-// (PLX-App/Healthcheck); every other service rides along with pull and up.
-// A third-party app pins its image inside compose.yaml and passes no image
-// ref; the file is then placed as is. Where the host already serves the same
-// file with `web` running and healthy, with or without a ref, the verb ends
-// there: nothing is pulled, migrated or restarted. A ref other than the live
-// one that names the very image `web` runs counts as the same: a push
-// tags every app's image with its commit, an unchanged app's among them, and
-// restarting it for a new tag would restart every app on every push.
-// The commit sha changes with every push too, so it restarts nothing
-// alone: an app whose image and run shape are the ones live keeps the file it
-// serves, and with it the commit sha it was last started with.
+// Under --dry-run every read happens, the digests among them, and each run is
+// the playbook's own dry run, `--check --diff`, which reaches the host,
+// changes nothing and ends `would deploy` or `unchanged`. The directory of the
+// run is kept and named, so that each command printed runs as it stands;
+// without `--check --diff` it is the deploy.
 //
-// Two forms. One app, by hand or from the operations repo, as above: the host,
-// the app and the image are given. A whole repo, in one environment
-// (`deployEnvironment`), from the pipeline of an app repo or of the operations
-// repo. Which of the two a checkout is the one rule `plx` has for it
-// (`isOperationsRepo`): the marker at the root of the checkout that --dir
-// names (the cwd by default), not the git root's, lists the operations
-// template (`listsOperations`, model.ts); a checkout without such a marker, or
-// with one that cannot be read, is an app repo.
-//
-//   the environment: given, or from the branch (`environmentOf`)
-//   → the apps: the directories under apps/ of the checkout; an app repo
-//     without apps/ is an error, an operations repo without any apps says so
-//     in one line and deploys nothing
-//   → each one's deploy target: the record of the app in that environment in
-//     an operations repo's inventory (deployTargets.ts), the one given for an
-//     app repo and the repo's own `inventory/` for the operations repo; an
-//     app with no record is named in one line and is no failure; one whose
-//     record sits in a file without a target is a failure that names the app
-//     and the file
-//   → the image: in an app repo the commit's, given or the checkout's HEAD,
-//     `<prefix>/<app>:<commit>` (PLX-App), the whole contract with `publish`:
-//     nothing else is passed in, and the app is handed the commit; in an
-//     operations repo the one each app's compose.yaml pins, with no commit
-//     and no registry read
-//   → every app deploys as above, all at once, each in a Context of its own:
-//     its narration is buffered and written as one block, under a line that
-//     names the app and its target, when its deploy ends; so no two apps'
-//     lines meet (-vv, whose subprocess output no buffer holds, is capped at -v)
-//   → the last lines, one per app in the order of the names: `✓` or `✗`, the
-//     app, and the image live or why not (where there is no image to name, a
-//     dry run's or an operations repo's, `as pinned in its compose.yaml`; the
-//     form for one app prints nothing then); the run fails if any app failed,
-//     and an app's failure, a throw among it, stops no other.
-//
-//   plx deploy deploy@1.2.3.4 website --image ghcr.io/org/website:<sha>
-//   plx deploy deploy@1.2.3.4 website --environment staging --image …   # into /opt/stacks/website-staging
-//   plx -n deploy deploy@host beszel          # the ssh lines it would run
-//   plx deploy --environment staging --inventory ../ops/inventory   # every app of an app repo's checkout
-//   plx deploy --environment production    # in the operations repo: every app under apps/
-import { randomBytes } from 'node:crypto';
+//   plx deploy --environment staging --inventory ../operations/inventory
+//   plx deploy --inventory operations/inventory          # in a job, the environment from the branch
+//   plx -n deploy -e production --inventory inventory    # the playbook's --check --diff
+//   plx deploy -e staging --inventory inv -- -e stack_wait_timeout=180
+import { rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Writable } from 'node:stream';
-import { parseDocument, visit } from 'yaml';
+import { type Document, isAlias, isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
+import { COMMIT_SHA_PLACEHOLDER, parseCompose } from './compose.ts';
+import type { Context } from './context.ts';
 import {
-  COMMIT_SHA_PLACEHOLDER,
-  declaresHealthcheck,
-  healthcheckOf,
-  holdsRetiredDisplayVersion,
-  IMAGE_PLACEHOLDER,
-  type Mapping,
-  parseCompose,
-  readComposeFile,
-} from './compose.ts';
-import { Context } from './context.ts';
-import {
-  DEFAULT_ENVIRONMENT,
+  type DeployLeg,
   deployLegs,
-  deploymentSlug,
   readInventory,
   recordsWithoutTarget,
   selectDeployTargets,
   targetsIn,
-  untargetedError,
+  type Untargeted,
 } from './deployTargets.ts';
-import { run } from './effects.ts';
-import { detailOf, orAbsent } from './io.ts';
-import { MARKER_FILE, type MarkerConfig, parseMarkerConfig } from './marker.ts';
-import { listsOperations } from './model.ts';
+import { write } from './effects.ts';
+import { detailOf, ExecError, onInterrupt, render, TimeoutError } from './io.ts';
+import { APPS_DIR } from './model.ts';
+import { isFile, loadStacks, type Stack, type StackProblem } from './stacks.ts';
 import { UsageError } from './version.ts';
 
 export interface DeployOptions {
-  /** ssh target, `deploy@host`. */
-  host: string;
-  app: string;
-  /** The image ref to pin; empty or absent for a third-party app whose file pins its own. */
-  image?: string;
-  /** The commit the deployment is started from, a full hash, pinned in place of ${PLEXUS_COMMIT_SHA}; empty or absent leaves the file to compose. */
-  commitSha?: string;
-  /** Looks at the app container's health status, two seconds apart. */
-  retries?: number;
-  /** The environment deployed into; default production. Decides the app dir's slug (§ 3 PLX-Platform). */
-  environment?: string;
-  /** The app dir on the host; default /opt/stacks/<slug>, the platform playbook's layout. */
-  appDir?: string;
-  /** The app's dir in the checkout; default apps/<app>. */
-  source?: string;
+  environment: string;
+  /** The operations repo's inventory directory, which the records are read from. */
+  inventory: string;
+  /** The commit whose images are deployed; default the checkout's HEAD, read only where a stack needs it. */
+  commit?: string;
   /** The checkout; default the cwd. */
   dir?: string;
+  /** Arguments for every run of ansible-playbook, after the verb's own and before the playbook. */
+  ansible?: string[];
+  /** The Plexus version of the running plx, which the collection is installed at. */
+  version?: string;
 }
 
-export interface Deploy {
-  host: string;
-  appDir: string;
-  /** The compose file read, relative to the checkout. */
-  compose: string;
-  image?: string;
-  /** The commit sha the deployment shows at the end: the one pinned, or the one kept where nothing was restarted. */
-  commitSha?: string;
-  /** The image that was live before, from the running container. */
-  previous?: string;
-  /** The image live at the end, healthy or rolled back to. */
-  live?: string;
-  healthy: boolean;
-  rolledBack: boolean;
-  /** The host already served this image (or, without a ref, this file) from this run shape, healthy; nothing was pulled or restarted. */
-  unchanged?: boolean;
+/** What a stack came to; `would deploy` is a dry run's deploy. */
+export type DeployOutcome =
+  | 'deployed'
+  | 'unchanged'
+  | 'would deploy'
+  | 'rolled back'
+  | 'failed'
+  | 'interrupted'
+  | 'no target'
+  | 'no record';
+
+export interface StackOutcome {
+  stack: string;
+  environment: string;
+  /** The record's plexus_deploy_target, where it has one. */
+  target?: string;
+  outcome: DeployOutcome;
+  ok: boolean;
+  /** The summary line without its mark: `<stack>-<environment>: …`. */
+  line: string;
 }
 
-const INCOMING = '.incoming';
+export interface DeployRun {
+  environment: string;
+  /** The commit the images are of, where a stack needed one. */
+  commit?: string;
+  /** Every stack of the checkout, by name. */
+  stacks: StackOutcome[];
+  ok: boolean;
+}
+
+/** The playbook, by its name in the collection. */
+const PLAYBOOK = 'plexus.platform.stack';
+
+/** What the playbook's task Result ends with, and whether it is a success. */
+const RESULTS: [string, DeployOutcome, boolean][] = [
+  ['deployed', 'deployed', true],
+  ['unchanged', 'unchanged', true],
+  ['would deploy', 'would deploy', true],
+  ['rolled back: ', 'rolled back', false],
+  ['failed: ', 'failed', false],
+];
+
+/** The tag variable as the stack contract spells it, bare or with an error message; `$$` escapes it. */
+const TAG_VARIABLE = /(?<!\$)\$\{PLEXUS_TAG(?::\?[^}]*)?\}/g;
+/** The same at the end of an image reference, with the colon before it. */
+const TAG_SUFFIX = /:\$\{PLEXUS_TAG(?::\?[^}]*)?\}$/;
+
+/** Where the collection is installed from, before its version. */
+const COLLECTION = 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,';
 
 /**
- * Pin the image ref in place of the ${PLEXUS_DEPLOYMENT_IMAGE} placeholder
- * (§ 3 PLX-App), with or without a `:?message` suffix: one literal
- * substitution, nothing else touched. A first-party file without the
- * placeholder would silently ignore the ref, and a third-party file with one
- * would ship an empty image; both are errors here, never on the host.
+ * How long a run of the playbook may take, and a read (a digest, the syntax
+ * check): a process given a limit runs in a process group of its own, which
+ * a signal to plx stops with it (io.ts).
  */
-export function renderCompose(text: string, image: string | undefined, path: string): string {
-  const has = IMAGE_PLACEHOLDER.test(text);
-  IMAGE_PLACEHOLDER.lastIndex = 0;
-  if (image) {
-    if (!has)
-      throw new UsageError(
-        `${path} does not reference \${PLEXUS_DEPLOYMENT_IMAGE}; an image ref was given but nothing would use it (§ 3 PLX-App)`,
-      );
-    return text.replace(IMAGE_PLACEHOLDER, image);
+const RUN_LIMIT = 60 * 60_000;
+const READ_LIMIT = 2 * 60_000;
+
+/** Ansible as the verb reads it: the default callback, its results as JSON, no colour. */
+const ANSIBLE_ENV = {
+  ANSIBLE_STDOUT_CALLBACK: 'ansible.builtin.default',
+  ANSIBLE_CALLBACK_RESULT_FORMAT: 'json',
+  ANSIBLE_NOCOLOR: '1',
+};
+
+export async function deploy(ctx: Context, options: DeployOptions): Promise<DeployRun> {
+  const { environment } = options;
+  const dir = options.dir ?? '.';
+  const repo = await loadStacks(ctx, dir);
+  refuseProblems(repo.problems);
+  if (repo.stacks.length === 0) throw new Error(await noStack(ctx, repo.root));
+  const files = await readInventory(ctx, options.inventory);
+  const names = repo.stacks.map((s) => s.name);
+  const { legs, untargeted } = deployLegs(
+    targetsIn(selectDeployTargets(files), environment),
+    names,
+    recordsWithoutTarget(files, environment),
+  );
+  const everyStack = (outcomes: StackOutcome[]) => withTheRest(outcomes, untargeted, names, environment);
+  if (legs.length === 0) {
+    const outcomes = everyStack([]);
+    report(ctx, outcomes);
+    if (untargeted.length === 0) ctx.done(`no stack has a record in ${environment}: nothing was deployed`, false);
+    return { environment, stacks: outcomes, ok: false };
   }
-  if (has) throw new UsageError(`${path} references \${PLEXUS_DEPLOYMENT_IMAGE} but no image ref was given`);
-  return text;
+
+  // The commit, read once and only where a stack's file needs it.
+  let commit: Promise<string> | undefined;
+  const commitOf = () => {
+    commit ??= options.commit
+      ? Promise.resolve(options.commit)
+      : ctx.read('git', ['-C', dir, 'rev-parse', 'HEAD']).then((out) => out.trim());
+    return commit;
+  };
+  const stackOf = (name: string) => repo.stacks.find((s) => s.name === name) as Stack;
+  const rendered = await Promise.all(legs.map(async (leg) => renderStack(ctx, stackOf(leg.app), commitOf)));
+  const unresolved = rendered.flatMap((r) => ('unresolved' in r ? r.unresolved : []));
+  if (unresolved.length > 0) throw new Error(`${unresolved.join('\n')}\nno stack was deployed`);
+
+  const scratch = await mkdtemp(join(tmpdir(), 'plx-deploy-'));
+  const kept = () => ctx.say(`the compose files handed to the playbook are kept in ${scratch}`);
+  const ran: StackOutcome[] = [];
+  let started = false;
+  // A signal ends plx without unwinding: each exec kills its process group
+  // first (io.ts), then this reports every stack, the ones not done as
+  // interrupted, before or during their runs, and removes the run's
+  // directory; the signal then ends plx.
+  const release = onInterrupt(() => {
+    const running = legs.filter((leg) => !ran.some((o) => o.stack === leg.app));
+    if (ctx.dryRun) kept();
+    else rmSync(scratch, { recursive: true, force: true });
+    report(ctx, everyStack([...ran, ...running.map((leg) => interrupted(leg, environment, started))]));
+  });
+  try {
+    await checkAnsible(ctx, scratch, options.version);
+    started = true;
+    await Promise.all(
+      legs.map(async (leg, i) => {
+        ran.push(await runStack(ctx, options, leg, (rendered[i] as { text: string }).text, scratch));
+      }),
+    );
+  } finally {
+    release();
+    if (ctx.dryRun) kept();
+    else await rm(scratch, { recursive: true, force: true });
+  }
+  const outcomes = everyStack(ran);
+  report(ctx, outcomes);
+  const used = commit === undefined ? undefined : await commit;
+  return { environment, ...(used ? { commit: used } : {}), stacks: outcomes, ok: outcomes.every((o) => o.ok) };
 }
 
 /**
- * What a deployment is handed to say what it is: the commit it was started
- * from, there only where one was given and the compose file uses its
- * placeholder.
+ * The outcomes of the runs with every other stack of the checkout: a record
+ * without a target, or no record; sorted by stack.
  */
-export interface Shown {
-  commitSha?: string;
+function withTheRest(
+  ran: StackOutcome[],
+  untargeted: Untargeted[],
+  names: string[],
+  environment: string,
+): StackOutcome[] {
+  const outcomes = [...ran, ...untargeted.map((u) => noTarget(u, environment))];
+  for (const name of names)
+    if (!outcomes.some((o) => o.stack === name))
+      outcomes.push({
+        stack: name,
+        environment,
+        outcome: 'no record',
+        ok: true,
+        line: `${name}-${environment}: no record in ${environment}; not deployed`,
+      });
+  return outcomes.sort((a, b) => a.stack.localeCompare(b.stack));
 }
 
-/** What a served file holds in place of the commit sha, as a regular expression's source. */
-const COMMIT_SHA_HELD = '[0-9a-f]+';
-/** Stands in for the commit sha where a served file is compared with a run shape. */
-const COMMIT_SHA_SENTINEL = 'PLEXUSCOMMITSHA0';
+/** The summary: one line per stack. */
+function report(ctx: Context, outcomes: StackOutcome[]): void {
+  for (const o of outcomes)
+    if (o.outcome === 'no record') ctx.say(`- ${o.line}`);
+    else ctx.done(o.line, o.ok);
+}
+
+/** A stack whose run was under way, or had not begun, when a signal ended plx. */
+const interrupted = (leg: DeployLeg, environment: string, started: boolean): StackOutcome => ({
+  stack: leg.app,
+  environment,
+  target: leg.host,
+  outcome: 'interrupted',
+  ok: false,
+  line: started
+    ? `${leg.app}-${environment}: interrupted: plx was stopped while the playbook ran, which may have left the host mid-deploy`
+    : `${leg.app}-${environment}: interrupted: plx was stopped before the playbook ran; no host was reached`,
+});
+
+/** A stack whose record names no target: a failure that names the file. */
+const noTarget = ({ app: stack, files }: Untargeted, environment: string): StackOutcome => ({
+  stack,
+  environment,
+  outcome: 'no target',
+  ok: false,
+  line: `${stack}-${environment}: its record in ${files.join(' and ')} names no plexus_deploy_target`,
+});
 
 /**
- * `value` in place of every commit sha placeholder; a file without one is
+ * Why a checkout without a stack is refused, naming every compose file inside
+ * an app, where stacks lived before (`apps/<app>/compose.yaml` and
+ * `apps/<app>/docker/compose.yaml`).
+ */
+async function noStack(ctx: Context, root: string): Promise<string> {
+  const apps = await ctx.readDir(join(root, APPS_DIR)).catch(() => []);
+  const old: string[] = [];
+  for (const app of apps.filter((e) => e.directory).map((e) => e.name))
+    for (const path of [join(APPS_DIR, app, 'compose.yaml'), join(APPS_DIR, app, 'docker', 'compose.yaml')])
+      if (await isFile(ctx, join(root, path))) old.push(path);
+  const lines = [`${root} has no stack to deploy: a stack is stack/compose.yaml or stacks/<name>/compose.yaml`];
+  for (const path of old.sort())
+    lines.push(`${path} is a compose file inside an app, which no stack is: move it to stacks/<name>/compose.yaml`);
+  return lines.join('\n');
+}
+
+/** The loader's problems, but an app no stack uses, as one refusal. */
+function refuseProblems(problems: StackProblem[]): void {
+  const blocking = problems.filter((p) => p.code !== 'unused-app');
+  if (blocking.length === 0) return;
+  const lines = blocking.map((p) => p.message);
+  throw new UsageError(`${lines.join('\n')}\nno stack was deployed; plx doctor reports the same`);
+}
+
+/**
+ * The stack's compose file as the playbook gets it: every app's image pinned
+ * by the digest its commit's tag resolves to, the tag variable and the commit
+ * placeholder set to the commit; or every image of its apps that does not
+ * resolve, each with why.
+ */
+async function renderStack(
+  ctx: Context,
+  stack: Stack,
+  commitOf: () => Promise<string>,
+): Promise<{ text: string } | { unresolved: string[] }> {
+  const original = await ctx.readFile(stack.compose);
+  const needsCommit = stack.apps.length > 0 || /(?<!\$)\$\{PLEXUS_(TAG|COMMIT_SHA)\b/.test(original);
+  if (!needsCommit) return { text: original };
+  const commit = await commitOf();
+  const { services } = parseCompose(original, stack.compose);
+  const written = [...new Set(stack.apps.map(({ service }) => String(services[service]?.image)))];
+  const pins = await Promise.all(
+    written.map(async (image) => {
+      const name = image.replace(TAG_SUFFIX, '');
+      const ref = `${name}:${commit}`;
+      const found = await resolve(ctx, ref);
+      return { image, ref, pinned: `${name}@${found.digest}`, why: found.why };
+    }),
+  );
+  const unresolved = pins
+    .filter((p) => p.why !== undefined)
+    .map((p) => `${p.ref}, an image of the stack ${stack.name}, does not resolve: ${p.why}`);
+  if (unresolved.length > 0) return { unresolved };
+  const pinnedOf = new Map(pins.map((p) => [p.image, p.pinned]));
+  const pinned = pinPlaceholder(pinImages(original, stack, pinnedOf), TAG_VARIABLE, commit, stack.compose);
+  const text = renderCommitSha(pinned, commit, stack.compose);
+  const unpinned = unpinnedApps(text, original, stack);
+  return unpinned.length > 0 ? { unresolved: unpinned } : { text };
+}
+
+/** A digest-pinned image reference. */
+const BY_DIGEST = /@sha256:[0-9a-f]{64}$/;
+
+/**
+ * Every service the loader names as running an app whose image in the
+ * rendered file, merge keys and same-file `extends` resolved, is not pinned by
+ * its digest, with where its image comes from in the file as written: the
+ * pin rewrites only a service's own `image:`, so an image it takes through a
+ * merge key, or as an alias of a whole mapping, would run the commit's tag.
+ */
+function unpinnedApps(text: string, original: string, stack: Stack): string[] {
+  const { services } = parseCompose(text, stack.compose);
+  const doc = parseDocument(original);
+  return stack.apps
+    .filter(({ service }) => !BY_DIGEST.test(String(services[service]?.image ?? '')))
+    .map(({ service }) => {
+      const image = services[service]?.image;
+      const runs = image === undefined ? 'an image this file does not name' : `\`${String(image)}\``;
+      return `${stack.name}: the service \`${service}\` would run ${runs}, not an image pinned by its digest: ${whence(doc, service)}, which plx deploy does not rewrite; write the image in the service itself, \`image: <name>:\${PLEXUS_TAG}\``;
+    });
+}
+
+/** Where a service's image comes from, as the file is written. */
+function whence(doc: Document, service: string): string {
+  const node = doc.getIn(['services', service], true);
+  if (isAlias(node)) return `the service is the alias \`*${node.source}\``;
+  const merge = isMap(node) ? node.items.find((pair) => isScalar(pair.key) && pair.key.value === '<<') : undefined;
+  if (merge) return `its image comes through the merge key \`<<: ${aliasesOf(merge.value)}\``;
+  return 'it has no `image:` of its own';
+}
+
+/** A merge key's value as written: an alias, or a list of them. */
+function aliasesOf(node: unknown): string {
+  if (isAlias(node)) return `*${node.source}`;
+  if (isSeq(node)) return `[${node.items.map(aliasesOf).join(', ')}]`;
+  return String(isScalar(node) ? node.value : node);
+}
+
+/**
+ * `text` with the value of the `image:` key of every service the loader names
+ * as running an app replaced by its pin from `pinnedOf`, quoted as it was;
+ * every other byte stays as it is. A service without an `image:` of its own,
+ * one that takes it from a service it extends, is left to that service.
+ */
+function pinImages(text: string, stack: Stack, pinnedOf: Map<string, string>): string {
+  const doc = parseDocument(text);
+  const values: [number, number, string][] = [];
+  for (const { service } of stack.apps) {
+    const node = doc.getIn(['services', service, 'image'], true);
+    if (!(isScalar(node) || isAlias(node)) || !node.range) continue;
+    const pinned = pinnedOf.get(String(isAlias(node) ? node.resolve(doc)?.toJSON() : node.value));
+    if (pinned === undefined) continue;
+    const style = isScalar(node) ? node.type : undefined;
+    const value = style === 'QUOTE_DOUBLE' ? JSON.stringify(pinned) : style === 'QUOTE_SINGLE' ? `'${pinned}'` : pinned;
+    values.push([node.range[0], node.range[1], value]);
+  }
+  let out = text;
+  for (const [start, end, value] of values.sort((a, b) => b[0] - a[0]))
+    out = `${out.slice(0, start)}${value}${out.slice(end)}`;
+  return out;
+}
+
+/** The digest the registry holds for `ref`, as Docker's buildx reads it with Docker's login, or why there is none. */
+async function resolve(ctx: Context, ref: string): Promise<{ digest?: string; why?: string }> {
+  let answer: string;
+  try {
+    answer = await ctx.read('docker', ['buildx', 'imagetools', 'inspect', '--format', '{{json .Manifest}}', ref], {
+      timeout: READ_LIMIT,
+    });
+  } catch (error) {
+    if (error instanceof TimeoutError)
+      return { why: `docker buildx did not answer within ${READ_LIMIT / 60_000} minutes and was stopped` };
+    if (!(error instanceof ExecError))
+      return { why: `docker could not run (${detailOf(error)}); the digests are read with Docker's buildx` };
+    const why = detailOf(error);
+    return /\b(401|403)\b|unauthorized|denied|anonymous token|authentication required/i.test(error.stderr)
+      ? { why: `${why}\nthe registry refused Docker's login, or there is none: docker login ${registryOf(ref)}` }
+      : { why };
+  }
+  const digest = (JSON.parse(answer) as { digest?: unknown }).digest;
+  return typeof digest === 'string' ? { digest } : { why: 'the registry answered no digest' };
+}
+
+/** The registry of an image reference, as Docker reads it: its first part where that names a host, else Docker Hub. */
+function registryOf(ref: string): string {
+  const first = ref.split('/')[0] ?? '';
+  return ref.includes('/') && (/[.:]/.test(first) || first === 'localhost') ? first : 'docker.io';
+}
+
+/** That ansible-playbook runs and finds the stack playbook, or why not and what to install. */
+async function checkAnsible(ctx: Context, scratch: string, version = '<the Plexus version>'): Promise<void> {
+  try {
+    await ctx.read('ansible-playbook', ['--syntax-check', '-i', 'localhost,', PLAYBOOK], {
+      cwd: scratch,
+      env: { ...process.env, ...ANSIBLE_ENV },
+      timeout: READ_LIMIT,
+    });
+  } catch (error) {
+    if (error instanceof TimeoutError)
+      throw new Error(
+        `ansible-playbook --syntax-check ${PLAYBOOK} did not end within ${READ_LIMIT / 60_000} minutes and was stopped; no host was reached`,
+      );
+    if (!(error instanceof ExecError))
+      throw new Error(
+        'ansible-playbook is not on the PATH: plx deploy runs the stack playbook with Ansible, which a deploy needs beside plx (the package ansible, which brings community.docker)',
+      );
+    throw new Error(
+      `ansible-playbook cannot load the stack playbook: ${detailOf(error)}\nit ships in the collection plexus.platform, which depends on community.docker; install it where Ansible looks, at the version of this plx: ansible-galaxy collection install '${COLLECTION}${version}'`,
+    );
+  }
+}
+
+/** The inventory of one host, from a target ssh://<user>@<address>[:<port>], as ansible-playbook's arguments. */
+function hostArguments(target: string): string[] {
+  const match = /^(?:ssh:\/\/)?(?:([^@/]+)@)?(\[[^\]]+\]|[^:/@]+)(?::(\d+))?\/?$/.exec(target);
+  if (!match) throw new UsageError(`plexus_deploy_target ${target}: not of the form ssh://<user>@<address>[:<port>]`);
+  const [, user, address = '', port] = match;
+  return [
+    '-i',
+    `${address.replace(/^\[(.*)\]$/, '$1')},`,
+    ...(user ? ['-u', user] : []),
+    ...(port ? ['-e', `ansible_port=${port}`] : []),
+  ];
+}
+
+/** One stack's run of the playbook: its block of output, written when it ends, and what it came to. */
+async function runStack(
+  ctx: Context,
+  options: DeployOptions,
+  leg: DeployLeg,
+  rendered: string,
+  scratch: string,
+): Promise<StackOutcome> {
+  const { environment } = options;
+  const stack = leg.app;
+  const project = `${stack}-${environment}`;
+  const failed = (why: string): StackOutcome => ({
+    stack,
+    environment,
+    target: leg.host,
+    outcome: 'failed',
+    ok: false,
+    line: `${project}: failed: ${why}`,
+  });
+  let args: string[];
+  try {
+    args = hostArguments(leg.host);
+  } catch (error) {
+    return failed((error as Error).message);
+  }
+  const file = join(scratch, `${project}.compose.yaml`);
+  await ctx.stage(write(file, rendered));
+  args.push(
+    '--ssh-common-args',
+    '-o StrictHostKeyChecking=accept-new',
+    '-e',
+    `stack_name=${stack}`,
+    '-e',
+    `stack_environment=${environment}`,
+    '-e',
+    `stack_compose_file=${file}`,
+    ...(ctx.dryRun ? ['--check', '--diff'] : []),
+    ...(options.ansible ?? []),
+    PLAYBOOK,
+  );
+  let output: string;
+  let code = 0;
+  try {
+    // Both streams in one, in the order they were written; in a process
+    // group of its own, which a signal to plx stops with it (io.ts).
+    output = await ctx.io.exec('/bin/sh', ['-c', 'exec "$0" "$@" 2>&1', 'ansible-playbook', ...args], {
+      cwd: scratch,
+      env: { ...process.env, ...ANSIBLE_ENV },
+      timeout: RUN_LIMIT,
+    });
+  } catch (error) {
+    if (!(error instanceof ExecError)) throw error;
+    if (error instanceof TimeoutError)
+      return failed(`ansible-playbook did not end within ${RUN_LIMIT / 60_000} minutes and was stopped`);
+    output = error.stdout;
+    code = error.code ?? 1;
+  }
+  ctx.say(`── ${project} → ${leg.host} ──\n$ ${render('ansible-playbook', args)}\n${output.trimEnd()}`);
+  const last = [...output.matchAll(/^\s*"msg": (".*")\s*$/gm)].at(-1)?.[1];
+  const said = last === undefined ? undefined : (JSON.parse(last) as string);
+  const result = said?.startsWith(`${project}: `) ? said.slice(project.length + 2) : undefined;
+  const known = result === undefined ? undefined : RESULTS.find(([start]) => result.startsWith(start));
+  if (known?.[2] && code !== 0) return failed(`ansible-playbook exited ${code}, though its last line says ${result}`);
+  if (known === undefined) {
+    const why =
+      said ??
+      output
+        .split(/^PLAY RECAP/m)[0]
+        ?.trimEnd()
+        .split('\n')
+        .at(-1)
+        ?.trim();
+    return failed(`ansible-playbook exited ${code}${why ? `: ${why}` : ''}`);
+  }
+  return { stack, environment, target: leg.host, outcome: known[1], ok: known[2], line: `${project}: ${result}` };
+}
+
+/** A full commit hash, SHA-1 or SHA-256, in lower case. */
+const COMMIT_SHA = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * `value` in place of every match of `placeholder`; a file without one is
  * returned as it is. Where a placeholder is a whole unquoted YAML value, the
- * value goes in double-quoted: compose reads `1234e56` unquoted as a number,
- * which would show as `1.234e+59`.
+ * value goes in double-quoted: compose reads a commit such as `1234e56…`
+ * unquoted as a number, which would show as `1.234e+59`.
  */
-function pinCommitSha(text: string, value: string, path: string): string {
-  const placeholder = new RegExp(COMMIT_SHA_PLACEHOLDER.source, 'g');
-  if (!placeholder.test(text)) return text;
-  const whole = new RegExp(`^${COMMIT_SHA_PLACEHOLDER.source}$`);
+function pinPlaceholder(text: string, placeholder: RegExp, value: string, path: string): string {
+  if (!new RegExp(placeholder.source).test(text)) return text;
+  const whole = new RegExp(`^${placeholder.source}$`);
   const plain: [number, number][] = [];
   const doc = parseDocument(text);
   if (doc.errors.length > 0) throw new UsageError(`${path} is not valid YAML: ${doc.errors[0]?.message}`);
@@ -213,421 +607,25 @@ function pinCommitSha(text: string, value: string, path: string): string {
   let out = text;
   for (const [start, end] of plain.sort((a, b) => b[0] - a[0]))
     out = `${out.slice(0, start)}${JSON.stringify(value)}${out.slice(end)}`;
-  return out.replace(new RegExp(COMMIT_SHA_PLACEHOLDER.source, 'g'), value);
+  return out.replace(new RegExp(placeholder.source, 'g'), value);
 }
 
-/** A full commit hash, SHA-1 or SHA-256, in lower case. */
-const COMMIT_SHA = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
-
 /**
- * Pin the commit sha in place of every ${PLEXUS_COMMIT_SHA} placeholder;
- * without one given, or without a placeholder in the file, the text is
- * returned as it is. The full hash, never a short one: shortening is the
- * app's.
+ * Pin the commit sha in place of every ${PLEXUS_COMMIT_SHA} placeholder
+ * (§ 3 PLX-Stack); without a placeholder in the file, the text is returned as
+ * it is. The full hash, never a short one: shortening is the app's.
  */
-export function renderCommitSha(text: string, commitSha: string | undefined, path: string): string {
-  if (!commitSha) return text;
+export function renderCommitSha(text: string, commitSha: string, path: string): string {
   if (!COMMIT_SHA.test(commitSha))
     throw new UsageError(
       `commit sha ${JSON.stringify(commitSha)}: a full commit hash, 40 or 64 hex digits in lower case`,
     );
-  return pinCommitSha(text, commitSha, path);
+  return pinPlaceholder(text, COMMIT_SHA_PLACEHOLDER, commitSha, path);
 }
 
-/**
- * Whether `serving` is `shape` with any commit sha pinned where `given`'s
- * would go: what it shows (absent where the shape pins none), or undefined
- * where `serving` is another file. The commit sha changes with every push,
- * the image with only some, so it restarts nothing alone.
- */
-export function shownBy(shape: string, given: Shown, serving: string): Shown | undefined {
-  const marked = (given.commitSha ? pinCommitSha(shape, COMMIT_SHA_SENTINEL, '') : shape).trimEnd();
-  const [first = '', ...rest] = marked.split(COMMIT_SHA_SENTINEL);
-  if (rest.length === 0) return serving.trimEnd() === marked ? {} : undefined;
-  // The first place of the value captures it, every later one has to repeat it.
-  const literal = (part: string) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const source = `^${literal(first)}(${COMMIT_SHA_HELD})${rest.map(literal).join('\\1')}$`;
-  const match = new RegExp(source).exec(serving.trimEnd());
-  return match ? { commitSha: match[1] } : undefined;
-}
-
-/** `at a1b2c3d`, as much of it as there is; '' for nothing. */
-const describeShown = (shown: Shown): string => (shown.commitSha ? `at ${shown.commitSha.slice(0, 7)}` : '');
-
-/** The app dir the platform playbook lays out: the deploy root and the deployment's slug (§ 3 PLX-Platform). */
-export function defaultAppDir(app: string, environment: string = DEFAULT_ENVIRONMENT): string {
-  return `/opt/stacks/${deploymentSlug(app, environment)}`;
-}
-
-/** Single-quote a word for a remote shell. */
-export const q = (word: string): string => `'${word.replaceAll("'", "'\\''")}'`;
-
-/** The ssh calls of one deploy, sharing a connection; each command is one line of shell. */
-class Remote {
-  private readonly socket = join(tmpdir(), `plx-deploy-${randomBytes(4).toString('hex')}.sock`);
-
-  private readonly ctx: Context;
-  readonly host: string;
-
-  constructor(ctx: Context, host: string) {
-    this.ctx = ctx;
-    this.host = host;
-  }
-
-  private args(command: string): string[] {
-    return [
-      '-o',
-      'ControlMaster=auto',
-      '-o',
-      `ControlPath=${this.socket}`,
-      '-o',
-      'ControlPersist=60',
-      '-o',
-      'StrictHostKeyChecking=accept-new',
-      this.host,
-      '--',
-      command,
-    ];
-  }
-
-  /** An effect on the host: narrated, performed unless --dry-run. */
-  exec(command: string, input?: string): Promise<void> {
-    return this.ctx.apply([run('ssh', this.args(command), input === undefined ? {} : { input })]);
-  }
-
-  /**
-   * A read from the host: its output, or undefined under --dry-run, where no
-   * host is reached. A read that is a step of the procedure (`show`) is
-   * printed by the dry run like an effect, so the operator copies it too.
-   */
-  async read(command: string, show = false): Promise<string | undefined> {
-    if (this.ctx.dryRun) {
-      this.ctx.say(`${show ? '[dry-run] $' : '?'} ssh ${this.host} -- ${q(command)}`, show ? 0 : 1);
-      return undefined;
-    }
-    return (await this.ctx.read('ssh', this.args(command))).trimEnd();
-  }
-
-  /** A check on the host: whether the command succeeds, or undefined under --dry-run. */
-  async test(command: string, show = false): Promise<boolean | undefined> {
-    if (this.ctx.dryRun) return this.read(command, show).then(() => undefined);
-    return (await orAbsent(this.read(command, show))) !== undefined;
-  }
-
-  /** Close the shared connection; nothing to close when no call was made. */
-  close(): Promise<void> {
-    return this.ctx.apply([run('ssh', ['-o', `ControlPath=${this.socket}`, '-O', 'exit', this.host])]);
-  }
-}
-
-/** A compose duration (Go's syntax: `1m30s`, `500ms`) in seconds, or undefined when it is not one. */
-export function seconds(duration: unknown): number | undefined {
-  if (typeof duration !== 'string' || !/^((\d+\.?\d*|\.\d+)(ns|us|µs|ms|s|m|h))+$/.test(duration)) return undefined;
-  const unit: Record<string, number> = { ns: 1e-9, us: 1e-6, µs: 1e-6, ms: 1e-3, s: 1, m: 60, h: 3600 };
-  let total = 0;
-  for (const [, n, u] of duration.matchAll(/(\d+\.?\d*|\.\d+)(ns|us|µs|ms|s|m|h)/g))
-    total += Number(n) * (unit[u as string] ?? 0);
-  return total;
-}
-
-/**
- * Why the healthcheck would be seen healthy late, or not at all within a
- * wait of `budget` seconds: without `start_interval`, or once a short
- * `start_period` is over, Docker probes only every `interval`. Undefined when
- * the timing keys cover the wait; a value the verb cannot read is left to compose.
- */
-export function slowStart(check: Mapping, budget: number): string | undefined {
-  if (check.start_interval == null) return 'sets no start_interval';
-  const period = check.start_period == null ? 0 : seconds(check.start_period);
-  if (period !== undefined && period < budget)
-    return `has a start_period of ${period}s, under the deploy's ${budget}s wait`;
-  return undefined;
-}
-
-/** What every host-side step works with: one connection, the app dir's commands, and the result filled in as they go. */
-interface Session {
-  ctx: Context;
-  remote: Remote;
-  /** The app dir, quoted for the remote shell. */
-  D: string;
-  /** compose in the app dir, against the file it serves. */
-  dc: string;
-  /** compose in the app dir, against the staged file. */
-  dci: string;
-  /** The running `web` container's image, or nothing. */
-  liveImage: string;
-  image?: string;
-  /**
-   * Whether `serving`, the file the host serves, is this run shape with
-   * `ref` pinned, whatever commit sha it pins: what it shows, or undefined
-   * when it is another run shape.
-   */
-  shows: (ref: string, serving: string) => Shown | undefined;
-  /** The commit sha pinned in the staged file, if any. */
-  pinned: Shown;
-  result: Deploy;
-}
-
-/** Deploy from the checkout at `dir`: read, render, then the host-side steps in order. */
-export async function deploy(ctx: Context, options: DeployOptions): Promise<Deploy> {
-  const { host, app } = options;
-  const dir = options.dir ?? '.';
-  const image = options.image || undefined;
-  const environment = options.environment || DEFAULT_ENVIRONMENT;
-  const appDir = options.appDir || defaultAppDir(app, environment);
-  const source = options.source || `apps/${app}`;
-  const retries = options.retries ?? 30;
-
-  // The run shape, from the invoking checkout (§ 2 PLX-App).
-  const found = await readComposeFile((path) => ctx.readFile(join(dir, path)), source);
-  if (found === undefined)
-    throw new UsageError(`no compose.yaml under ${source}; run from the app's source repo (§ 2 PLX-App)`);
-  const { text } = found;
-  const compose = `${source}/${found.path}`;
-  if (holdsRetiredDisplayVersion(text))
-    throw new UsageError(`${compose} uses PLEXUS_DISPLAY_VERSION, which the deploy verb does not pin; remove it`);
-  const withImage = renderCompose(text, image, compose);
-  const rendered = renderCommitSha(withImage, options.commitSha || undefined, compose);
-  const pinned: Shown = rendered === withImage ? {} : { commitSha: options.commitSha };
-  // The wait's budget: `retries` looks, two seconds apart.
-  const budget = retries * 2;
-  const check = healthcheckOf(parseCompose(rendered, compose));
-  if (!declaresHealthcheck(check))
-    throw new UsageError(
-      `${compose}: the web service declares no healthcheck with a test of its own, and the deploy waits for it to turn healthy (PLX-App/Healthcheck); ` +
-        `the files an \`include\` names are not read, nor a service an \`extends\` takes from another file (\`file:\`), and an image's own HEALTHCHECK does not count; to use it, declare it here:\n` +
-        `    healthcheck: { test: [CMD, <the image's check command>], start_period: ${budget}s, start_interval: 1s }`,
-    );
-  const slow = slowStart(check, budget);
-
-  ctx.say(`→ deploying ${image ?? '<image pinned in compose.yaml>'}`);
-  ctx.say(`  host:    ${host}`);
-  ctx.say(`  dir:     ${appDir}`);
-  ctx.say(`  compose: ${compose}`);
-  if (pinned.commitSha) ctx.say(`  commit:  ${pinned.commitSha}`);
-  else if (options.commitSha)
-    ctx.say(`  (${compose} does not use \${PLEXUS_COMMIT_SHA}; the commit sha is not pinned)`, 1);
-  ctx.say('  health:  the healthcheck of service web, as Docker reports it');
-  if (slow)
-    ctx.say(
-      `⚠ ${compose}: the web healthcheck ${slow}, so Docker may probe it only every interval while the deploy waits, which then sees it healthy late or rolls it back; set start_interval: 1s and start_period: ${budget}s`,
-    );
-
-  const D = q(appDir);
-  // The staged compose file, read in place: --project-directory keeps .env and
-  // relative paths resolving against the app dir, so pull and migrate run
-  // against the new run shape while the host keeps serving from the old one.
-  const dc = `cd ${D} && docker compose`;
-  const s: Session = {
-    ctx,
-    remote: new Remote(ctx, host),
-    D,
-    dc,
-    dci: `${dc} --project-directory . -f ${INCOMING}/compose.yaml`,
-    // One `web` container is assumed, hence `head -1`: the app contract binds
-    // one fixed loopback port (§ 4 PLX-App), which a second replica could not.
-    liveImage: `${dc} ps -q web 2>/dev/null | head -1 | xargs -r docker inspect --format '{{.Config.Image}}' 2>/dev/null || true`,
-    image,
-    shows: (ref, serving) => shownBy(renderCompose(text, ref, compose as string), pinned, serving),
-    pinned,
-    result: {
-      host,
-      appDir,
-      compose,
-      image,
-      ...pinned,
-      healthy: false,
-      rolledBack: false,
-    },
-  };
-  const { result } = s;
-  let staged = false;
-  try {
-    await stage(s, rendered);
-    staged = true;
-    result.previous = (await s.remote.read(s.liveImage)) || undefined;
-    ctx.say(`  previous: ${result.previous ?? (ctx.dryRun ? '<read on host>' : '<none>')}`);
-    if (await alreadyServing(s)) return result;
-    await pullAndMigrate(s);
-    const hadPrev = await swapAndUp(s);
-
-    const started = Date.now();
-    if ((await awaitHealthy(s, retries, true)) !== false) {
-      result.live = (await s.remote.read(s.liveImage)) || image;
-      result.healthy = true;
-      if (ctx.dryRun) ctx.say('  (on failure: restore the previous compose.yaml, up -d --remove-orphans, wait again)');
-      else ctx.done(`${result.live ?? 'the app'} is live and healthy`);
-      return result;
-    }
-    ctx.say(`✗ healthcheck failed after ${Math.round((Date.now() - started) / 1000)}s; last lines from the app:`);
-    const logs = await s.remote.read(`${dc} logs --no-color --tail 50 web 2>&1 || true`);
-    if (logs) ctx.say(logs.replace(/^/gm, '    '));
-    await rollback(s, hadPrev, retries);
-    return result;
-  } finally {
-    // The staged run shape and the rollback copy are gone on exit, whatever
-    // happened; the shared connection with them.
-    if (staged) await s.remote.exec(`rm -rf ${D}/${INCOMING}`).catch(() => undefined);
-    await s.remote.close().catch(() => undefined);
-  }
-}
-
-/**
- * Stage the rendered file into a verb-owned dir inside the app dir; only the
- * file is written, never the dir's own mode, which the playbook set. Nothing
- * the host runs from is touched until pull and migrate have passed.
- */
-async function stage(s: Session, rendered: string): Promise<void> {
-  const { D } = s;
-  await s.remote.exec(
-    `rm -rf ${D}/${INCOMING} && mkdir -p ${D}/${INCOMING} && cat > ${D}/${INCOMING}/compose.yaml`,
-    rendered,
-  );
-}
-
-/**
- * The same image from the same run shape, healthy: nothing to do, and a
- * promotion that changed another app leaves this one running. Decided from
- * the host (the live container, the file it serves), never from a record.
- */
-async function alreadyServing(s: Session): Promise<boolean> {
-  const { ctx, result } = s;
-  if (ctx.dryRun) {
-    ctx.say('  (nothing more runs when the host already serves this image from this file, healthy)');
-    return false;
-  }
-  if (result.previous === undefined) return false;
-  let same: string | undefined;
-  let shown: Shown = {};
-  if (s.image === undefined || (result.previous === s.image && Object.keys(s.pinned).length === 0)) {
-    // A third-party app passes no ref: its file pins the image, so the same
-    // file with `web` running is the same deployment, and a platform repo can
-    // deploy every app on every push without restarting any.
-    if (!(await s.remote.test(`cd ${s.D} && cmp -s compose.yaml ${INCOMING}/compose.yaml`))) return false;
-  } else {
-    // Another ref or a commit sha: the same deployment when the ref names
-    // the image `web` runs (pulled for its id, which fetches no layer the
-    // host has) and the host serves this run shape with the live ref pinned,
-    // whatever commit sha it shows. The host keeps its file, its ref, which
-    // names the image it serves, and the commit sha it shows.
-    if (result.previous !== s.image) {
-      if (!(await sameImage(s, s.image))) return false;
-      same = s.image;
-    }
-    const serving = await s.remote.read(`cat ${s.D}/compose.yaml`);
-    const live = serving === undefined ? undefined : s.shows(result.previous, serving);
-    if (live === undefined) return false;
-    shown = live;
-  }
-  if (!(await awaitHealthy(s, 1))) return false;
-  result.live = result.previous;
-  result.healthy = true;
-  result.unchanged = true;
-  delete result.commitSha;
-  Object.assign(result, shown);
-  const showing = describeShown(shown);
-  ctx.done(
-    `${result.previous}${same ? ` (the image ${same} names)` : ''}${showing ? `, showing ${showing},` : ''} is already live and healthy; nothing to do`,
-  );
-  return true;
-}
-
-/** Whether `ref` names the image the `web` container runs: pulled, then compared by image id; no id is no match. */
-function sameImage(s: Session, ref: string): Promise<boolean | undefined> {
-  const running = `docker compose ps -q web 2>/dev/null | head -1 | xargs -r docker inspect --format '{{.Image}}' 2>/dev/null`;
-  return s.remote.test(
-    `cd ${s.D} && docker pull -q ${q(ref)} >/dev/null && id=$(docker image inspect --format '{{.Id}}' ${q(ref)}) && [ -n "$id" ] && [ "$id" = "$(${running})" ]`,
-  );
-}
-
-/**
- * Pull → migrate (idempotent; runs only if compose.yaml declares it), both
- * against the STAGED run shape: a failure here leaves the host exactly as it
- * was. Every non-profiled service is pulled, not just `web`.
- */
-async function pullAndMigrate(s: Session): Promise<void> {
-  await s.remote.exec(`${s.dci} pull`);
-  // `compose run` targets the service regardless of its profile; the --profile
-  // flag is only needed for the existence check, since `config --services`
-  // hides profiled services by default. stdin from /dev/null: `compose run`
-  // is interactive by default and would wait on a terminal that is not there.
-  const migrate = await s.remote.test(`${s.dci} --profile migrate config --services 2>/dev/null | grep -qx migrate`);
-  if (migrate === undefined) s.ctx.say('  (if compose.yaml declares a migrate service:)');
-  if (migrate !== false) await s.remote.exec(`${s.dci} run --rm migrate </dev/null`);
-}
-
-/**
- * Swap the run shape into place, keeping the previous one for rollback until
- * this run ends, and bring it up. Whether there was a previous file (undefined
- * under --dry-run).
- */
-async function swapAndUp(s: Session): Promise<boolean | undefined> {
-  const { D } = s;
-  const hadPrev = await s.remote.test(`test -f ${D}/compose.yaml`);
-  if (hadPrev !== false) await s.remote.exec(`cd ${D} && cp -p compose.yaml ${INCOMING}/compose.yaml.prev`);
-  await s.remote.exec(`cd ${D} && mv ${INCOMING}/compose.yaml compose.yaml`);
-  // No pull here: the new image was pulled above, the previous one is in the
-  // host's cache; a rollback must never depend on the registry answering.
-  // --remove-orphans: a service the new shape dropped goes with it, and a
-  // rollback drops the containers a failed shape started (a dependency the
-  // migrate step brought up), which would otherwise keep a stale network
-  // and break the next attempt.
-  await s.remote.exec(`${s.dc} up -d --remove-orphans`);
-  return hadPrev;
-}
-
-/**
- * Wait for the `web` container to turn healthy, as Docker reports it from the
- * healthcheck the compose file declares (PLX-App/Healthcheck): reality, read
- * from the running container, two seconds between looks. Whether it did
- * (undefined under --dry-run, where `show` prints the line).
- */
-function awaitHealthy(s: Session, attempts: number, show = false): Promise<boolean | undefined> {
-  // One `web` container is assumed, hence `head -1`: the app contract binds
-  // one fixed loopback port (§ 4 PLX-App), which a second replica could not.
-  const status = `docker compose ps -q web 2>/dev/null | head -1 | xargs -r docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' 2>/dev/null`;
-  return s.remote.test(
-    `cd ${s.D} && for _ in $(seq 1 ${attempts}); do [ "$(${status})" = healthy ] && exit 0; sleep 2; done; exit 1`,
-    show,
-  );
-}
-
-/**
- * Rollback: the previous compose file, image pinned, so it is the combination
- * that was actually serving. There is something to go back to when the file
- * changed with a container running; a first deploy, or a re-deploy of the
- * very same run shape, has no previous state and fails loudly instead.
- */
-async function rollback(s: Session, hadPrev: boolean | undefined, retries: number): Promise<void> {
-  const { ctx, D, result } = s;
-  const differs = hadPrev && (await s.remote.test(`cd ${D} && ! cmp -s compose.yaml ${INCOMING}/compose.yaml.prev`));
-  if (!differs) {
-    ctx.done(
-      'nothing to roll back to (first deploy, or the same run shape re-deployed); manual intervention needed',
-      false,
-    );
-    return;
-  }
-  await s.remote.exec(`cd ${D} && cp -p ${INCOMING}/compose.yaml.prev compose.yaml`);
-  ctx.say(`↩ rolling back to ${result.previous ?? 'the previous compose.yaml'}`);
-  await s.remote.exec(`${s.dc} up -d --remove-orphans`);
-  result.rolledBack = true;
-  if (await awaitHealthy(s, retries)) {
-    result.live = result.previous;
-    ctx.done(`rolled back to ${result.previous ?? 'the previous compose.yaml'}`);
-  } else {
-    ctx.done('rollback also unhealthy; manual intervention needed', false);
-  }
-}
-
-/** What a deploy ended as, in a few words: the image live, or that it was rolled back or is not healthy. */
-export function describeDeploy(d: Deploy): string {
-  if (d.healthy) return d.live ?? '';
-  return d.rolledBack ? `rolled back to ${d.live ?? 'the previous compose.yaml'}` : 'not healthy';
-}
-
-/** What the last line of an app says where no image is named: its compose.yaml pins it. */
-const AS_PINNED = 'as pinned in its compose.yaml';
+// The name an app's pipeline publishes its image under (PLX-App/ImageName),
+// for the image step of plx-ci; the deploy reads the name from the compose
+// file instead.
 
 /** The image the naming rule gives an app at a commit: `<prefix>/<app>:<commit>` (PLX-App). */
 export const imageRef = (prefix: string, app: string, commit: string): string =>
@@ -639,168 +637,4 @@ export function imagePrefix(env: NodeJS.ProcessEnv = process.env): string {
   const repo = env.GITHUB_REPOSITORY;
   if (!repo) throw new UsageError('where the images live is not known: set IMAGE_PREFIX or GITHUB_REPOSITORY');
   return `ghcr.io/${repo.split('/')[0]}`;
-}
-
-/** What every whole-repo deploy is given. */
-interface EnvironmentBase {
-  environment: string;
-  retries?: number;
-  /** The checkout; default the cwd. */
-  dir?: string;
-}
-
-/** An app repo's: the images are its commit's, the targets are in the operations repo's inventory. */
-export interface AppRepoEnvironment extends EnvironmentBase {
-  operations?: false;
-  /** The operations repo's inventory directory, as the records are read from it. */
-  inventory: string;
-  /** Where the images live, `<registry>/<owner>`. */
-  prefix: string;
-  /** The commit whose images are deployed; default the checkout's HEAD. */
-  commit?: string;
-}
-
-/** The operations repo's: the targets are in its own `inventory/`, the images in its compose files. */
-export interface OperationsEnvironment extends EnvironmentBase {
-  operations: true;
-}
-
-export type EnvironmentOptions = AppRepoEnvironment | OperationsEnvironment;
-
-/** The root marker of the checkout at `dir`: its configuration, why it cannot be read as one, or nothing where there is none. */
-async function rootMarker(
-  ctx: Context,
-  dir: string,
-): Promise<{ config: MarkerConfig } | { problem: string } | undefined> {
-  const text = await ctx.readFile(join(dir, MARKER_FILE)).catch(() => undefined);
-  if (text === undefined) return undefined;
-  try {
-    return { config: parseMarkerConfig(text) };
-  } catch (error) {
-    return { problem: error instanceof Error ? error.message : String(error) };
-  }
-}
-
-/**
- * Whether the checkout at `dir` is an operations repo: its root marker lists
- * the operations template. A marker that is absent or cannot be read as
- * configuration makes it none, as the overview has it.
- */
-export async function isOperationsRepo(ctx: Context, dir = '.'): Promise<boolean> {
-  const marker = await rootMarker(ctx, dir);
-  return marker !== undefined && 'config' in marker && listsOperations(marker.config);
-}
-
-/** Why the root marker of the checkout at `dir` cannot be read as one; nothing where it can, or there is none. */
-export async function unreadableMarker(ctx: Context, dir = '.'): Promise<string | undefined> {
-  const marker = await rootMarker(ctx, dir);
-  return marker !== undefined && 'problem' in marker ? marker.problem : undefined;
-}
-
-/** How one app of the repo ended: the line it ends the run with, and its deploy where it got as far as one. */
-export interface AppOutcome {
-  app: string;
-  host?: string;
-  image?: string;
-  ok: boolean;
-  line: string;
-  deploy?: Deploy;
-}
-
-export interface EnvironmentDeploy {
-  environment: string;
-  /** The commit the images are of; absent in an operations repo, whose images are pinned in its files. */
-  commit?: string;
-  /** Every app with a record in the environment, in the order of the names. */
-  apps: AppOutcome[];
-  /** The apps of the repo with no record in the environment. */
-  without: string[];
-  ok: boolean;
-}
-
-/** The commit and each app's image, as the form has them: an app repo's are the commit's, an operations repo's are pinned in its files. */
-async function imagesOf(
-  ctx: Context,
-  options: EnvironmentOptions,
-  dir: string,
-): Promise<{ commit?: string; imageOf: (app: string) => string | undefined }> {
-  if (options.operations) return { imageOf: () => undefined };
-  const commit = options.commit || (await ctx.read('git', ['-C', dir, 'rev-parse', 'HEAD'])).trim();
-  return { commit, imageOf: (app) => imageRef(options.prefix, app, commit) };
-}
-
-/**
- * Deploy every app of the checkout that has a record in the environment, in
- * parallel. Each app's deploy is `deploy` above with a Context of its own whose
- * narration is buffered, written as one block when the app ends. Without
- * -vv's inherited subprocess output, which no buffer holds, no two apps'
- * lines meet. An app's failure, a throw included, is its own: it ends that
- * app's block and line and no other.
- */
-export async function deployEnvironment(ctx: Context, options: EnvironmentOptions): Promise<EnvironmentDeploy> {
-  const { environment } = options;
-  const dir = options.dir ?? '.';
-  const entries = await ctx.readDir(join(dir, 'apps')).catch(() => {
-    if (options.operations) return [];
-    throw new UsageError(`${dir} has no apps/: the apps of an app repo are the directories there`);
-  });
-  const names = entries.filter((e) => e.directory).map((e) => e.name);
-  if (options.operations && names.length === 0) {
-    ctx.say('no apps under apps/; nothing to deploy');
-    return { environment, apps: [], without: [], ok: true };
-  }
-  const files = await readInventory(ctx, options.operations ? join(dir, 'inventory') : options.inventory);
-  const { legs, untargeted, without } = deployLegs(
-    targetsIn(selectDeployTargets(files), environment),
-    names,
-    recordsWithoutTarget(files, environment),
-  );
-  const { commit, imageOf } = await imagesOf(ctx, options, dir);
-  for (const app of without) ctx.say(`${app} has no record in ${environment}; nothing to deploy`);
-
-  const outcomes: AppOutcome[] = await Promise.all([
-    ...legs.map(async ({ app, host }): Promise<AppOutcome> => {
-      const image = imageOf(app);
-      let text = '';
-      const buffer = new Writable({
-        write(chunk, _encoding, done) {
-          text += chunk;
-          done();
-        },
-      });
-      const own = new Context(
-        { dryRun: ctx.dryRun, verbose: Math.min(ctx.verbose, 1), quiet: ctx.quiet, yes: ctx.yes, json: ctx.json },
-        { ...ctx.io, stderr: buffer },
-      );
-      let outcome: AppOutcome;
-      try {
-        const deployed = await deploy(own, {
-          host,
-          app,
-          image,
-          commitSha: commit,
-          retries: options.retries,
-          environment,
-          dir,
-        });
-        outcome = {
-          app,
-          host,
-          image,
-          ok: deployed.healthy,
-          line: `${app}: ${describeDeploy(deployed) || AS_PINNED}`,
-          deploy: deployed,
-        };
-      } catch (error) {
-        own.done(error instanceof Error ? error.message : String(error), false);
-        outcome = { app, host, image, ok: false, line: `${app}: ${detailOf(error)}` };
-      }
-      ctx.io.stderr.write(`── ${app} → ${host} ──\n${text}`);
-      return outcome;
-    }),
-    ...untargeted.map((u): AppOutcome => ({ app: u.app, ok: false, line: untargetedError([u], environment).message })),
-  ]);
-  outcomes.sort((a, b) => a.app.localeCompare(b.app));
-  for (const o of outcomes) ctx.done(o.line, o.ok);
-  return { environment, commit, apps: outcomes, without, ok: outcomes.every((o) => o.ok) };
 }

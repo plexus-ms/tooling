@@ -1,0 +1,4 @@
+# Generated from plexus-ms/tooling, templates/app-nextjs.
+# The image's context is the app's directory, of which the image needs the directory the build leaves alone.
+*
+!.next/standalone
