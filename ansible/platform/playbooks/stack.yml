@@ -27,20 +27,31 @@
 #   3. Keeps the compose.yaml in place as compose.yaml.prev and writes the new one.
 #   4. Pulls the images.
 #   5. Runs the service `migrate` once, where the file has one, and removes its
-#      container.
+#      container; where it fails, the line says its exit code and the last line
+#      it wrote.
 #   6. Brings up every service Compose starts by itself, `migrate` excepted, with
 #      --no-deps, so that a service that depends on migrate's completion does
 #      not run it again, and --remove-orphans, so that a service the file no
-#      longer has goes. Then waits, at most stack_wait_timeout seconds, for every
-#      service that declares a healthcheck to turn healthy; a service without
-#      one counts as soon as it runs. Compose re-creates a container only where
-#      its service changed: an image pinned by digest that did not change leaves
-#      its line, and its container, as they were.
+#      longer has goes. Then waits for every service that declares a
+#      healthcheck to turn healthy; a service without one counts as soon as it
+#      runs. stack_wait_timeout bounds the whole wait, and a healthcheck's
+#      start_period does not extend it: a service that needs longer to turn
+#      healthy needs the variable raised. Compose re-creates a container only
+#      where its service changed: an image pinned by digest that did not change
+#      leaves its line, and its container, as they were. Where no service is
+#      left to start, a stack of `migrate` alone or of none, it starts nothing
+#      and takes down whatever the project still runs.
 # A failure after 3 restores compose.yaml.prev and runs 6 again. After a first
 # deploy, where there is no previous file, it removes the stack's containers
 # and networks and the compose.yaml; the volumes stay. Where the file was the
-# one in place, a failure undoes nothing. .env and .env.secret are the platform
-# playbook's and are neither written nor restored here.
+# one in place, a failure undoes nothing; so a run after a rollback, with the
+# same file, deploys it again and fails the same way. .env and .env.secret are
+# the platform playbook's and are neither written nor restored here.
+#
+# Nothing locks an environment: two runs for the same environment at the same
+# time are not supported, and can both fail, one undoing what the other made.
+# What keeps them apart is the pipeline's own order, one deploy job per branch
+# at a time.
 #
 # The last task, Result, prints one line as its `msg`:
 #   <stack>-<environment>: deployed               the file changed, or a container was started; healthy

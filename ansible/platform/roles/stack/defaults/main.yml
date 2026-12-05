@@ -12,5 +12,6 @@
 stack_root: /opt/stacks
 
 # How long, in seconds, the deploy waits for every service that declares a
-# healthcheck to turn healthy.
+# healthcheck to turn healthy: the whole wait, which a healthcheck's
+# start_period does not extend.
 stack_wait_timeout: 60
