@@ -319,6 +319,24 @@ test('a tag other than exactly the tag variable is a literal pin', async () => {
   assert.deepEqual(repo.stacks[0]?.apps, [{ service: 'web', app: 'shop' }]);
 });
 
+test('the tag variable with an error message, however spelled, is the tag variable', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile, 'shop-worker': dockerfile },
+    stack: {
+      'compose.yaml':
+        'services:\n  web:\n    image: ghcr.io/acme/shop:${PLEXUS_TAG:?set by the deploy}\n  w:\n    image: ghcr.io/acme/shop-worker:${PLEXUS_TAG:?see docs/a}\n  m:\n    image: ghcr.io/acme/shop:${PLEXUS_TAG:?}\n  d:\n    image: ghcr.io/acme/shop:${PLEXUS_TAG:-dev}\n  g:\n    image: ghcr.io/acme/ghost:${PLEXUS_TAG:?set}\n',
+    },
+  });
+  assert.deepEqual(repo.stacks[0]?.apps, [
+    { service: 'web', app: 'shop' },
+    { service: 'w', app: 'shop-worker' },
+    { service: 'm', app: 'shop' },
+  ]);
+  assert.deepEqual(repo.stacks[0]?.pinned, [{ service: 'd', image: 'ghcr.io/acme/shop:${PLEXUS_TAG:-dev}' }]);
+  assert.deepEqual(codes(repo), ['unknown-app']);
+  assert.match(repo.problems[0]?.message ?? '', /ghost/);
+});
+
 test('a relative root gives absolute paths and an absolute root', async () => {
   let tree: Tree = { rel: { shop: { 'PLEXUS.md': named(), stack: { 'compose.yaml': compose('postgres:16') } } } };
   for (const part of process.cwd().split('/').filter(Boolean).reverse()) tree = { [part]: tree };
