@@ -151,11 +151,11 @@ const DEPLOY_VAULT = {
   'op://acme-ci/github-app/private-key': APP.privateKey.trim(),
 };
 
-test('a deploy job’s SSH agent holds the deploy key, and the agent’s socket is the one variable of the job', () => {
+test('a deploy job’s SSH agent holds the deploy key, and the agent’s socket is a variable of the job', () => {
   const job = runJob(['deploy'], { env: CONNECT, vault: DEPLOY_VAULT });
   assert.equal(job.status, 0, job.log);
   const socket = join(job.temp, 'ssh-agent.sock');
-  assert.deepEqual(job.env, { SSH_AUTH_SOCK: socket });
+  assert.deepEqual(job.env, { DOCKER_CONFIG: join(job.temp, 'docker'), SSH_AUTH_SOCK: socket });
   assert.deepEqual(job.calls.find((c) => c.tool === 'ssh-agent')?.args, ['-a', socket]);
   const add = job.calls.find((c) => c.tool === 'ssh-add');
   assert.deepEqual([add?.args, add?.seen.SSH_AUTH_SOCK, add?.input], [['-'], socket, `${SSH_KEY}\n`]);
@@ -164,6 +164,20 @@ test('a deploy job’s SSH agent holds the deploy key, and the agent’s socket 
     !job.calls.some((c) => c.tool === 'op' && c.args[1] === KEY_REF),
     'a deploy job reads no server-actions key',
   );
+});
+
+test('a deploy job is logged in to the forge’s image registry with its own token, which plx deploy reads the digests with', () => {
+  const job = runJob(['deploy'], { env: CONNECT, vault: DEPLOY_VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.equal(job.env.DOCKER_CONFIG, join(job.temp, 'docker'));
+  const config = join(job.temp, 'docker', 'config.json');
+  const auth = Buffer.from('octocat:ghs_job').toString('base64');
+  assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), { auths: { 'ghcr.io': { auth } } });
+  assert.deepEqual(
+    [dirname(config), config].map((path) => statSync(path).mode & 0o777),
+    [0o700, 0o600],
+  );
+  assert.ok(masksFirst(job.log).includes(`::add-mask::${auth}`), 'the job’s token, encoded, is masked as the token is');
 });
 
 test('a key pasted into a one-line field gets its lines back before the agent reads it', () => {
