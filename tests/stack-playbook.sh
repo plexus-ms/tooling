@@ -134,35 +134,35 @@ echo "✓ $case"
 
 case='a deploy that changes one image'
 compose "$web_v2" >"$work/v2.yaml"
-web=$(container staging web) worker=$(container staging worker)
+web_id=$(container staging web) worker_id=$(container staging worker)
 deploy staging "$work/v2.yaml"
 [ "$status" = 0 ] || fail "exit code $status"
 [ "$line" = "$run-shop-staging: deployed" ] || fail "last line: $line"
 [ "$(image_of staging web)" = "$web_v2" ] || fail "web does not run $web_v2"
-[ "$(container staging web)" != "$web" ] || fail "web was not re-created"
-[ "$(container staging worker)" = "$worker" ] || fail "worker was re-created"
+[ "$(container staging web)" != "$web_id" ] || fail "web was not re-created"
+[ "$(container staging worker)" = "$worker_id" ] || fail "worker was re-created"
 cmp -s "$work/v1.yaml" "$stacks/$run-shop-staging/compose.yaml.prev" || fail "compose.yaml.prev is not the file deployed before"
 echo "✓ $case"
 
 case='a deploy whose healthcheck fails'
 compose "$web_broken" >"$work/broken.yaml"
-worker=$(container staging worker)
+worker_id=$(container staging worker)
 deploy staging "$work/broken.yaml"
 [ "$status" != 0 ] || fail "exit code 0"
 [[ $line == "$run-shop-staging: rolled back: "*unhealthy* ]] || fail "last line: $line"
 [ "$(image_of staging web)" = "$web_v2" ] || fail "web does not run $web_v2 again"
 [ "$(health_of staging web)" = healthy ] || fail "web is not healthy"
-[ "$(container staging worker)" = "$worker" ] || fail "worker was re-created"
+[ "$(container staging worker)" = "$worker_id" ] || fail "worker was re-created"
 cmp -s "$work/v2.yaml" "$stacks/$run-shop-staging/compose.yaml" || fail "compose.yaml is not the previous file"
 echo "✓ $case"
 
 case='a deploy whose migrate fails'
 compose "$web_v1" 'exit 3' >"$work/migrate-fails.yaml"
-web=$(container staging web) worker=$(container staging worker)
+web_id=$(container staging web) worker_id=$(container staging worker)
 deploy staging "$work/migrate-fails.yaml"
 [ "$status" != 0 ] || fail "exit code 0"
 [[ $line == "$run-shop-staging: rolled back: "*migrate* ]] || fail "last line: $line"
-[ "$(container staging web)" = "$web" ] || fail "web was re-created"
-[ "$(container staging worker)" = "$worker" ] || fail "worker was re-created"
+[ "$(container staging web)" = "$web_id" ] || fail "web was re-created"
+[ "$(container staging worker)" = "$worker_id" ] || fail "worker was re-created"
 cmp -s "$work/v2.yaml" "$stacks/$run-shop-staging/compose.yaml" || fail "compose.yaml is not the previous file"
 echo "✓ $case"
