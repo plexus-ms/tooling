@@ -110,7 +110,10 @@ jobs:
           path: e2e/*/test-results/
           if-no-files-found: ignore
           retention-days: 5
-      - run: mise run publish{% endraw %}
+      # The publish run builds where the cache has no build, and that build needs the key.
+      - env:
+          NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${{ steps.setup.outputs.server-actions-key }}
+        run: mise run publish{% endraw %}
 {%- if ci_overlay == 'netbird' and turbo_cache_host %}{% raw %}
       - if: ${{ always() && steps.setup.outputs.joined == 'true' }}
         run: sudo netbird down || true{% endraw %}
