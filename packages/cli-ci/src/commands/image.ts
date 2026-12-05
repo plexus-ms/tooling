@@ -3,7 +3,10 @@
 // built from the app's directory and pushed under both (core/image.ts says
 // how). It runs at the checkout's root, the directory git names as its top
 // however its path ends, and nowhere else: what the repo's `publish` verb
-// runs, after the build of every app, in the repo's mise environment. Needs
+// runs, after the build of every app, in the repo's mise environment. Never
+// inside a Turbo task, which it knows by the TURBO_HASH Turbo sets in every
+// task: Turbo hands a task only the variables it names, and the dry run there
+// would hash the build without the ones its hash reads. Needs
 // git, a checkout, the repo's turbo on the PATH, and Docker's client with
 // buildx logged in to the registry (DOCKER_CONFIG, else ~/.docker). From the
 // environment: IMAGE_PREFIX, where the images live (default ghcr.io/<owner of
@@ -29,6 +32,10 @@ export function register(program: Command): void {
       const ctx = contextOf(command);
       const env = process.env;
       const cwd = process.cwd();
+      if (env.TURBO_HASH)
+        throw new UsageError(
+          'plx-ci image runs outside any Turbo task, where the environment holds every variable the builds’ hashes read: run it from the repo’s publish verb, never from a package’s script',
+        );
       const line = (r: Image) => `${r.image}${r.built ? ` (built, ${r.digest ?? 'no digest'})` : ' (tagged)'}`;
       const top = (await ctx.read('git', ['rev-parse', '--show-toplevel'], { cwd }).catch(() => '')).trim();
       if (!top) throw new UsageError(`${cwd} is no checkout: plx-ci image runs at the root of a git checkout`);
