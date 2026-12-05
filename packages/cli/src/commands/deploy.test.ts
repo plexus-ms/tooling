@@ -44,11 +44,16 @@ function stand(bin: string, name: string, script: string): void {
 
 /**
  * The registry, as Docker's buildx asks it: `$FAKE/registry` holds a line `<ref> <digest>` for every image it has;
- * any other is not found, as buildx says it. Every call is logged.
+ * any other is not found, as buildx says it, and with `$FAKE/no-login` every one is refused as the forge's registry
+ * refuses an anonymous client. Every call is logged.
  */
 const DOCKER = `printf '%s\\n' "$*" >> "$FAKE/docker.log"
 [ "$1 $2 $3 $4" = "buildx imagetools inspect --format" ] || { echo "docker: not a call of the deploy: $*" >&2; exit 2; }
 ref=$6
+[ -f "$FAKE/no-login" ] && {
+  echo "ERROR: failed to authorize: failed to fetch anonymous token: unexpected status from GET request to https://ghcr.io/token?scope=repository%3Aacme%2Fshop%3Apull&service=ghcr.io: 403 Forbidden" >&2
+  exit 1
+}
 while read -r have digest; do
   [ "$have" = "$ref" ] && { printf '{"mediaType": "application/vnd.oci.image.index.v1+json", "digest": "%s", "size": 855}\\n' "$digest"; exit 0; }
 done < "$FAKE/registry"
@@ -63,6 +68,8 @@ exit 1
  * form, or `exit <code> <message>` for a run that ends before its Result. Where `$FAKE/together` lists stacks, each
  * run waits until every one of them runs, and a run that waited in vain says it ran alone. Where `$FAKE/hang` exists,
  * each run starts a sleep, writes its own pid and the sleep's to `$FAKE/pids.<stack>`, and waits for it.
+ * `$FAKE/earlier.<stack>` is the message of a task before Result, and `$FAKE/code.<stack>` the exit code instead of
+ * the Result's.
  */
 const ANSIBLE = `printf '%s\\n' "$*" >> "$FAKE/ansible.log"
 check= syntax= name= environment= file= last=
@@ -110,11 +117,18 @@ outcome=deployed
 case "$outcome" in
   exit\\ *) set -- $outcome; shift; code=$1; shift; echo "$*" >&2; exit "$code" ;;
 esac
+if [ -f "$FAKE/earlier.$name" ]; then
+  read -r earlier < "$FAKE/earlier.$name"
+  echo "TASK [plexus.platform.stack : Note why the deploy failed] ****"
+  echo "ok: [host] => {"; printf '    "msg": "%s: %s"\\n' "$project" "$earlier"; echo "}"
+fi
 echo "TASK [plexus.platform.stack : Result] ****"
 case "$outcome" in
-  deployed|unchanged|"would deploy") echo "ok: [host] => {"; printf '    "msg": "%s: %s"\\n' "$project" "$outcome"; echo "}"; exit 0 ;;
-  *) echo "fatal: [host]: FAILED! => {"; printf '    "msg": "%s: %s"\\n' "$project" "$outcome"; echo "}"; exit 2 ;;
+  deployed|unchanged|"would deploy") echo "ok: [host] => {"; printf '    "msg": "%s: %s"\\n' "$project" "$outcome"; echo "}"; code=0 ;;
+  *) echo "fatal: [host]: FAILED! => {"; printf '    "msg": "%s: %s"\\n' "$project" "$outcome"; echo "}"; code=2 ;;
 esac
+[ -f "$FAKE/code.$name" ] && read -r code < "$FAKE/code.$name"
+exit "$code"
 `;
 
 /** The directory the stand-ins read and write for one case, with the stand-ins named in `tools` in its bin/. */
@@ -359,18 +373,22 @@ test('without --environment the environment follows the branch; where it follows
   assert.equal(summary(err).length, 3);
 });
 
-test('plx deploy needs the inventory the records are read from, and says what to pass: the operations repo’s, or its own', async () => {
+test('plx deploy needs the inventory the records are read from, and says what to pass in the same words in every repo', async () => {
   const f = fixture();
-  await assert.rejects(
-    plx(['deploy', '-e', 'staging', '-C', f.repo], f.fake),
-    (e: unknown) =>
-      e instanceof UsageError && e.message.includes('--inventory <the operations repo’s checkout>/inventory'),
-  );
+  const refusal = (e: unknown) =>
+    e instanceof UsageError &&
+    e.message.includes('--inventory <the operations repo’s checkout>/inventory') &&
+    e.message.includes('--inventory inventory');
+  let first = '';
+  await assert.rejects(plx(['deploy', '-e', 'staging', '-C', f.repo], f.fake), (e: unknown) => {
+    first = (e as Error).message;
+    return refusal(e);
+  });
   const ops = join(f.root, 'operations');
   put(ops, { 'PLEXUS.md': '---\ntemplates: [repo-operations]\n---\n', ...stack('docs', DOCS_COMPOSE) });
   await assert.rejects(
     plx(['deploy', '-e', 'staging', '-C', ops], f.fake),
-    (e: unknown) => e instanceof UsageError && e.message.includes('--inventory inventory, this operations repo’s own'),
+    (e: unknown) => refusal(e) && (e as Error).message === first,
   );
   await assert.rejects(
     plx(['deploy', '-e', 'staging', '--inventory', join(f.root, 'nowhere'), '-C', f.repo], f.fake),
@@ -384,6 +402,48 @@ test('a --commit that is not a full hash is one usage error naming it, before an
   await assert.rejects(
     plx(['deploy', '-e', 'staging', '--inventory', f.inv, '--commit', 'abc1234', '-C', f.repo], f.fake),
     (e: unknown) => e instanceof UsageError && /--commit.*full/.test(e.message),
+  );
+  assert.deepEqual(runs(f.fake), []);
+});
+
+test('--commit takes a full SHA-256 commit hash too, as the commit placeholder does', async () => {
+  const f = fixture();
+  const sha256 = 'c0ffee'.padEnd(64, '0');
+  const err = await plx([...operations(f), '--commit', sha256], f.fake);
+  assert.deepEqual(summary(err), ['✓ docs-staging: deployed', '✓ wiki-staging: deployed']);
+});
+
+test('the exit code of a run decides, not its text: a run that says deployed and exits non-zero failed', async () => {
+  const f = fixture();
+  writeFileSync(join(f.fake, 'code.shop'), '3\n');
+  const err = await plx(staging(f), f.fake);
+  assert.ok(
+    summary(err).includes('✗ shop-staging: failed: ansible-playbook exited 3, though its last line says deployed'),
+    err,
+  );
+  assert.equal(process.exitCode, 1);
+});
+
+test('of several messages of a run, its last says what the stack came to', async () => {
+  const f = fixture();
+  writeFileSync(join(f.fake, 'earlier.shop'), 'failed: an earlier task\n');
+  writeFileSync(join(f.fake, 'outcome.shop'), 'unchanged\n');
+  writeFileSync(join(f.fake, 'earlier.docs'), 'deployed\n');
+  writeFileSync(join(f.fake, 'outcome.docs'), 'failed: the last task\n');
+  const err = await plx(staging(f), f.fake);
+  assert.deepEqual(summary(err), [
+    '✓ admin-staging: deployed',
+    '✗ docs-staging: failed: the last task',
+    '✓ shop-staging: unchanged',
+  ]);
+});
+
+test('an image the registry refuses to an anonymous client names the login it needs', async () => {
+  const f = fixture();
+  writeFileSync(join(f.fake, 'no-login'), '');
+  await assert.rejects(
+    plx(staging(f), f.fake),
+    (e: unknown) => e instanceof Error && e.message.includes('docker login ghcr.io') && /403 Forbidden/.test(e.message),
   );
   assert.deepEqual(runs(f.fake), []);
 });
