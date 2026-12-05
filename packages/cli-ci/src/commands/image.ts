@@ -44,7 +44,7 @@ export function register(program: Command): void {
           `${cwd} is not the checkout’s root: plx-ci image runs at ${top}, and makes every app’s image`,
         );
       const made = await images(ctx, cwd, {
-        prefix: imagePrefix(env),
+        prefix: () => imagePrefix(env),
         machine: `${process.platform}-${process.arch}`,
         buildkit: env.BUILDKIT_HOST || undefined,
       });

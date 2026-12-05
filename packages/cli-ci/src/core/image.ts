@@ -35,7 +35,7 @@
 // copies output made on this machine, which may run only where it was made,
 // so a machine other than Linux x64 is refused, naming the apps it would
 // build, before anything is made; a run that only tags runs anywhere. A repo
-// with no app does nothing, and says so. The image's manifest holds one image
+// with no app does nothing, needs no registry named, and says so. The image's manifest holds one image
 // for linux/amd64, its config and its layers, and nothing else: no provenance,
 // no SBOM (build.ts). The registry is the one place that says whether an
 // image exists; nothing else is recorded, and that the image was tested
@@ -50,8 +50,8 @@ import { imageDigest } from './registry.ts';
 const LINUX_X64 = 'linux-x64';
 
 export interface ImageOptions {
-  /** Where the images live, `<registry>/<owner>`. */
-  prefix: string;
+  /** Where the images live, `<registry>/<owner>`: asked only where there is an app, so a repo without one needs none. */
+  prefix: () => string;
   /** The machine, `<platform>-<arch>` as Node names them. */
   machine: string;
   /** The BuildKit service to build through, `tcp://<address>:<port>`; without it the machine's Docker. */
@@ -146,6 +146,7 @@ export async function images(ctx: Context, root: string, options: ImageOptions):
     ctx.say('image: no app found; an app has its Dockerfile at apps/<app>/Dockerfile');
     return [];
   }
+  const prefix = options.prefix();
   const packages = new Map<string, string>();
   for (const app of apps) packages.set(app, await packageOf(ctx, root, app));
   const hashes = await buildHashes(ctx, root, [...packages.values()]);
@@ -154,9 +155,9 @@ export async function images(ctx: Context, root: string, options: ImageOptions):
   for (const app of apps) {
     const hash = hashes.get(packages.get(app) ?? '');
     if (!hash) throw new Error(`apps/${app}: Turbo's dry run gave no hash of the build of ${packages.get(app)}`);
-    const target = imageRef(options.prefix, app, `build-${hash}`);
+    const target = imageRef(prefix, app, `build-${hash}`);
     const held = (await imageDigest(ctx, target)) !== undefined;
-    plans.push({ app, target, ref: imageRef(options.prefix, app, commit), tags: [`build-${hash}`, commit], held });
+    plans.push({ app, target, ref: imageRef(prefix, app, commit), tags: [`build-${hash}`, commit], held });
   }
   const builds = plans.filter((p) => !p.held).map((p) => `apps/${p.app}`);
   if (builds.length > 0 && options.machine !== LINUX_X64)
