@@ -4,14 +4,18 @@ import { appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   type Context,
+  DRY_RUN_VARIABLE,
   declarationRefusal,
   describeBranches,
   detailOf,
   environmentOf,
+  environmentRefusal,
   orAbsent,
   type Plan,
   readDeclaredEnvironments,
+  remoteRefs,
   run,
+  UsageError,
   write,
 } from '@plexus-ms/lib';
 import { need, ownerOf } from '../commands/shared.ts';
@@ -60,7 +64,12 @@ export interface SetupOptions {
   privatePackages?: boolean;
   /** What the repo's publish puts into a registry; a repo job's, `images` unless named. */
   publishes?: Publishes;
+  /** The environment a promote job promotes. */
+  environment?: string;
 }
+
+/** The commit of the run a promote job follows, which the workflow hands the step (`github.event.workflow_run.head_sha`). */
+const FOLLOWED_COMMIT = 'FOLLOWED_COMMIT';
 
 /** The forge's registries, which the job's own token logs in to. */
 const IMAGE_REGISTRY = 'ghcr.io';
@@ -150,7 +159,37 @@ async function vaultFor(
   return undefined;
 }
 
+/**
+ * Whether a promote job promotes: the commit of the run it follows is the head of the environment's source on the
+ * remote, which is read here and which `plx promote` reads again later (the window between the two is the header's of
+ * commands/setup.ts). Where the source has moved on, one line says that the newer commit's own run promotes. A step
+ * handed no commit, an environment the repo does not declare, a declaration that is invalid and a source that is not on
+ * the remote fail the job, so that nothing is promoted on a decision that could not be made.
+ */
+async function followsHead(ctx: Context, env: NodeJS.ProcessEnv, name: string): Promise<boolean> {
+  const followed = need(FOLLOWED_COMMIT, env);
+  if (!/^[0-9a-f]{40}$/.test(followed))
+    throw new UsageError(
+      `${FOLLOWED_COMMIT} is ${JSON.stringify(followed)}, not a full commit SHA of 40 hexadecimal characters`,
+    );
+  const declared = await readDeclaredEnvironments(ctx, '.');
+  const refusal = environmentRefusal(declared, name);
+  if (refusal) throw new Error(refusal);
+  const { source, branch } = declared.environments.find((e) => e.name === name) ?? { source: '', branch: '' };
+  const ref = `refs/heads/${source}`;
+  const head = (await remoteRefs(ctx, '.', [ref])).get(ref);
+  if (!head) throw new Error(`${source}, the source of ${branch}, is not on the remote: nothing to promote`);
+  if (head === followed) return true;
+  const line = `${source} is at ${head.slice(0, 7)}, not at ${followed.slice(0, 7)}, the commit of the run this job follows: nothing is promoted here, the run of the newer commit promotes`;
+  // On the forge a notice, which the run's summary shows; elsewhere a plain line.
+  if (env.GITHUB_ACTIONS === 'true') ctx.io.stdout.write(`::notice::${line}\n`);
+  else ctx.say(line);
+  return false;
+}
+
 export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  // Before anything is read from the vault or minted: a promote job that cannot tell fails with nothing in hand.
+  const promotes = options.job === 'promote' ? await followsHead(ctx, env, options.environment ?? '') : true;
   // The job repo of an app repo, whose publish pushes the apps' images.
   const images = options.job === 'repo' && (options.publishes ?? 'images') === 'images';
   if (images || options.job === 'deploy') await refuseOffEnvironment(ctx, env, options.job === 'deploy');
@@ -161,7 +200,9 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
   const temp = need('RUNNER_TEMP', env);
   const permissions = PUSHES[options.job];
   const outputs: Record<string, string> = {};
-  const variables: Record<string, string> = {};
+  // `plx promote` runs as a dry run where the followed commit is not the source's head: it fetches, says what it would
+  // push and pushes nothing, and the job ends green. The variable is plx's own (--dry-run).
+  const variables: Record<string, string> = promotes ? {} : { [DRY_RUN_VARIABLE]: 'true' };
   /** Directories later steps put first on their PATH. */
   const paths: string[] = [];
   const plan: Plan = [];

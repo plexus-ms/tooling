@@ -10,7 +10,7 @@ on:
 {%- else %}
     branches: ['**']
 {%- endif %}{% raw %}
-    paths-ignore: ['**/*.md']
+    # No paths filter: every push gets a run, so that whatever waits for a run of a push, a promotion among it, finds one.
 
 permissions:
   contents: read{% endraw %}{% if private_packages_scope %}

@@ -8,7 +8,7 @@
 // world. Adding a command is one module under commands/ exporting
 // `register(program)`, listed in commands/index.ts.
 import { confirm } from '@inquirer/prompts';
-import { Context, envFlag, type Options, realIo } from '@plexus-ms/lib';
+import { Context, DRY_RUN_VARIABLE, envFlag, type Options, realIo } from '@plexus-ms/lib';
 import { Command, Option } from 'commander';
 import { commands } from './commands/index.ts';
 
@@ -23,7 +23,7 @@ export function buildProgram(): Command {
     .addOption(
       new Option(
         '-n, --dry-run',
-        'print every effect this run would have, perform none (PLX_DRY_RUN=true or 1 does too; false, 0 and empty do not)',
+        `print every effect this run would have, perform none (${DRY_RUN_VARIABLE}=true or 1 does too; false, 0 and empty do not)`,
       ),
     )
     .addOption(
@@ -43,7 +43,7 @@ export function buildProgram(): Command {
 export function contextOf(command: Command): Context {
   const opts = command.optsWithGlobals() as Options;
   return new Context(
-    { ...opts, dryRun: opts.dryRun || envFlag('PLX_DRY_RUN') },
+    { ...opts, dryRun: opts.dryRun || envFlag(DRY_RUN_VARIABLE) },
     realIo((question) => confirm({ message: question, default: false })),
   );
 }

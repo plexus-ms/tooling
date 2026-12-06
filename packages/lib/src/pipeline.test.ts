@@ -368,10 +368,10 @@ test('a newer push to the same ref cancels the job repo in all three workflows; 
   assert.notEqual(deploy?.concurrency?.group, repo?.concurrency?.group);
 });
 
-test('on_commit and on_pr start no run for a change to nothing but Markdown; on_push has no filter', async () => {
+test('on_pr starts no run for a change to nothing but Markdown; on_commit and on_push have no filter, so that every push has a run to promote from', async () => {
   const { on_commit, on_pr, on_push } = await appRepo();
   assert.deepEqual(on_commit.workflow.on, {
-    push: { 'branches-ignore': ['env/qa', 'env/live'], 'paths-ignore': ['**/*.md'] },
+    push: { 'branches-ignore': ['env/qa', 'env/live'] },
   });
   assert.deepEqual(on_pr.workflow.on, { pull_request: { 'paths-ignore': ['**/*.md'] } });
   assert.deepEqual(on_push.workflow.on, { push: { branches: ['env/qa', 'env/live'] }, workflow_dispatch: null });
@@ -397,7 +397,7 @@ test('a repo that declares no environment, or whose declaration is invalid, has 
     const workflows = pathsOf(result).filter((path) => path.startsWith('.github/workflows/'));
     assert.deepEqual(workflows, ['.github/workflows/on_commit.yml', '.github/workflows/on_pr.yml']);
     const on_commit = parse(textOf(result, '.github/workflows/on_commit.yml')) as Workflow;
-    assert.deepEqual(on_commit.on, { push: { branches: ['**'], 'paths-ignore': ['**/*.md'] } });
+    assert.deepEqual(on_commit.on, { push: { branches: ['**'] } });
     for (const path of workflows) assert.doesNotMatch(textOf(result, path), /env\//, path);
   }
 });
@@ -442,13 +442,15 @@ test('an environment that promotes itself from main has a workflow that, after a
     assert.deepEqual(stepsOf(job), [
       'actions/checkout',
       'jdx/mise-action',
-      'plx-ci setup promote',
+      'plx-ci setup promote qa',
       'actions/checkout',
       'plx -y promote qa',
     ]);
     const [, , setup, checkout] = job?.steps ?? [];
     assert.equal(setup?.id, 'setup');
     assert.deepEqual(setup?.env, {
+      // The commit of the run the job follows, which setup compares with the head of the source.
+      FOLLOWED_COMMIT: '${{ github.event.workflow_run.head_sha }}',
       ...APP_CREDENTIALS,
       ...(answers.ci_service_account ? { OP_SERVICE_ACCOUNT_TOKEN: '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}' } : {}),
     });
@@ -484,12 +486,13 @@ test('two environments that promote themselves have a workflow each, and one pro
   assert.deepEqual([...found.keys()], ['.github/workflows/promote-live.yml', '.github/workflows/promote-qa.yml']);
 });
 
-test('a step of a promotion workflow is one command, and its only expressions are the runner, the cache of mise, the App’s credentials and token, the vault’s token and the run’s conclusion', async () => {
+test('a step of a promotion workflow is one command, and its only expressions are the runner, the cache of mise, the App’s credentials and token, the vault’s token, and the run’s conclusion and commit', async () => {
   for (const ci_strategy of STRATEGIES) {
     const allowed = new Set([
       runner(ci_strategy, 'ci-repo'),
       "${{ runner.environment == 'github-hosted' }}",
       "${{ github.event.workflow_run.conclusion == 'success' }}",
+      '${{ github.event.workflow_run.head_sha }}',
       APP_CREDENTIALS.GH_CLIENT_ID,
       APP_CREDENTIALS.GH_PRIVATE_KEY,
       '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}',
