@@ -1,4 +1,4 @@
-// What `promote` and `release` share of talking to the remote: its name, the fetch of explicit refs, and which refs
+// What `promote`, `release` and `plx-ci setup promote` share of talking to the remote: its name, the fetch of explicit refs, and which refs
 // it has. Each fetch names the refs it compares by refspec, whatever the clone's configured refspec is (a single-branch
 // or shallow clone, as a forge's checkout makes it, fetches `main` alone), and a failure carries git's own message.
 import type { Context } from './context.ts';
