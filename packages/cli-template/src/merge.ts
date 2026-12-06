@@ -10,7 +10,8 @@
 //
 //   1. the new render holds it, and neither the old render nor current does:
 //      the path is new to the template and written, `added`, whatever its
-//      policy, since this is a born-once file's birth; but `kept` where a
+//      policy, since this is a born-once file's birth; but not at all where its
+//      policy is birth-only and the old render holds anything, an update; and `kept` where a
 //      directory it lies in is a symlink in the current tree, and
 //      `conflicted` where one is a file
 //   2. the old and the new render hold it alike: left alone
@@ -101,7 +102,10 @@ export async function merge(input: MergeInput, mergeFile: MergeFile): Promise<Me
   const tree = new Map(current);
   const report: MergeEntry[] = [];
   for (const path of [...new Set([...old.keys(), ...next.keys()])].sort()) {
-    const bornOnce = (next.has(path) ? files.new : files.old).get(path)?.policy === 'born-once';
+    const policy = (next.has(path) ? files.new : files.old).get(path)?.policy;
+    const bornOnce = policy === 'born-once' || policy === 'birth-only';
+    // A birth-only path is added only at a birth: an update, with an old render, adds none and the path stays absent.
+    if (policy === 'birth-only' && old.size > 0 && !old.has(path) && !tree.has(path)) continue;
     const outcome = await mergePath(path, old.get(path), next.get(path), bornOnce, tree, mergeFile);
     if (outcome !== undefined) report.push({ path, outcome });
   }

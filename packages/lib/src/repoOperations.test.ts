@@ -128,6 +128,8 @@ test('the marker is written once, and without frontmatter, which plx writes', as
   assert.match(textOf(result, 'PLEXUS.md'), /^- The operations repo of `acme`/);
   // Third-party software is stacks of no app, as plx deploy reads them; nothing is under apps/.
   assert.match(textOf(result, 'PLEXUS.md'), /`stacks\/<name>\/`.*`stack\/`/);
+  assert.match(textOf(result, 'PLEXUS.md'), /plx deploy --environment <name>`.*a file for that environment/);
+  assert.doesNotMatch(textOf(result, 'PLEXUS.md'), /--inventory/);
   assert.doesNotMatch(textOf(result, 'PLEXUS.md'), /apps\//);
   // And what a person adds to the compose file plx new gives such a stack, so that plx doctor passes.
   for (const needed of [

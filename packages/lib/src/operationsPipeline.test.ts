@@ -150,17 +150,28 @@ test('deploy.yml keeps its triggers and its permissions, and can be started by h
 /** The version the render of the next tests is at. */
 const VERSION = '7.8.9';
 
-test('setup of the job deploy follows the checkout, runs in its root, and alone is handed the service account token', async () => {
-  const { workflow } = (await operations()).deploy;
-  const steps = workflow.jobs.deploy?.steps ?? [];
-  assert.match(steps[0]?.uses ?? '', /^actions\/checkout@/);
-  const setup = steps.find((step) => step.id === 'setup');
-  assert.equal(setup?.['working-directory'], undefined);
-  assert.deepEqual(setup?.env, {
-    GITHUB_TOKEN: '${{ github.token }}',
-    OP_SERVICE_ACCOUNT_TOKEN: '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}',
-  });
-  for (const step of steps) if (step !== setup) assert.equal(step.env?.OP_SERVICE_ACCOUNT_TOKEN, undefined, what(step));
+/** The repository secrets of a deploy: the key it reaches the hosts with, and the read-only token of the vault of the stacks' secrets. */
+const DEPLOY_KEY = '${{ secrets.DEPLOY_SSH_KEY }}';
+const DEPLOY_TOKEN = '${{ secrets.DEPLOY_VAULT_TOKEN }}';
+/** The verb of the job deploy: the Connect server of a slot reads another vault, so the verb's `op` never sees it. */
+const VERB = 'env -u OP_CONNECT_HOST -u OP_CONNECT_TOKEN plx deploy --environment production';
+
+test('setup of the job deploy follows the checkout, runs in its root, and is handed the deploy key and, to join the overlay, the CI vault’s token; the verb alone holds the deploy token', async () => {
+  for (const ci_overlay of ['none', 'netbird']) {
+    const { workflow } = (await operations({ ci_overlay })).deploy;
+    const steps = workflow.jobs.deploy?.steps ?? [];
+    assert.match(steps[0]?.uses ?? '', /^actions\/checkout@/);
+    const setup = steps.find((step) => step.id === 'setup');
+    assert.equal(setup?.['working-directory'], undefined);
+    assert.deepEqual(setup?.env, {
+      GITHUB_TOKEN: '${{ github.token }}',
+      DEPLOY_SSH_KEY: DEPLOY_KEY,
+      ...(ci_overlay === 'netbird' ? { OP_SERVICE_ACCOUNT_TOKEN: '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}' } : {}),
+    });
+    for (const step of steps)
+      if (step !== setup)
+        assert.equal(step.env?.OP_SERVICE_ACCOUNT_TOKEN, step.run === VERB ? DEPLOY_TOKEN : undefined, what(step));
+  }
   assert.equal(
     (await operations()).on_commit.text.includes('OP_SERVICE_ACCOUNT_TOKEN'),
     false,
@@ -168,7 +179,7 @@ test('setup of the job deploy follows the checkout, runs in its root, and alone 
   );
 });
 
-test('the job deploy is the checkout, mise without an install, the install of plx and plx-ci, setup, Ansible, and the verb with the repo’s own inventory', async () => {
+test('the job deploy is the checkout, mise without an install, the install of plx and plx-ci, setup, Ansible, and the verb', async () => {
   for (const answers of SHAPES) {
     const result = await renderBundled(['repo-operations'], { tenant: 'acme', ...answers }, VERSION);
     const deploy = (parse(textOf(result, '.github/workflows/deploy.yml')) as Workflow).jobs.deploy;
@@ -182,7 +193,7 @@ test('the job deploy is the checkout, mise without an install, the install of pl
         `mise use -g node@24 ${tool('cli')} ${tool('cli-ci')}`,
         `plx-ci setup deploy --overlay ${answers.ci_overlay}`,
         ...ansibleSteps(VERSION),
-        'plx deploy --environment production --inventory inventory',
+        VERB,
         ...leave,
       ],
       JSON.stringify(answers),
@@ -191,7 +202,11 @@ test('the job deploy is the checkout, mise without an install, the install of pl
     for (const i of [4, 5]) assert.equal(deploy?.steps?.[i]?.['working-directory'], '${{ runner.temp }}');
     assert.deepEqual([deploy?.steps?.[4]?.env, deploy?.steps?.[5]?.env], [SHIMS, COLLECTIONS]);
     // The input reaches the tool through the environment, where plx reads it by its value: a push has none.
-    assert.deepEqual(deploy?.steps?.[6]?.env, { ...COLLECTIONS, PLX_DRY_RUN: '${{ inputs.dry_run }}' });
+    assert.deepEqual(deploy?.steps?.[6]?.env, {
+      ...COLLECTIONS,
+      PLX_DRY_RUN: '${{ inputs.dry_run }}',
+      OP_SERVICE_ACCOUNT_TOKEN: DEPLOY_TOKEN,
+    });
   }
 });
 
@@ -269,6 +284,8 @@ test('a step of an operations repo’s workflows is one command or one pinned ac
       '${{ runner.temp }}',
       '${{ github.token }}',
       '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}',
+      DEPLOY_KEY,
+      DEPLOY_TOKEN,
       '${{ inputs.dry_run }}',
       "${{ always() && steps.setup.outputs.joined == 'true' }}",
     ]);

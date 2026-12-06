@@ -90,21 +90,6 @@ export const listsOperations = (config?: MarkerConfig): boolean =>
 export const isOperations = (dir: Directory): boolean => listsOperations(dir.config);
 
 /**
- * Whether the checkout at `dir` is an operations repo: its root marker lists
- * the operations template. A marker that is absent or cannot be read as
- * configuration makes it none, as the overview has it.
- */
-export async function isOperationsRepo(ctx: Context, dir = '.'): Promise<boolean> {
-  const text = await ctx.readFile(join(dir, MARKER_FILE)).catch(() => undefined);
-  if (text === undefined) return false;
-  try {
-    return listsOperations(parseMarkerConfig(text));
-  } catch {
-    return false;
-  }
-}
-
-/**
  * Every unit of a scanned tree, in tree order, as overview labels them. What
  * a unit is follows from where it is (§ 1.3 PLX), never from what its marker
  * says: a repo is a git root, the operations repo when its root marker lists

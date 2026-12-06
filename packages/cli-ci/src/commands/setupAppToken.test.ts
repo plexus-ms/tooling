@@ -197,16 +197,10 @@ for (const job of ['changeset', 'update'] as const)
   });
 
 test('the calls to the forge’s API see neither the App’s key nor the vault’s credentials', () => {
-  const deployVault = {
-    ...VAULT,
-    'op://acme-ci/deploy-ssh/private key?ssh-format=openssh':
-      '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----',
-  };
   for (const [args, env, vault] of [
     [['changeset'], { ...FORGE_APP, ...CONNECT, ...SERVICE_ACCOUNT }, {}],
     [['update'], { ...CONNECT, ...SERVICE_ACCOUNT }, VAULT],
     [['update'], { GH_PRIVATE_KEY: APP.privateKey, ...SERVICE_ACCOUNT }, VAULT],
-    [['deploy'], { ...CONNECT, ...SERVICE_ACCOUNT }, deployVault],
   ] as const) {
     const job = runJob([...args], { env, vault });
     assert.equal(job.status, 0, job.log);
@@ -228,21 +222,14 @@ test('the calls to the forge’s API give up after 10 s without a connection and
   }
 });
 
-for (const job of ['update', 'deploy'] as const)
-  test(`${job}: a forge that never answers fails the job in one line that names the App and the repo`, () => {
-    const vault = {
-      ...VAULT,
-      'op://acme-ci/deploy-ssh/private key?ssh-format=openssh':
-        '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----',
-    };
-    const run = runJob([job], { env: job === 'update' ? FORGE_APP : CONNECT, vault, apiHangs: true });
-    assert.equal(run.status, 1, run.log);
-    const repo = job === 'update' ? 'acme/web' : 'acme/operations';
-    const [line, ...more] = linesNaming(run.log, CLIENT_ID, repo);
-    assert.deepEqual(more, [], run.log);
-    assert.match(line ?? '', /did not answer/);
-    assert.equal(shown(run.log).filter((l) => !/^the vault /.test(l)).length, 1, run.log);
-  });
+test('update: a forge that never answers fails the job in one line that names the App and the repo', () => {
+  const run = runJob(['update'], { env: FORGE_APP, vault: VAULT, apiHangs: true });
+  assert.equal(run.status, 1, run.log);
+  const [line, ...more] = linesNaming(run.log, CLIENT_ID, 'acme/web');
+  assert.deepEqual(more, [], run.log);
+  assert.match(line ?? '', /did not answer/);
+  assert.equal(shown(run.log).filter((l) => !/^the vault /.test(l)).length, 1, run.log);
+});
 
 test('a forge that is down fails the job in one line that names the App and the repo, with curl itself', () => {
   const job = runJob(['changeset'], { env: { ...FORGE_APP, GITHUB_API_URL: 'http://127.0.0.1:1' }, realCurl: true });

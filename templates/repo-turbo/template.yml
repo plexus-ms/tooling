@@ -84,7 +84,7 @@ questions:
 
   ci_overlay:
     type: str
-    help: "How a deploy reaches the app hosts (§ 8 PLX-Delivery): none, as the inventory names them; netbird, over the tenant's overlay, which a job on the forge's runners joins for its length"
+    help: "How a deploy reaches the app hosts (§ 8 PLX-Delivery): none, as the host of each environment file names them; netbird, over the tenant's overlay, which a job on the forge's runners joins for its length"
     choices:
       - none
       - netbird

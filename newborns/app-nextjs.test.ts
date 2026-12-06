@@ -35,6 +35,7 @@ import {
   plxNew,
   put,
   relock,
+  STACK_FILE_ENVIRONMENTS,
   sh,
   start,
   tryRun,
@@ -55,7 +56,10 @@ const output = (app: string) => join(repo, 'apps', app, '.next', 'standalone');
 
 before(async () => {
   here = await open('app-nextjs');
-  repo = await born(join(here, 'acme'), ['repo-turbo', 'updates'], { tenant: 'acme' });
+  repo = await born(join(here, 'acme'), ['repo-turbo', 'updates'], {
+    tenant: 'acme',
+    environments: STACK_FILE_ENVIRONMENTS,
+  });
   for (const profile of PROFILES)
     await born(join(repo, 'apps', profile), ['app-nextjs'], {
       name: `@acme/${profile}`,

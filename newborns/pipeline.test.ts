@@ -38,7 +38,18 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { parse } from 'yaml';
 import { type Caches, startCaches } from './caches.ts';
-import { born, bornStacks, close, freePort, open, put, relock, sh, tryRun } from './helpers.ts';
+import {
+  born,
+  bornStacks,
+  close,
+  freePort,
+  open,
+  put,
+  relock,
+  STACK_FILE_ENVIRONMENTS,
+  sh,
+  tryRun,
+} from './helpers.ts';
 import { type Done, gitOk, of, type Step, walk } from './jobs.ts';
 
 const BROWSERS = join(import.meta.dirname, '..', 'node_modules', '.cache', 'ms-playwright');
@@ -92,7 +103,12 @@ before(async () => {
     PATH: `${bin}:${process.env.PATH}`,
   };
 
-  const repo = await born(join(here, 'web'), ['repo-turbo'], { tenant: 'acme', repo: 'web', ci_strategy: 'byom' });
+  const repo = await born(join(here, 'web'), ['repo-turbo'], {
+    tenant: 'acme',
+    repo: 'web',
+    ci_strategy: 'byom',
+    environments: STACK_FILE_ENVIRONMENTS,
+  });
   await born(join(repo, 'apps', 'web'), ['app-nextjs'], { name: '@acme/web' });
   await born(join(repo, 'e2e', 'web'), ['e2e-playwright'], { app: '@acme/web' });
   // A second suite of web: the template names a suite's package after its app, so this one is renamed.
