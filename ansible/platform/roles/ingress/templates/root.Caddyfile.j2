@@ -29,3 +29,6 @@
 # they were until removed by hand.
 import /etc/caddy/apps.caddy
 {% endif %}
+
+# The stacks' routes, one fragment per environment, written by the stack playbook.
+import {{ ingress_fragments_dir }}/*.caddy

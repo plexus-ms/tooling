@@ -136,7 +136,7 @@ host fresh
 play fresh
 [ "$status" = 0 ] || fail "exit code $status"
 ! grep -q '"msg": "plexus_apps is no longer read' "$work/out" || fail "a message about plexus_apps"
-[ "$(on fresh stat -c '%U:%G %a' /opt/stacks)" = 'plexus:plexus 755' ] || fail "/opt/stacks is not the deploy user's"
+[ "$(on fresh stat -c '%U:%G %a' /opt/stacks)" = 'plexus:plexus 750' ] || fail "/opt/stacks is not the deploy user's"
 as plexus fresh sh -c 'mkdir /opt/stacks/probe && rmdir /opt/stacks/probe' || fail "the deploy user cannot write /opt/stacks"
 fragment fresh shop-staging.caddy 'http://shop.example.com {
 	respond "from a fragment"

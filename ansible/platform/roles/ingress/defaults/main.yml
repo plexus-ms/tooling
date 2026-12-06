@@ -1,4 +1,9 @@
 ---
+# Where the stacks' routes live: one file per environment that has a hostname,
+# <stack>-<environment>.caddy, written by the stack playbook as the deploy
+# user, who owns the directory; the root Caddyfile imports every *.caddy in it.
+ingress_fragments_dir: /etc/caddy/stacks
+
 # Host-level settings of the Caddy server, rendered into the root Caddyfile.
 # They describe what sits in front of the host, so every tenant co-hosted on
 # the VM has to set them identically (§ 4 PLX-Tenancy keeps that to one tenant).

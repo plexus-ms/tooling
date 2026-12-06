@@ -13,6 +13,15 @@
     path: /etc/caddy/apps.caddy
   register: ingress_earlier_routes
 
+# Not recursive: the fragments in it are the stack playbook's.
+- name: Give the deploy user the directory of route fragments
+  ansible.builtin.file:
+    path: "{{ ingress_fragments_dir }}"
+    state: directory
+    owner: "{{ plexus_deploy_user }}"
+    group: "{{ plexus_deploy_user }}"
+    mode: "0755"
+
 - name: Load Cloudflare's ranges
   ansible.builtin.include_vars:
     file: cloudflare.yml
