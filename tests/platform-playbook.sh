@@ -131,8 +131,16 @@ snapshot() {
 # fragment <name> <file> <text>: a route fragment, written by the deploy user as the stack playbook writes one.
 fragment() { printf '%s\n' "$3" | docker exec -i -u plexus "$run-$1" sh -c "cat >/etc/caddy/stacks/$2"; }
 
-case='a fresh host'
+case='a dry run on a fresh host, before the proxy is installed'
 host fresh
+# The caddy role, which installs the binary, changes nothing in a dry run.
+on fresh mv /usr/bin/caddy /usr/bin/caddy.away
+play fresh --check
+[ "$status" = 0 ] || fail "exit code $status"
+on fresh mv /usr/bin/caddy.away /usr/bin/caddy
+echo "✓ $case"
+
+case='a fresh host'
 play fresh
 [ "$status" = 0 ] || fail "exit code $status"
 ! grep -q '"msg": "plexus_apps is no longer read' "$work/out" || fail "a message about plexus_apps"
