@@ -88,7 +88,10 @@
 // one fails, the images of the apps before it stay pushed, and those after it
 // are not made; a build pushed under build-<hash> whose image of the version
 // was not made carries none of the values, and is built again by the next
-// run. A repo with no app does nothing, needs no registry named, and says so.
+// run. A run stopped after the image of the version was made and before
+// build-<hash> was moved onto it costs one build: the same version is then
+// only tagged, but the next new version builds again, as build-<hash> carries
+// no values, although the image of the version holds the same content. A repo with no app does nothing, needs no registry named, and says so.
 // The image's manifest holds one image for linux/amd64, its config and its
 // layers, and nothing else: no provenance, no SBOM (build.ts). The registry
 // is the one place that says whether an image exists; nothing else is

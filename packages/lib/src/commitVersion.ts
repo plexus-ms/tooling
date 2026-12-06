@@ -9,8 +9,9 @@
 // holds. A shallow clone holds neither the history below its cut nor, as a
 // forge's checkout makes it, any tag, and would say 0.0.0 for a repo that has
 // versions: it is refused, and told to fetch the whole history with its tags.
-// A full clone that did not fetch its tags (`git fetch --no-tags`) cannot be
-// told apart, and answers from the tags it has.
+// A full clone that did not fetch its tags (`git clone --no-tags`) cannot be
+// told apart from a repo without versions, and answers from the tags it has:
+// 0.0.0 where it has none. Whoever needs the true version fetches the tags.
 import type { Context } from './context.ts';
 import { compareVersions } from './version.ts';
 
@@ -22,7 +23,7 @@ export async function commitVersion(ctx: Context, root: string, commit = 'HEAD')
   const shallow = (await ctx.read('git', ['rev-parse', '--is-shallow-repository'], { cwd: root })).trim();
   if (shallow === 'true')
     throw new Error(
-      `${root} is a shallow clone, which cannot see the tags reachable from ${commit}, and so not its version: fetch the whole history with its tags (git fetch --unshallow --tags; actions/checkout with fetch-depth: 0)`,
+      `${root} is a shallow clone, which cannot see the tags reachable from ${commit}, and so not its version: fetch the whole history with its tags (git fetch --unshallow --tags; actions/checkout with fetch-depth: 0); a full clone without its tags answers 0.0.0, so fetch them too`,
     );
   const tags = (await ctx.read('git', ['tag', '--merged', commit], { cwd: root })).split('\n').map((t) => t.trim());
   return tags.filter((tag) => VERSION.test(tag)).reduce((a, b) => (compareVersions(a, b) >= 0 ? a : b), '0.0.0');
