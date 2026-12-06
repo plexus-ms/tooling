@@ -22,7 +22,7 @@ set to a compendium checkout it reads the pages themselves instead.
 
 `plx doctor` checks `PLX-Stack/EnvFileLoad` on the service that publishes the loopback port and on every service that runs the image of one of the stack's apps, and of `PLX-Stack/NoCommittedValues` that the repo tracks no `.env` and no `.env.secret`.
 
-`plx doctor` checks of `PLX-Stack/SinglePort` that exactly one service binds `PLEXUS_LOOPBACK_PORT`, in exactly one port mapping, not that it speaks plain HTTP, and checks `PLX-Stack/LoopbackPort`.
+`plx doctor` checks of `PLX-Stack/SinglePort` that exactly one service binds `PLEXUS_LOOPBACK_PORT`, in exactly one port mapping (none, where the stack has environment files, whose `hostname` decides whether the port is bound), not that it speaks plain HTTP, and checks `PLX-Stack/LoopbackPort`.
 
 `plx doctor` checks of `PLX-Stack/Healthcheck` that each of those services declares a `healthcheck` with a test of its own that is not disabled.
 

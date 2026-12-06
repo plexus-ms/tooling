@@ -370,12 +370,19 @@ function noCommittedValues(repo: RepoFacts): string[] {
     .map((f) => `the source repo tracks \`${f}\``);
 }
 
-function singlePort(compose: Compose): string[] {
+/**
+ * Exactly one service binds the loopback variable, in one port mapping. A
+ * stack with environment files may bind none: whether it must is the
+ * environments' `hostname` (`environmentFindings`), which reports a hostname
+ * without a port, so that no case is reported twice.
+ */
+function singlePort(compose: Compose, stack: StackFacts): string[] {
   const binders = Object.entries(compose.services)
     .map(([name, service]) => [name, portsOf(service).filter(bindsLoopbackVar).length] as const)
     .filter(([, bound]) => bound > 0);
   const mappings = binders.reduce((sum, [, bound]) => sum + bound, 0);
-  if (binders.length === 0) return ['no service binds `PLEXUS_LOOPBACK_PORT`: the stack serves no port'];
+  if (binders.length === 0)
+    return stack.environments.length > 0 ? [] : ['no service binds `PLEXUS_LOOPBACK_PORT`: the stack serves no port'];
   if (mappings === 1) return [];
   const names = binders.map(([name]) => `\`${name}\``).join(', ');
   const who = binders.length === 1 ? `the service ${names} binds` : `the services ${names} bind`;
