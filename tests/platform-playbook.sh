@@ -117,7 +117,7 @@ on() { docker exec "$run-$1" "${@:2}"; }
 as() { docker exec -u "$1" "$run-$2" "${@:3}"; }
 # get <name> <hostname> <path>: the status and body of a request the proxy serves on the host.
 get() { on "$1" curl -s -m 5 -w ' %{http_code}' -H "Host: $2" "http://127.0.0.1$3" || true; }
-# backend <name> <port> <body>: a service on 127.0.0.1:<port> of the host that answers every path with <body>.
+# backend <name> <port> <body>: a service on 127.0.0.1:<port> of the host that answers / and /healthz with <body>.
 backend() {
   on "$1" sh -c "mkdir -p /srv/$2 && printf %s '$3' >/srv/$2/index.html && cp /srv/$2/index.html /srv/$2/healthz"
   on "$1" systemd-run -q --unit "backend-$2" python3 -m http.server -b 127.0.0.1 -d "/srv/$2" "$2"
@@ -127,6 +127,26 @@ backend() {
 snapshot() {
   on "$1" sh -c 'find "$@" -exec stat -c "%n %U:%G %a %s %Y" {} + | sort; find "$@" -type f -exec sha256sum {} + | sort' - "${@:2}"
 }
+
+# fragment <name> <file> <text>: a route fragment, written by the deploy user as the stack playbook writes one.
+fragment() { printf '%s\n' "$3" | docker exec -i -u plexus "$run-$1" sh -c "cat >/etc/caddy/stacks/$2"; }
+
+case='a fresh host'
+host fresh
+play fresh
+[ "$status" = 0 ] || fail "exit code $status"
+! grep -q '"msg": "plexus_apps is no longer read' "$work/out" || fail "a message about plexus_apps"
+[ "$(on fresh stat -c '%U:%G %a' /opt/stacks)" = 'plexus:plexus 755' ] || fail "/opt/stacks is not the deploy user's"
+as plexus fresh sh -c 'mkdir /opt/stacks/probe && rmdir /opt/stacks/probe' || fail "the deploy user cannot write /opt/stacks"
+fragment fresh shop-staging.caddy 'http://shop.example.com {
+	respond "from a fragment"
+}'
+on fresh systemctl reload caddy || fail "the proxy does not reload with a fragment"
+[ "$(get fresh shop.example.com /)" = 'from a fragment 200' ] || fail "the fragment's route is not served"
+play fresh
+[ "$status" = 0 ] || fail "exit code $status, second run"
+grep -q '^fresh *: ok=[0-9]* *changed=0 ' "$work/out" || fail "a second run changed something"
+echo "✓ $case"
 
 case='a host that carries deployments of an earlier version'
 host migrated
@@ -175,7 +195,7 @@ EOF
 before=$(snapshot migrated /opt/stacks/shop-production /etc/caddy/apps.caddy)
 play migrated
 [ "$status" = 0 ] || fail "exit code $status"
-grep -q 'plexus_apps is no longer read' "$work/out" || fail "no message that plexus_apps is no longer read"
+grep -q '"msg": "plexus_apps is no longer read' "$work/out" || fail "no message that plexus_apps is no longer read"
 [ "$(snapshot migrated /opt/stacks/shop-production /etc/caddy/apps.caddy)" = "$before" ] || fail "a deployment's file or apps.caddy changed"
 [ -z "$(on migrated cat /var/log/docker-calls 2>/dev/null)" ] || fail "docker was run: $(on migrated cat /var/log/docker-calls)"
 [ "$(get migrated shop.example.com /)" = 'shop production 200' ] || fail "the deployment's route no longer answers"
