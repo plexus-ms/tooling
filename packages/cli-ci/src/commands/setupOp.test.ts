@@ -12,6 +12,8 @@ import { type Call, runJob } from '../testing/job.ts';
 const KEY_REF = 'op://acme-ci/repo_web/server-actions-key';
 const VAULT = { [KEY_REF]: 'a-key' };
 const SERVICE_ACCOUNT = { OP_SERVICE_ACCOUNT_TOKEN: 'ops_service-account' };
+/** The deploy key, a repository secret the workflow hands the deploy job's step. */
+const DEPLOY_KEY = { DEPLOY_SSH_KEY: '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----' };
 const ARCH = ({ x64: 'amd64', arm64: 'arm64' } as Record<string, string>)[process.arch];
 const ZIP = `https://cache.agilebits.com/dist/1P/op2/pkg/v${OP_VERSION}/op_linux_${ARCH}_v${OP_VERSION}.zip`;
 const KEY = 'https://downloads.1password.com/linux/keys/1password.asc';
@@ -110,14 +112,22 @@ test('a runner that has op is left as it is: nothing is downloaded, and the vaul
   assert.ok(!(read?.path ?? '').startsWith(job.temp));
 });
 
-test('a deploy job installs op the same way', () => {
-  const job = runJob(['deploy'], { env: SERVICE_ACCOUNT, vault: {}, noOp: true });
-  assert.equal(job.status, 1, 'the vault holds no deploy key, which is the fake’s to refuse');
+test('a deploy job installs op the same way, with no credential for the vault, and puts it on the PATH for the playbook that reads the secrets', () => {
+  const job = runJob(['deploy'], { env: DEPLOY_KEY, noOp: true });
+  assert.equal(job.status, 0, job.log);
   assert.deepEqual(
     downloads(job.calls).map((c) => c.args.at(-1)),
     [ZIP, KEY],
   );
-  assert.ok(reads(job.calls).every((c) => c.path === join(job.temp, 'op', 'bin', 'op')));
+  assert.deepEqual(reads(job.calls), [], 'nothing is read from the vault');
+  assert.deepEqual(job.path, [join(job.temp, 'op', 'bin')]);
+});
+
+test('a deploy job on a runner that has op downloads nothing and changes no PATH', () => {
+  const job = runJob(['deploy'], { env: DEPLOY_KEY });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(downloads(job.calls), []);
+  assert.deepEqual(job.path, []);
 });
 
 test('a job without a token installs nothing, whether or not the runner has op', () => {
