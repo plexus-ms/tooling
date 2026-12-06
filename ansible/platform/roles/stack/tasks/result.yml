@@ -1,0 +1,6 @@
+---
+# The one line `plx deploy` reads (the playbook's header says its form).
+- name: Result
+  ansible.builtin.debug:
+    msg: "{{ stack_project | default('the stack') }}: {{ stack_outcome }}"
+  failed_when: stack_outcome not in ['deployed', 'unchanged', 'would deploy']

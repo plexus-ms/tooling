@@ -107,7 +107,7 @@ test('planMerge rejects a target that is not a directory', async () => {
 });
 
 /** A side from literal files, every one under one policy. */
-function literal(files: Record<string, string>, policy: 'merge' | 'born-once' = 'merge') {
+function literal(files: Record<string, string>, policy: 'merge' | 'born-once' | 'birth-only' = 'merge') {
   return {
     tree: new Map(Object.entries(files).map(([path, text]) => [path, { bytes: Buffer.from(text), mode: 0o100644 }])),
     policies: new Map(Object.keys(files).map((path) => [path, { policy }])),

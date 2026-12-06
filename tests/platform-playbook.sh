@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # The platform playbook (plexus.platform.playbook) against hosts that are
-# containers of this machine's Docker daemon: Debian with systemd, sudo, and
-# Caddy's binary and unit as its package installs them, reached by Ansible's
-# docker connection. It runs the platform layer's roles (--tags platform) but
-# caddy, whose apt repository would need the network on every run, and reads
-# users, directories, sudo rules, the proxy's routes as curl on the host gets
-# them, and the files of a deployment. A host's `docker` is a stand-in that
-# records its arguments, so that a run that starts or re-creates nothing can be
-# seen to: the hosts have no Docker daemon of their own.
+# containers of this machine's Docker daemon (the image of host-image.sh),
+# reached by Ansible's docker connection. It runs the platform layer's roles
+# (--tags platform) but caddy, whose apt repository would need the network on
+# every run, and reads users, directories, sudo rules, the proxy's routes as
+# curl on the host gets them, and the files of a deployment. A host's `docker`
+# is a stand-in that records its arguments, so that a run that starts or
+# re-creates nothing can be seen to: the hosts have no Docker daemon of their
+# own.
 #
 # Run by `mise test` (its task test-ansible), beside the stack playbook's
 # test. It needs a Docker daemon that lets a container run systemd (the
 # capability SYS_ADMIN, AppArmor unconfined, a cgroup namespace of its own),
-# and the network once for debian:13, caddy:2 and Debian's packages; where
-# either is missing, it says so and passes. Every container and image it
-# creates is named plxplatform-<pid>…, publishes no port, and is removed when
-# it ends, whether a case failed or not.
+# and the network once for debian:13, caddy:2, docker:29-cli and Debian's
+# packages; where either is missing, it says so and passes. Every container
+# and image it creates is named plxplatform-<pid>…, publishes no port, and is
+# removed when it ends, whether a case failed or not.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -41,44 +41,13 @@ fail() {
   exit 1
 }
 
-# The host's image: what a Debian host has when the platform layer's roles run
-# on it, the proxy included, and the stand-in for docker.
-mkdir "$work/image"
-cat >"$work/image/Dockerfile" <<'EOF'
-FROM caddy:2 AS caddy
-FROM debian:13
-RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-      systemd systemd-sysv python3 sudo curl >/dev/null && rm -rf /var/lib/apt/lists/*
-COPY --from=caddy /usr/bin/caddy /usr/bin/caddy
-COPY caddy.service /etc/systemd/system/caddy.service
-COPY docker /usr/local/bin/docker
-RUN useradd --system --home-dir /var/lib/caddy --create-home --shell /usr/sbin/nologin caddy \
- && mkdir /etc/caddy && printf ':80 {\n\trespond "the package default"\n}\n' >/etc/caddy/Caddyfile \
- && systemctl enable caddy
-CMD ["sh", "-c", "mount -o remount,rw /sys/fs/cgroup && exec /sbin/init"]
-EOF
-# The unit of Caddy's Debian package, without its sandboxing.
-cat >"$work/image/caddy.service" <<'EOF'
-[Unit]
-Description=Caddy
-After=network.target
-[Service]
-Type=notify
-User=caddy
-Group=caddy
-ExecStart=/usr/bin/caddy run --environ --config /etc/caddy/Caddyfile
-ExecReload=/usr/bin/caddy reload --config /etc/caddy/Caddyfile --force
-TimeoutStopSec=5s
-[Install]
-WantedBy=multi-user.target
-EOF
-cat >"$work/image/docker" <<'EOF'
-#!/bin/sh
-echo "$*" >>/var/log/docker-calls
-EOF
-chmod +x "$work/image/docker"
-if ! docker build -q -t "$run:host" "$work/image" >"$work/build" 2>&1; then
-  echo "platform-playbook: the host's image could not be built (debian:13, caddy:2 or Debian's packages not to be had); skipped"
+# The host's image (host-image.sh), with a stand-in for docker mounted over
+# its CLI in every host.
+. tests/host-image.sh
+printf '#!/bin/sh\necho "$*" >>/var/log/docker-calls\n' >"$work/docker"
+chmod +x "$work/docker"
+if ! host_image "$run:host"; then
+  echo "platform-playbook: the host's image could not be built (debian:13, caddy:2, docker:29-cli or Debian's packages not to be had); skipped"
   sed 's/^/    /' "$work/build"
   exit 0
 fi
@@ -87,7 +56,8 @@ fi
 # $work/<name>.yml; the name is the container's, $run-<name>.
 host() {
   docker run -d --name "$run-$1" --hostname "$1" --cgroupns=private --cap-add SYS_ADMIN \
-    --security-opt apparmor=unconfined --tmpfs /run --tmpfs /run/lock -e container=docker "$run:host" >/dev/null
+    --security-opt apparmor=unconfined --tmpfs /run --tmpfs /run/lock -e container=docker \
+    -v "$work/docker:/usr/local/bin/docker:ro" "$run:host" >/dev/null
   if ! timeout 60 docker exec "$run-$1" systemctl is-system-running --wait >/dev/null 2>&1 &&
     ! docker exec "$run-$1" systemctl is-active -q caddy 2>/dev/null; then
     echo "platform-playbook: systemd does not boot in a container on this Docker daemon; skipped"

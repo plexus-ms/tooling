@@ -152,7 +152,6 @@
     "PLX-Stack/ReservedPrefix",
     "PLX-Stack/SinglePort",
     "PLX-Stack/LoopbackPort",
-    "PLX-Stack/PathPrefix",
     "PLX-Stack/Healthcheck",
     "PLX-Stack/HostDirectory",
     "PLX-Stack/ComposeDelivery",
@@ -219,7 +218,6 @@
     "§ 3 PLX-Infrastructure",
     "§ 1 PLX-Ingress",
     "§ 2 PLX-Ingress",
-    "PLX-Ingress/PrefixInRecord",
     "PLX-Ingress/OneStackPerPrefix",
     "§ 1 PLX-JS",
     "§ 2 PLX-JS",
@@ -255,6 +253,7 @@
     "PLX-Stack/EnvironmentParity",
     "PLX-Stack/EnvironmentCoverage",
     "PLX-Stack/HostnamePort",
+    "PLX-Stack/PreparedHost",
     "PLX-Stack/FileNamesDeclared",
     "PLX-Stack/DeclaredHasFile"
   ]

@@ -10,9 +10,6 @@ for (const [args, belongs] of [
   [['deploy', '--publishes', 'npm'], /--publishes is an option of the job repo, not of deploy/],
   [['changeset', '--publishes', 'images'], /--publishes is an option of the job repo, not of changeset/],
   [['update', '--publishes', 'github'], /--publishes is an option of the job repo, not of update/],
-  [['repo', '--operations-repo', 'ops'], /--operations-repo is an option of the job deploy, not of repo/],
-  [['changeset', '--operations-repo', 'ops'], /--operations-repo is an option of the job deploy, not of changeset/],
-  [['update', '--operations-repo', 'operations'], /--operations-repo is an option of the job deploy, not of update/],
   [
     ['deploy', '--private-packages'],
     /--private-packages is an option of the jobs repo, changeset and update, not of deploy/,
@@ -27,11 +24,15 @@ for (const [args, belongs] of [
     assert.deepEqual([job.output, job.env], [{}, {}]);
   });
 
+test('--operations-repo is an option of no job: a deploy reads only its own repo', () => {
+  const job = runJob(['deploy', '--operations-repo', 'operations'], { env: CONNECT });
+  assert.notEqual(job.status, 0, job.log);
+  assert.match(job.log, /unknown option '--operations-repo'/);
+  assert.deepEqual(job.calls, []);
+});
+
 test('an option of its own kind, named with its default, is no mistake', () => {
-  for (const args of [
-    ['repo', '--publishes', 'images'],
-    ['deploy', '--operations-repo', 'operations'],
-  ]) {
+  for (const args of [['repo', '--publishes', 'images']]) {
     const job = runJob(args, {
       env: CONNECT,
       vault: { 'op://acme-ci/repo_web/server-actions-key': 'k' },

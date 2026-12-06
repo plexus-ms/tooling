@@ -2,7 +2,6 @@
 // variables and files, and fakes for the vault's CLI and every other tool on
 // the PATH (testing/job.ts).
 import assert from 'node:assert/strict';
-import { createVerify, generateKeyPairSync } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -53,8 +52,8 @@ test('a Connect server’s address without its token is no Connect server', () =
   assert.deepEqual(credentialsOf(job.calls), [['OP_SERVICE_ACCOUNT_TOKEN']]);
 });
 
-test('with neither, a deploy job fails in one line that names both, and nothing is read', () => {
-  const job = runJob(['deploy'], { vault: VAULT });
+test('a deploy job that joins the overlay with neither credential fails in one line that names both, and nothing is read', () => {
+  const job = runJob(['deploy', '--overlay', 'netbird'], { env: { ...DEPLOY_KEY, ...FORGE_RUNNER }, vault: VAULT });
   assert.equal(job.status, 1, job.log);
   assert.deepEqual(credentialsOf(job.calls), []);
   assert.match(job.log, /OP_CONNECT_HOST and OP_CONNECT_TOKEN/);
@@ -132,27 +131,28 @@ test('under --dry-run the vault is read and masked, and nothing is handed or wri
 const SSH_KEY = [
   '-----BEGIN OPENSSH PRIVATE KEY-----',
   'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW',
-  'QyNTUxOQAAACDfakefakefakefakefakefakefakefakefakefakefakeAAAA',
+  'QyNTUxOQAAACDfakefakefakefakefakefakefakefakefakefakeAAAA',
   '-----END OPENSSH PRIVATE KEY-----',
 ].join('\n');
-const SSH_REF = 'op://acme-ci/deploy-ssh/private key?ssh-format=openssh';
-const APP = generateKeyPairSync('rsa', {
-  modulusLength: 2048,
-  publicKeyEncoding: { type: 'spki', format: 'pem' },
-  privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+/** The deploy key, a repository secret the workflow hands the step. */
+const DEPLOY_KEY = { DEPLOY_SSH_KEY: SSH_KEY };
+
+/** The vault's reads a job made. */
+const readsOf = (job: ReturnType<typeof runJob>) => job.calls.filter((c) => c.tool === 'op' && c.args[0] === 'read');
+
+test('a deploy job without the deploy key fails in one line that names it, and starts no agent', () => {
+  const job = runJob(['deploy'], {});
+  assert.equal(job.status, 1, job.log);
+  assert.match(job.log, /DEPLOY_SSH_KEY/);
+  assert.equal(job.log.trim().split('\n').length, 1, job.log);
+  assert.deepEqual(
+    job.calls.filter((c) => c.tool === 'ssh-add' || c.tool === 'ssh-agent'),
+    [],
+  );
 });
-/** The App's client ID: as short and numeric as a port, which the old pipeline's masking found inside a hash. */
-const CLIENT_ID = '587';
 
-/** What the vault acme-ci holds for a deploy job. */
-const DEPLOY_VAULT = {
-  [SSH_REF]: SSH_KEY,
-  'op://acme-ci/github-app/client-id': CLIENT_ID,
-  'op://acme-ci/github-app/private-key': APP.privateKey.trim(),
-};
-
-test('a deploy job’s SSH agent holds the deploy key, and the agent’s socket is a variable of the job', () => {
-  const job = runJob(['deploy'], { env: CONNECT, vault: DEPLOY_VAULT });
+test('a deploy job’s SSH agent holds the deploy key it was handed, and the agent’s socket is a variable of the job', () => {
+  const job = runJob(['deploy'], { env: DEPLOY_KEY });
   assert.equal(job.status, 0, job.log);
   const socket = join(job.temp, 'ssh-agent.sock');
   assert.deepEqual(job.env, { DOCKER_CONFIG: join(job.temp, 'docker'), SSH_AUTH_SOCK: socket });
@@ -160,14 +160,22 @@ test('a deploy job’s SSH agent holds the deploy key, and the agent’s socket 
   const add = job.calls.find((c) => c.tool === 'ssh-add');
   assert.deepEqual([add?.args, add?.seen.SSH_AUTH_SOCK, add?.input], [['-'], socket, `${SSH_KEY}\n`]);
   for (const line of SSH_KEY.split('\n')) assert.ok(masksFirst(job.log).includes(`::add-mask::${line}`), line);
-  assert.ok(
-    !job.calls.some((c) => c.tool === 'op' && c.args[1] === KEY_REF),
-    'a deploy job reads no server-actions key',
+});
+
+test('a deploy job reads nothing from the vault, mints no token for a second repo and hands nothing on as an output', () => {
+  const job = runJob(['deploy'], { env: { ...DEPLOY_KEY, ...CONNECT, ...SERVICE_ACCOUNT }, vault: VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(readsOf(job), []);
+  assert.deepEqual(
+    job.calls.filter((c) => c.tool === 'curl'),
+    [],
   );
+  assert.deepEqual(job.output, {});
+  assert.doesNotMatch(job.log, /vault|token of the tenant/);
 });
 
 test('a deploy job is logged in to the forge’s image registry with its own token, which plx deploy reads the digests with', () => {
-  const job = runJob(['deploy'], { env: CONNECT, vault: DEPLOY_VAULT });
+  const job = runJob(['deploy'], { env: DEPLOY_KEY });
   assert.equal(job.status, 0, job.log);
   assert.equal(job.env.DOCKER_CONFIG, join(job.temp, 'docker'));
   const config = join(job.temp, 'docker', 'config.json');
@@ -181,23 +189,16 @@ test('a deploy job is logged in to the forge’s image registry with its own tok
 });
 
 test('a key pasted into a one-line field gets its lines back before the agent reads it', () => {
-  const vault = { ...DEPLOY_VAULT, [SSH_REF]: SSH_KEY.replaceAll('\n', ' ') };
-  const job = runJob(['deploy'], { env: CONNECT, vault });
+  const job = runJob(['deploy'], { env: { DEPLOY_SSH_KEY: SSH_KEY.replaceAll('\n', ' ') } });
   assert.equal(job.status, 0, job.log);
   assert.equal(job.calls.find((c) => c.tool === 'ssh-add')?.input, `${SSH_KEY}\n`);
 });
 
 test('with -v, a key pasted into a one-line field shows no line that was not masked before it', () => {
-  const pasted = (key: string) => key.trim().replaceAll('\n', ' ');
-  const vault = {
-    ...DEPLOY_VAULT,
-    [SSH_REF]: pasted(SSH_KEY),
-    'op://acme-ci/github-app/private-key': pasted(APP.privateKey),
-  };
-  const job = runJob(['-v', 'deploy'], { env: CONNECT, vault });
+  const job = runJob(['-v', 'deploy'], { env: { DEPLOY_SSH_KEY: SSH_KEY.replaceAll('\n', ' ') } });
   assert.equal(job.status, 0, job.log);
   const lines = job.log.split('\n');
-  for (const keyLine of [...SSH_KEY.split('\n'), ...APP.privateKey.trim().split('\n')]) {
+  for (const keyLine of SSH_KEY.split('\n')) {
     const masked = lines.indexOf(`::add-mask::${keyLine}`);
     const shown = lines.findIndex((l) => !l.startsWith('::add-mask::') && l.includes(keyLine));
     assert.ok(masked >= 0 && (shown < 0 || masked < shown), `${keyLine} is masked before it is shown`);
@@ -208,92 +209,16 @@ test('with -v, a key pasted into a one-line field shows no line that was not mas
   );
 });
 
-/** The JWT a curl call authorized with, and the request's data. */
-const requestOf = (input = '') => ({
-  url: /^url = "(.*)"$/m.exec(input)?.[1],
-  method: /^request = "(.*)"$/m.exec(input)?.[1],
-  jwt: /^header = "Authorization: Bearer (.*)"$/m.exec(input)?.[1] ?? '',
-  data: /^data = (.*)$/m.exec(input)?.[1],
-});
-
-test('a deploy job is handed a token of the tenant’s App that may read the operations repo, and nothing more', () => {
-  const job = runJob(['deploy'], { env: SERVICE_ACCOUNT, vault: DEPLOY_VAULT });
+test('under --dry-run a deploy job masks the deploy key, and starts and writes nothing', () => {
+  const job = runJob(['--dry-run', 'deploy'], { env: DEPLOY_KEY });
   assert.equal(job.status, 0, job.log);
-  assert.deepEqual(job.output, { 'operations-token': 'ghs_operations' });
-  assert.ok(masksFirst(job.log).includes('::add-mask::ghs_operations'));
-  const [installation, token] = job.calls.filter((c) => c.tool === 'curl').map((c) => requestOf(c.input));
-  assert.deepEqual(
-    [installation?.method, installation?.url],
-    ['GET', 'https://api.github.com/repos/acme/operations/installation'],
-  );
-  assert.deepEqual(
-    [token?.method, token?.url, JSON.parse(JSON.parse(token?.data ?? '""'))],
-    [
-      'POST',
-      'https://api.github.com/app/installations/42/access_tokens',
-      { repositories: ['operations'], permissions: { contents: 'read' } },
-    ],
-  );
-  for (const { jwt } of [installation, token]) {
-    const [header = '', payload = '', signature = ''] = jwt.split('.');
-    assert.ok(
-      createVerify('RSA-SHA256').update(`${header}.${payload}`).verify(APP.publicKey, signature, 'base64url'),
-      'signed with the App’s key',
-    );
-    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    assert.equal(claims.iss, CLIENT_ID);
-    assert.ok(claims.exp - claims.iat <= 600, 'no longer than GitHub allows');
-  }
-});
-
-/** The lines of a job's log that are no mask and name `text`. */
-const linesNaming = (log: string, ...texts: string[]) =>
-  log.split('\n').filter((l) => !l.startsWith('::add-mask::') && texts.every((t) => l.includes(t)));
-
-test('an App not installed on the operations repo fails the job in one line that names the App and the repo', () => {
-  const job = runJob(['deploy'], { env: CONNECT, vault: DEPLOY_VAULT, apiStatus: 404 });
-  assert.equal(job.status, 1, job.log);
-  const [line, ...more] = linesNaming(job.log, CLIENT_ID, 'acme/operations');
-  assert.deepEqual(more, [], job.log);
-  assert.match(line ?? '', /not installed/);
-  assert.doesNotMatch(job.log, /curl -K - exited/);
-  const { jwt } = requestOf(job.calls.find((c) => c.tool === 'curl')?.input);
-  assert.deepEqual(linesNaming(job.log, jwt), [], 'the JWT is in no line but its mask');
-});
-
-test('a key or client ID GitHub refuses fails the job in one line that names the App and the repo, and tells it from the above', () => {
-  const job = runJob(['deploy'], { env: CONNECT, vault: DEPLOY_VAULT, apiStatus: 401 });
-  assert.equal(job.status, 1, job.log);
-  const [line, ...more] = linesNaming(job.log, CLIENT_ID, 'acme/operations');
-  assert.deepEqual(more, [], job.log);
-  assert.match(line ?? '', /refused/);
-  assert.doesNotMatch(line ?? '', /not installed/);
-  assert.doesNotMatch(job.log, /curl -K - exited/);
-  const { jwt } = requestOf(job.calls.find((c) => c.tool === 'curl')?.input);
-  assert.deepEqual(linesNaming(job.log, jwt), [], 'the JWT is in no line but its mask');
-});
-
-test('under --dry-run a deploy job reads and masks, and calls nothing: no API, no agent', () => {
-  const job = runJob(['--dry-run', 'deploy'], { env: CONNECT, vault: DEPLOY_VAULT });
-  assert.equal(job.status, 0, job.log);
+  assert.ok(SSH_KEY.split('\n').every((line) => masksFirst(job.log).includes(`::add-mask::${line}`)));
   assert.deepEqual(
     job.calls.map((c) => c.tool),
-    ['op', 'op', 'op', 'op'],
-    'the probe for op, then the three reads',
+    ['op'],
+    'the probe for op, and nothing else',
   );
   assert.deepEqual([job.output, job.env], [{}, {}]);
-});
-
-test('the operations repo is the one the tenant names', () => {
-  const job = runJob(['deploy', '--operations-repo', 'ops'], { env: CONNECT, vault: DEPLOY_VAULT });
-  assert.equal(job.status, 0, job.log);
-  assert.match(job.calls.find((c) => c.tool === 'curl')?.input ?? '', /\/repos\/acme\/ops\/installation/);
-});
-
-test('the App’s client ID is read as no secret and is not masked, as the port of a relay should have been', () => {
-  const job = runJob(['deploy'], { env: CONNECT, vault: DEPLOY_VAULT });
-  assert.equal(job.status, 0, job.log);
-  assert.ok(!job.log.includes(`::add-mask::${CLIENT_ID}\n`), job.log);
 });
 
 const FORGE_RUNNER = { RUNNER_ENVIRONMENT: 'github-hosted' };
@@ -338,8 +263,8 @@ test('on a slot a job joins nothing and reads no cache token: the slot is on the
     ['deploy', '--overlay', 'netbird'],
   ]) {
     const job = runJob(args, {
-      env: { ...CONNECT, ...SLOT, ...CACHE_HOST },
-      vault: { ...VAULT, ...DEPLOY_VAULT, ...OVERLAY_VAULT },
+      env: { ...CONNECT, ...SLOT, ...CACHE_HOST, ...DEPLOY_KEY },
+      vault: { ...VAULT, ...OVERLAY_VAULT },
     });
     assert.equal(job.status, 0, job.log);
     assert.ok(!job.calls.some((c) => c.tool === 'netbird' || c.tool === 'sudo'), args[0]);
@@ -364,8 +289,8 @@ test('on a forge runner, a repo job joins nothing where the repo names no cache 
 
 test('on a forge runner, a deploy job on netbird joins the overlay and waits for its network map', () => {
   const job = runJob(['deploy', '--overlay', 'netbird'], {
-    env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER },
-    vault: { ...DEPLOY_VAULT, ...OVERLAY_VAULT },
+    env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER, ...DEPLOY_KEY },
+    vault: OVERLAY_VAULT,
   });
   assert.equal(job.status, 0, job.log);
   assert.equal(job.output.joined, 'true');
@@ -387,8 +312,8 @@ test('a repo job whose join fails goes on without the remote cache, and says so 
 
 test('a deploy job whose join fails fails', () => {
   const job = runJob(['deploy', '--overlay', 'netbird'], {
-    env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER },
-    vault: { ...DEPLOY_VAULT, ...OVERLAY_VAULT },
+    env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER, ...DEPLOY_KEY },
+    vault: OVERLAY_VAULT,
     netbirdFails: true,
   });
   assert.equal(job.status, 1, job.log);
@@ -397,8 +322,8 @@ test('a deploy job whose join fails fails', () => {
 
 test('a deploy job waits for the network map, never for the cache host its repo names: the cache host is the repo job’s', () => {
   const job = runJob(['deploy', '--overlay', 'netbird'], {
-    env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER, ...CACHE_HOST },
-    vault: { ...DEPLOY_VAULT, ...OVERLAY_VAULT },
+    env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER, ...CACHE_HOST, ...DEPLOY_KEY },
+    vault: OVERLAY_VAULT,
   });
   assert.equal(job.status, 0, job.log);
   assert.equal(job.output.joined, 'true');
@@ -509,8 +434,7 @@ test('a trusted server named without its token is asked nothing and handed no lo
 
 test('a deploy job, and a repo job under --dry-run, ask no cache server', () => {
   const deploy = runJob(['deploy'], {
-    env: { ...CONNECT, ...SLOT, ...SLOT_CACHES },
-    vault: DEPLOY_VAULT,
+    env: { ...CONNECT, ...SLOT, ...SLOT_CACHES, ...DEPLOY_KEY },
     cacheStatus: 200,
   });
   assert.equal(deploy.status, 0, deploy.log);

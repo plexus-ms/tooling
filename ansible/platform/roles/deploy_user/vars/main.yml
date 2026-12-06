@@ -1,0 +1,6 @@
+---
+# The deploy root, the one place it is written: the path the stack contract
+# names for every environment (PLX-Stack/HostDirectory), so no setting, and in
+# the role's vars, which no inventory overrides. The stack playbook reads this
+# file for its stack_root.
+deploy_user_root: /opt/stacks

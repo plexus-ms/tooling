@@ -31,7 +31,7 @@ export {
 export { commitVersion } from './commitVersion.ts';
 export { type Compose, declaresHealthcheck, type Mapping, parseCompose } from './compose.ts';
 export { filesWithConflictMarkers, hasConflictMarkers, hasUnmergedEntries } from './conflicts.ts';
-export { type Consumer, expectedBranch, findRepos } from './consumers.ts';
+export { type Consumer, findRepos } from './consumers.ts';
 export { Context, type Options } from './context.ts';
 export {
   DEFAULT_BRANCH,
@@ -55,22 +55,7 @@ export {
   renderCommitSha,
   type StackOutcome,
 } from './deploy.ts';
-export {
-  DEFAULT_ENVIRONMENT,
-  type DeployLeg,
-  type Deployment,
-  type DeployTargets,
-  deployLegs,
-  type EnvironmentTargets,
-  environmentOf,
-  type InventoryFile,
-  parseInventoryFile,
-  readInventory,
-  recordsWithoutTarget,
-  selectDeployTargets,
-  targetsIn,
-  type Untargeted,
-} from './deployTargets.ts';
+export { environmentOf } from './deployTargets.ts';
 export {
   type AppFacts,
   CHECKS,
@@ -142,7 +127,6 @@ export {
   type GitFacet,
   isNotable,
   isOperations,
-  isOperationsRepo,
   type Kind,
   shortRemote,
   type Unit,
