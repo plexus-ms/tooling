@@ -1,13 +1,13 @@
 ---
 # The unprivileged user that owns the deploy root and as which the stack
 # playbook deploys over SSH; the role creates both, and changes nothing below
-# the root. The plexus_ variables are shared with other roles
-# (plexus.host.docker adds the user to the docker group), so they keep that
-# prefix and have no default here; set them in the operations repo's group
-# variables:
+# the root. The deploy root is /opt/stacks and no variable: it is the path the
+# stack contract names for every environment (PLX-Stack/HostDirectory).
+#
+# The plexus_ variables are shared with other roles (plexus.host.docker adds
+# the user to the docker group), so they keep that prefix and have no default
+# here; set them in the operations repo's group variables:
 #   plexus_deploy_user    the user's name
-#   plexus_deploy_root    the directory the user owns, under which each
-#                         environment of a stack has its own; unset: /opt/stacks
 #   plexus_deploy_pubkey  the public key the deployer connects with; unset or
 #                         empty: no key is authorized
 #   plexus_ghcr_user      the registry login the user pulls the stacks' images
