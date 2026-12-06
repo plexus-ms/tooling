@@ -86,8 +86,10 @@
 // is taken on first contact (accept-new) into the known_hosts of whoever runs
 // it; and, where an environment has secrets, `op` on the PATH, signed in or
 // with OP_SERVICE_ACCOUNT_TOKEN, or the runner's Connect server (OP_CONNECT_HOST
-// and OP_CONNECT_TOKEN), which the playbook reads them with. A person runs the
-// same verb from a checkout with their own session of the vault.
+// and OP_CONNECT_TOKEN), which the playbook reads them with; where both are
+// present the playbook is started with the Connect server alone, as plx-ci setup
+// reads the vault (vaultCredential.ts). A person runs the same verb from a
+// checkout with their own session of the vault.
 // In CI (GITHUB_ACTIONS), a run whose files list secrets and that has neither is
 // refused before any host is reached, naming OP_SERVICE_ACCOUNT_TOKEN.
 //
@@ -123,6 +125,7 @@ import { type Environment, TAGGED_IMAGE, unprovidedFindings } from './environmen
 import { detailOf, ExecError, onInterrupt, render, TimeoutError } from './io.ts';
 import { APPS_DIR } from './model.ts';
 import { isFile, loadStacks, type Stack, type StackProblem } from './stacks.ts';
+import { vaultAccess, withOneCredential } from './vaultCredential.ts';
 import { UsageError } from './version.ts';
 
 export interface DeployOptions {
@@ -367,12 +370,7 @@ function refuseTemplated(paths: string[]): void {
  * A person at a checkout has a session of their own, and is not asked.
  */
 function refuseMissingToken(root: string, named: { stack: Stack; file: Environment | undefined }[]): void {
-  if (
-    process.env.GITHUB_ACTIONS !== 'true' ||
-    process.env.OP_SERVICE_ACCOUNT_TOKEN ||
-    (process.env.OP_CONNECT_HOST && process.env.OP_CONNECT_TOKEN)
-  )
-    return;
+  if (process.env.GITHUB_ACTIONS !== 'true' || vaultAccess()) return;
   const files = named.flatMap(({ stack, file }) =>
     file && Object.keys(file.secrets).length > 0 ? [`${relative(root, stack.dir)}/${file.name}.yaml`] : [],
   );
@@ -553,7 +551,7 @@ async function runStack(
     // group of its own, which a signal to plx stops with it (io.ts).
     output = await ctx.io.exec('/bin/sh', ['-c', 'exec "$0" "$@" 2>&1', 'ansible-playbook', ...args], {
       cwd: scratch,
-      env: { ...process.env, ...ANSIBLE_ENV },
+      env: { ...withOneCredential(process.env), ...ANSIBLE_ENV },
       timeout: RUN_LIMIT,
     });
   } catch (error) {

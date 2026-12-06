@@ -168,8 +168,9 @@ jobs:
         env:
           ANSIBLE_COLLECTIONS_PATH: ${{ runner.temp }}/collections
         run: ansible-galaxy collection install 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,{% endraw %}{{ _plexus_version }}{% raw %}'
-      # The stack playbook resolves the stacks' secrets with the job's credential for the CI vault, the token
-      # or the Connect server of a slot, so the secrets a deploy reads are in a vault that credential reads.
+      # The stack playbook resolves the stacks' secrets with the job's credential for the CI vault, so the
+      # secrets a deploy reads are in that vault: the token, or the Connect server of a slot, which alone is used where a
+      # slot has both, as plx-ci setup reads the vault.
       - env:
           ANSIBLE_COLLECTIONS_PATH: ${{ runner.temp }}/collections{% endraw %}{% if ci_service_account %}{% raw %}
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}{% endraw %}{% endif %}{% raw %}

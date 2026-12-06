@@ -3,29 +3,28 @@
 // and token (OP_CONNECT_HOST and OP_CONNECT_TOKEN, which a slot of a runner
 // host is handed), and with the service account otherwise
 // (OP_SERVICE_ACCOUNT_TOKEN, which a workflow hands the step that runs
-// `plx-ci setup` and no other). Where both are present the Connect server
-// alone: `op` is started without the service account's token, so that no read
-// spends the account's budget or depends on which of the two `op` prefers.
-// Nothing else in plx-ci or plx reads the vault `<owner>-ci` in a job; the
-// stack playbook that `plx deploy` runs resolves the stacks' secrets with `op`
-// under the same credential, from whichever vault the pointers name.
+// `plx-ci setup` and the step that runs `plx deploy`). Where both are present
+// the Connect server alone: `op` is started without the service account's
+// token, so that no read spends the account's budget or depends on which of
+// the two `op` prefers (the rule is lib's vaultCredential.ts). Nothing else in
+// plx-ci reads the vault `<owner>-ci` in a job; the stack playbook that
+// `plx deploy` runs resolves the stacks' secrets from the same vault with the
+// same rule.
 //
 // A value read as a secret is masked in the job's log as soon as it is read,
 // so that nothing the caller prints afterwards can show it. A value read as
 // no secret is not masked: the forge hides every occurrence of a masked
 // string, and a short one, as the port of a relay, turns up inside hashes and
 // hides them too.
-import type { Context } from '@plexus-ms/lib';
+import { type Context, type VaultAccess, vaultAccess, withOneCredential } from '@plexus-ms/lib';
 
-export type VaultAccess = 'connect' | 'service account';
+export { type VaultAccess, vaultAccess };
 
 export interface Vault {
   access: VaultAccess;
   /** The value at `ref`, an `op://` reference, without the newline `op` ends it with; masked unless `secret` is false. */
   read(ref: string, options?: { secret?: boolean }): Promise<string>;
 }
-
-const CONNECT = ['OP_CONNECT_HOST', 'OP_CONNECT_TOKEN'] as const;
 
 /**
  * Hide `value` in the job's log: the forge's `::add-mask::` command on stdout,
@@ -54,12 +53,6 @@ export function withoutSecrets(env: NodeJS.ProcessEnv): { clean: NodeJS.ProcessE
   };
 }
 
-/** How this runner reaches the vault, or undefined where it carries no credential for it, which only a job without secrets does. */
-export function vaultAccess(env: NodeJS.ProcessEnv = process.env): VaultAccess | undefined {
-  if (CONNECT.every((name) => env[name])) return 'connect';
-  return env.OP_SERVICE_ACCOUNT_TOKEN ? 'service account' : undefined;
-}
-
 /**
  * The vault as this runner reaches it, read with the CLI at `op` (the runner's own, unless core/op.ts installed
  * one); an error naming both ways where it reaches it neither way.
@@ -70,9 +63,7 @@ export function vaultOf(ctx: Context, env: NodeJS.ProcessEnv = process.env, op =
     throw new Error(
       'the job cannot read the vault: the runner carries no Connect server (OP_CONNECT_HOST and OP_CONNECT_TOKEN), and the step was handed no OP_SERVICE_ACCOUNT_TOKEN',
     );
-  const opEnv = { ...env };
-  if (access === 'connect') delete opEnv.OP_SERVICE_ACCOUNT_TOKEN;
-  else for (const name of CONNECT) delete opEnv[name];
+  const opEnv = withOneCredential(env);
   return {
     access,
     read: async (ref, { secret = true } = {}) => {

@@ -154,10 +154,11 @@ test('a deploy job without a token fails in one line that names both ways to the
   );
 });
 
-test('a deploy job whose vault lacks the item deploy-ssh fails in one line that names it, and starts no agent', () => {
+test('a deploy job whose vault lacks the item deploy-ssh fails with a first line that names it, and starts no agent', () => {
   const job = runJob(['deploy'], { env: DEPLOY_KEY, vault: {} });
   assert.equal(job.status, 1, job.log);
-  // The first line names the item; the rest is `op`'s own words.
+  // The first line names the item; `op`'s own error follows.
+  assert.equal(job.log.trim().split('\n').length, 2, job.log);
   assert.match(job.log.split('\n')[0] ?? '', /op:\/\/acme-ci\/deploy-ssh\/private key/);
   assert.deepEqual(
     job.calls.filter((c) => c.tool === 'ssh-add' || c.tool === 'ssh-agent'),

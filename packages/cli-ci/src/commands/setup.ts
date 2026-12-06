@@ -115,8 +115,10 @@
 //                   there is no overlay to join nothing at all.
 //        deploy     deploy-ssh/private key (as OpenSSH); on a forge runner
 //                   with `--overlay netbird`, also netbird/setup-key. A job
-//                   with neither credential, or whose vault lacks the item,
-//                   fails here in one line, before any host is reached.
+//                   with neither credential fails here in one line, before
+//                   any host is reached; one whose vault lacks the item
+//                   fails here in two lines, before any host is reached: the
+//                   first names the item, `op`'s own error follows.
 //        changeset  without the App on the forge: github-app/client-id and
 //        update,    github-app/private-key
 //        promote

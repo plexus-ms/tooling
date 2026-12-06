@@ -72,6 +72,7 @@ exit 1
  * the Result's.
  */
 const ANSIBLE = `printf '%s\\n' "$*" >> "$FAKE/ansible.log"
+printf 'token=%s connect=%s\\n' "\${OP_SERVICE_ACCOUNT_TOKEN:-}" "\${OP_CONNECT_HOST:-}" >> "$FAKE/op-env.log"
 check= syntax= name= envfile= file= last=
 # An extra variable as Ansible reads it: a JSON object, else key=value words split on whitespace, which a word with no
 # \`=\` is no variable of.
@@ -685,6 +686,20 @@ test('in CI an environment with secrets and no vault token is refused by naming 
   const bare = fixture();
   await plx(staging(bare), bare.fake, ci);
   assert.equal(runs(bare.fake).length, 3);
+});
+
+test('the playbook reads the vault with one credential: the Connect server where a pair is present, the token otherwise', async () => {
+  const none = { OP_SERVICE_ACCOUNT_TOKEN: '', OP_CONNECT_HOST: '', OP_CONNECT_TOKEN: '' };
+  const connect = { OP_CONNECT_HOST: 'http://127.0.0.1:8080', OP_CONNECT_TOKEN: 'a-connect-token' };
+  const seen = async (env: Record<string, string>) => {
+    const f = fixture();
+    await plx(staging(f), f.fake, { ...none, ...env });
+    // The syntax check and the run each write one line: the run's, the last, is the one that matters.
+    return readFileSync(join(f.fake, 'op-env.log'), 'utf8').trim().split('\n').at(-1);
+  };
+  assert.equal(await seen({ ...connect, OP_SERVICE_ACCOUNT_TOKEN: 'a-token' }), 'token= connect=http://127.0.0.1:8080');
+  assert.equal(await seen({ OP_SERVICE_ACCOUNT_TOKEN: 'a-token' }), 'token=a-token connect=');
+  assert.equal(await seen(connect), 'token= connect=http://127.0.0.1:8080');
 });
 
 test('in the human mode plx deploy prints no result on stdout, and with --json the result', async () => {

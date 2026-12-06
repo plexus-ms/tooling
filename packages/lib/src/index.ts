@@ -250,6 +250,7 @@ export {
   type UmbrellaRepo,
 } from './umbrella.ts';
 export { type Known, type Outcome, renderSites, type UpdateOptions, update, versionOn } from './update.ts';
+export { CONNECT_VARIABLES, type VaultAccess, vaultAccess, withOneCredential } from './vaultCredential.ts';
 export {
   COMPENDIUM,
   compareVersions,
