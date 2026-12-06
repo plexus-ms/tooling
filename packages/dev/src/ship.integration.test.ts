@@ -371,9 +371,10 @@ const fakeLog = () => read(FAKE_LOG()).split('\n').filter(Boolean);
 const up = (r: string) => join(WS, 'plexus-ms', r);
 const remote = (r: string) => join(WS, 'remotes', `${r}.git`);
 
-/** A bare origin for a repo, with its branches and tags pushed. */
+/** A bare origin for a repo, with its branches and tags pushed, and the branch the repo is on as its default. */
 const withOrigin = (path: string, name: string) => {
   git(WS, 'init', '--quiet', '--bare', remote(name));
+  git(remote(name), 'symbolic-ref', 'HEAD', `refs/heads/${git(path, 'symbolic-ref', '--short', 'HEAD')}`);
   git(path, 'remote', 'add', 'origin', remote(name));
   git(path, 'push', '--quiet', 'origin', '--all');
   git(path, 'push', '--quiet', 'origin', '--tags');
@@ -1480,19 +1481,54 @@ test('update --recursive: a named version is validated, and asks every repo for 
   assert.equal(result?.pulls.length, 2);
 });
 
-test('update --recursive: a repo whose origin lacks the branch the version lands on is skipped, with the reason', async () => {
-  fixture('no-branch');
+test('update --recursive: an app repo whose default branch is main, with no develop, takes the version on main', async () => {
+  fixture('default-main');
+  git(remote('acme-web'), 'branch', '--quiet', '-m', 'develop', 'main');
+  git(remote('acme-web'), 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  const { result, error, out } = await runRecursive({ yes: true }, { to: '0.2.0' });
+  assert.equal(error, undefined, out);
+  assert.deepEqual(result?.skipped, []);
+  assert.equal(pull('acme-web', '0.2.0', '.base'), 'main');
+  assert.equal(git(remote('acme-web'), 'rev-list', '--count', 'main..plexus/0.2.0'), '1');
+  const alone = await runUpdate({ yes: true }, { repo: join(WS, 'acme/platform'), to: '0.2.0' });
+  assert.equal(alone.error, undefined, alone.out);
+  assert.equal(pull('acme-platform', '0.2.0', '.base'), 'main');
+});
+
+test('update: an operations repo takes the version on its default branch, whatever it is called', async () => {
+  fixture('default-trunk');
+  git(remote('acme-platform'), 'branch', '--quiet', '-m', 'main', 'trunk');
+  git(remote('acme-platform'), 'symbolic-ref', 'HEAD', 'refs/heads/trunk');
+  const { result, error, out } = await runUpdate({ yes: true }, { repo: join(WS, 'acme/platform'), to: '0.2.0' });
+  assert.equal(error, undefined, out);
+  assert.deepEqual(result?.skipped, []);
+  assert.equal(pull('acme-platform', '0.2.0', '.base'), 'trunk');
+});
+
+test('update --recursive: a repo whose origin says no default branch is skipped, with why and what to do', async () => {
+  fixture('no-default');
   git(remote('acme-web'), 'update-ref', '-d', 'refs/heads/develop');
   const { result, error, out } = await runRecursive({ yes: true }, { to: '0.2.0' });
   assert.equal(error, undefined, out);
-  const reason = 'origin has no branch `develop`, the one the version lands on';
-  assert.ok(has(out, `⚠ acme/web: ${reason} — skipped`), out);
-  assert.deepEqual(result?.skipped, [{ path: 'acme/web', reason }]);
+  assert.match(
+    out,
+    /⚠ acme\/web: origin's HEAD names no existing branch.*set the default branch on the forge.* — skipped/,
+  );
+  assert.equal(result?.skipped.length, 1);
   assert.deepEqual(result?.failed, []);
   assert.equal(result?.pulls.length, 1, 'the other repo takes the version');
-  const alone = await runUpdate({ yes: true }, { repo: join(WS, 'acme/web'), to: '0.2.0' });
-  assert.equal(alone.error, undefined, alone.out);
-  assert.deepEqual(alone.result?.skipped, [{ path: 'web', reason }]);
+});
+
+test('update --recursive: a clone made while develop was the default lands the version on the default branch origin has now', async () => {
+  fixture('stale-record');
+  git(join(WS, 'acme/web'), 'remote', 'set-head', 'origin', 'develop');
+  git(remote('acme-web'), 'branch', '--quiet', 'main', 'develop');
+  git(remote('acme-web'), 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  const { result, error, out } = await runRecursive({ yes: true }, { to: '0.2.0' });
+  assert.equal(error, undefined, out);
+  assert.deepEqual(result?.skipped, []);
+  assert.equal(pull('acme-web', '0.2.0', '.base'), 'main');
+  assert.equal(git(remote('acme-web'), 'rev-list', '--count', 'main..plexus/0.2.0'), '1');
 });
 
 test('the confirmation aborts cleanly without a terminal', async () => {
@@ -2698,7 +2734,7 @@ test('update: the dry run says a conflict would be committed with its markers, n
   assert.ok(!has(out, 'CONFLICTS at web/apps/site, committed'), 'nothing is committed in a dry run');
 });
 
-test('the preview reports a consumer without an origin, one that cannot be cloned and one that has not crossed over, and removes its scratch', async () => {
+test('the preview reports a consumer without an origin, one whose origin cannot be asked and one that has not crossed over, and removes its scratch', async () => {
   fixture('dry-others');
   const tmp = join(WS, 'tmp');
   mkdirSync(tmp);
@@ -2724,10 +2760,16 @@ test('the preview reports a consumer without an origin, one that cannot be clone
     else process.env.TMPDIR = outer;
   });
   assert.equal(error, undefined, out);
-  assert.deepEqual(result?.skipped, [{ path: 'acme/noorigin', reason: 'no origin remote' }]);
+  assert.deepEqual(
+    result?.skipped.map((s) => s.path),
+    ['acme/gone', 'acme/noorigin'],
+  );
   assert.ok(has(out, '⚠ acme/noorigin: no origin remote — not previewed'), out);
-  assert.deepEqual([...(result?.failed ?? [])].sort(), ['acme/gone', 'acme/legacy']);
-  assert.ok(has(out, '✗ FAILED — clone'), 'the clone that failed is named');
+  assert.ok(
+    has(out, '⚠ acme/gone: origin did not answer') && has(out, '— not previewed'),
+    'an origin that cannot be asked leaves no default branch to clone',
+  );
+  assert.deepEqual(result?.failed, ['acme/legacy']);
   assert.ok(has(out, 'acme/legacy: ') && has(out, 'still tracks a .copier-answers.yml'), out);
   assert.deepEqual(result?.clean, ['acme/platform', 'acme/web', 'acme/web/apps/site'], 'the others are previewed');
   assert.ok(has(out, join(tmp, 'plx-preview')), 'the scratch is made where TMPDIR says, on every system');

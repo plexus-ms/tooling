@@ -188,7 +188,8 @@ async function repoAt(
     here,
     env,
   );
-  await sh('git', ['init', '--bare', '--quiet', origin], here, env);
+  // The forge's default branch is the branch the repo is on, as a forge makes it when a first push creates one.
+  await sh('git', ['init', '--bare', '--quiet', '--initial-branch', branch as string, origin], here, env);
   await sh('git', ['checkout', '-q', '-B', branch as string], dir, env);
   await sh('git', ['remote', 'add', 'origin', origin], dir, env);
   await git(dir, 'add', '-A');
