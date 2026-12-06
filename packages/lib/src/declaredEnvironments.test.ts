@@ -8,6 +8,7 @@ import {
   environmentBranch,
   environmentOfBranch,
   readDeclaredEnvironments,
+  templateAnswers,
 } from './declaredEnvironments.ts';
 import { fakeIo, type Tree } from './testing/fakeIo.ts';
 
@@ -165,4 +166,24 @@ test('a refusal says the repo declares no environment and where one is declared,
   const invalid = declarationRefusal(declareEnvironments({ staging: { promotes_from: 'main' }, b: {} }));
   assert.equal(invalid, 'the `environments` of the root marker are invalid: `b` has no `promotes_from`');
   assert.doesNotMatch(String(invalid), /env\//);
+});
+
+test('a render is given the declaration as declared_environments: each environment with its branch, its source and whether it promotes itself, in the order written', () => {
+  const answers = { tenant: 'acme', environments: TWO };
+  assert.deepEqual(templateAnswers(answers), {
+    ...answers,
+    declared_environments: [
+      { name: 'staging', branch: 'env/staging', source: 'main', auto_promote: true },
+      { name: 'production', branch: 'env/production', source: 'env/staging', auto_promote: false },
+    ],
+  });
+});
+
+test('no declaration, an empty one and an invalid one give a render no environment', () => {
+  for (const environments of [undefined, null, {}, { staging: { promotes_from: 'nowhere' } }, 'staging'])
+    assert.deepEqual(templateAnswers({ environments }).declared_environments, [], JSON.stringify(environments));
+});
+
+test('declared_environments is computed and never answered: a given value is replaced', () => {
+  assert.deepEqual(templateAnswers({ declared_environments: [{ name: 'qa' }] }).declared_environments, []);
 });
