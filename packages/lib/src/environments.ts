@@ -19,10 +19,27 @@
 // names, and never throws: whatever makes a file unusable is a line of its
 // `problems` that names the file, and the values it could read are returned
 // all the same, so that every problem is found in one run.
+//
+// `requiredVariables` lists the variables a compose file needs its
+// environment to give: those it interpolates without a default (`${NAME}`,
+// `$NAME`, `${NAME:?message}`, `${NAME?message}`), not the ones with a
+// default or an alternative (`${NAME:-x}`, `${NAME-x}`, `${NAME:+x}`,
+// `${NAME+x}`); `$$` is compose's escape and no variable. It reads every string
+// of the services, keys included. The variables the platform supplies itself
+// (`PLATFORM_VARIABLES`) are among them where the file uses them, and are
+// listed in no environment file.
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { isMapping } from './compose.ts';
+import { type Compose, isMapping } from './compose.ts';
 import type { Context } from './context.ts';
+
+/** The variables the platform and the deployer supply to a stack, which no environment file lists: the project name and the loopback port in `.env`, the tag and the commit at deploy time. */
+export const PLATFORM_VARIABLES: readonly string[] = [
+  'COMPOSE_PROJECT_NAME',
+  'PLEXUS_LOOPBACK_PORT',
+  'PLEXUS_TAG',
+  'PLEXUS_COMMIT_SHA',
+];
 
 /** One stack on one host, as its file states it. */
 export interface Environment {
@@ -106,4 +123,28 @@ async function readEnvironment(ctx: Context, dir: string, name: string): Promise
     }
   }
   return environment;
+}
+
+/** A variable of a string: `$NAME`, or `${NAME` with what follows it up to the brace. */
+const REFERENCE = /(\$+)(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)([^}]*)\})/g;
+
+/** The variables a compose file interpolates without a default, in the order found, once each. */
+export function requiredVariables(compose: Compose): string[] {
+  const found = new Set<string>();
+  const visit = (value: unknown): void => {
+    if (typeof value === 'string') {
+      for (const [, dollars, bare, braced, rest] of value.matchAll(REFERENCE)) {
+        if ((dollars?.length ?? 0) % 2 === 0) continue;
+        if (bare !== undefined) found.add(bare);
+        else if (braced !== undefined && !/^:?[-+]/.test(rest ?? '')) found.add(braced);
+      }
+    } else if (Array.isArray(value)) value.forEach(visit);
+    else if (isMapping(value))
+      for (const [key, child] of Object.entries(value)) {
+        visit(key);
+        visit(child);
+      }
+  };
+  visit(compose.services);
+  return [...found];
 }

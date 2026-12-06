@@ -79,7 +79,9 @@ export { body, describe, type Plan, run, type Step, write } from './effects.ts';
 export { envFlag } from './envFlag.ts';
 export {
   type Environment,
+  PLATFORM_VARIABLES,
   readEnvironments,
+  requiredVariables,
 } from './environments.ts';
 export { frontmatterField, setFrontmatterField } from './frontmatter.ts';
 export {

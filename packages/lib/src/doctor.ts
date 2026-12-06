@@ -42,6 +42,10 @@
 // one per file, whatever the marker lists; it names no requirement, and
 // nothing excludes a file from it.
 //
+// Also of no requirement, and no deviation silences them: what a stack's
+// environment files meet (`environmentFindings`), which a stack without
+// environment files meets as it is.
+//
 // Also of no requirement, and no deviation silences it: a repo with `stack/`
 // whose root marker has no `repo` key, which names it (stacks.ts, `no-repo-name`).
 //
@@ -102,6 +106,7 @@ import {
 } from './compose.ts';
 import { filesWithConflictMarkers } from './conflicts.ts';
 import type { Context } from './context.ts';
+import { type Environment, PLATFORM_VARIABLES, requiredVariables } from './environments.ts';
 import { ExecError } from './io.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
 import { type Declaration, MARKER_FILE, parseMarker, reasonGiven } from './marker.ts';
@@ -202,6 +207,8 @@ export interface StackFacts {
   registries: string[];
   /** The loader's problems with this stack. */
   problems: StackProblem[];
+  /** Its environments, as the loader reads them. */
+  environments: Environment[];
   /** The `package.json` of each app the stack runs, by app name; an app without one has no entry. */
   packageJsons: Record<string, { packageJson?: Mapping; problem?: string }>;
 }
@@ -501,6 +508,52 @@ export const CHECKS: Readonly<Record<string, RepoCheck | AppCheck | StackCheck>>
 };
 
 /**
+ * What a stack's environment files must meet, none of it a requirement yet
+ * and so a finding of none, which no deviation silences. A stack without
+ * environment files meets all of it. Each file is usable (the loader's
+ * `problems`, one line each); the files list the same names under `env` and
+ * the same names under `secrets`, one line for each name an environment
+ * lacks, naming the first that has it; every variable the compose file
+ * requires by interpolation (`requiredVariables`) is listed under `env` or
+ * `secrets` of each, but for the platform's (`PLATFORM_VARIABLES`); and an
+ * environment has a `hostname` exactly where the compose file binds
+ * `PLEXUS_LOOPBACK_PORT`, as the environment gets a port and a route only then.
+ */
+function environmentFindings(stack: StackFacts): string[] {
+  const { environments, compose } = stack;
+  const problems = environments.flatMap((e) => e.problems);
+  for (const key of ['env', 'secrets'] as const) {
+    const names = [...new Set(environments.flatMap((e) => Object.keys(e[key])))];
+    for (const name of names) {
+      const holder = environments.find((e) => name in e[key]);
+      for (const e of environments)
+        if (holder && !(name in e[key]))
+          problems.push(`${e.name}.yaml lists no \`${name}\` under \`${key}\`, which ${holder.name}.yaml does`);
+    }
+  }
+  if (compose && environments.length > 0) {
+    for (const variable of requiredVariables(compose).filter((v) => !PLATFORM_VARIABLES.includes(v)))
+      for (const e of environments)
+        if (!(variable in e.env) && !(variable in e.secrets))
+          problems.push(
+            `compose.yaml requires \`${variable}\`, which ${e.name}.yaml lists under neither \`env\` nor \`secrets\``,
+          );
+    const binds = Object.values(compose.services).some((service) => portsOf(service).some(bindsLoopbackVar));
+    for (const e of environments) {
+      if (binds && e.hostname === undefined)
+        problems.push(
+          `${e.name}.yaml has no \`hostname\`, but compose.yaml binds \`PLEXUS_LOOPBACK_PORT\`, which needs the public name the proxy serves`,
+        );
+      if (!binds && e.hostname !== undefined)
+        problems.push(
+          `${e.name}.yaml has a \`hostname\`, but compose.yaml binds no \`PLEXUS_LOOPBACK_PORT\`, so the environment gets no port and no route`,
+        );
+    }
+  }
+  return problems;
+}
+
+/**
  * What the markers as configuration must meet (sites.ts): the root's `version`
  * is the `plx` pin's, no other marker has one, and no key is answered in two
  * markers, and none answers `ci_strategy` with an old name of `byom`
@@ -680,6 +733,7 @@ function diagnoseUnit(unit: Facts, known: Set<string>): UnitReport {
     if (deviations.includes(name)) continue;
     for (const problem of run(c, unit, profile)) findings.push({ requirement: name, problem });
   }
+  if (unit.kind === 'stack') for (const problem of environmentFindings(unit)) findings.push({ problem });
   if (isRepo(unit)) {
     for (const problem of repoNaming(unit)) findings.push({ problem });
     for (const file of unit.conflicted ?? []) findings.push({ problem: `\`${file}\` holds a conflict marker` });
@@ -891,6 +945,7 @@ async function readStack(ctx: Context, repo: RepoFacts, stack: Stack, base: stri
     repoApps: loaded?.apps ?? [],
     registries: loaded?.prefixes ?? [],
     problems: (loaded?.problems ?? []).filter((p) => p.stack === stack.name),
+    environments: stack.environments,
     packageJsons,
   };
 }
