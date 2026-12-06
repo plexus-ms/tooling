@@ -158,9 +158,8 @@ export async function loadStacks(ctx: Context, rootGiven: string): Promise<RepoS
   const read: Read[] = [];
   const layoutProblems: StackProblem[] = [];
   if (single && repoName !== undefined)
-    read.push(await stackAt(ctx, 'stack', join(root, 'stack'), repoName, apps, composeProblems));
-  for (const dir of names)
-    read.push(await stackAt(ctx, join('stacks', dir), join(root, 'stacks', dir), dir, apps, composeProblems));
+    read.push(await stackAt(ctx, join(root, 'stack'), repoName, apps, composeProblems));
+  for (const dir of names) read.push(await stackAt(ctx, join(root, 'stacks', dir), dir, apps, composeProblems));
   if (single && several)
     layoutProblems.push({
       code: 'both-layouts',
@@ -210,7 +209,6 @@ interface Read {
 
 async function stackAt(
   ctx: Context,
-  where: string,
   dir: string,
   name: string,
   apps: string[],
@@ -222,7 +220,7 @@ async function stackAt(
   for (const file of files.filter((f) => f.endsWith('.yml')))
     problems.push({
       code: 'bad-environment-file',
-      message: `${join(where, file)}: name it ${file.slice(0, -'.yml'.length)}.yaml`,
+      message: `${file}: name it ${file.slice(0, -'.yml'.length)}.yaml`,
       stack: name,
     });
   const marker = entries.has(MARKER_FILE) ? await readMarker(ctx, join(dir, MARKER_FILE)) : undefined;

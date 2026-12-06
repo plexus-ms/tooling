@@ -32,6 +32,28 @@ export interface Compose {
 export const isMapping = (value: unknown): value is Mapping =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
+/** The path of a node of the document that holds itself through its aliases, or none; each node is visited once. */
+function aliasCycle(doc: unknown): string | undefined {
+  const done = new Set<unknown>();
+  const path: string[] = [];
+  const onPath = new Set<unknown>();
+  const visit = (node: unknown): string | undefined => {
+    if (node === null || typeof node !== 'object' || done.has(node)) return undefined;
+    if (onPath.has(node)) return path.join('.') || 'the root';
+    onPath.add(node);
+    for (const [key, child] of Object.entries(node)) {
+      path.push(key);
+      const found = visit(child);
+      path.pop();
+      if (found !== undefined) return found;
+    }
+    onPath.delete(node);
+    done.add(node);
+    return undefined;
+  };
+  return visit(doc);
+}
+
 /** What a YAML error says, in one line: `not valid YAML: <first line of the parser's message>`. */
 export const yamlError = (error: unknown): string =>
   `not valid YAML: ${(error as Error).message.split('\n')[0]?.replace(/:$/, '')}`;
@@ -47,6 +69,8 @@ export function parseCompose(text: string, path: string): Compose {
   } catch (error) {
     throw new UsageError(`${path}: ${yamlError(error)}`);
   }
+  const cycle = aliasCycle(doc);
+  if (cycle) throw new UsageError(`${path}: aliases form a cycle at ${cycle}; compose refuses such a file`);
   const declared = isMapping(doc) && isMapping(doc.services) ? doc.services : {};
   const written: Record<string, Mapping> = {};
   for (const [name, service] of Object.entries(declared)) if (isMapping(service)) written[name] = service;

@@ -376,17 +376,18 @@ function noCommittedSecrets(repo: RepoFacts): string[] {
  * `hostname` binds the loopback variable in exactly one port mapping; one
  * whose environments have none binds it in none; one without environment
  * files binds it in exactly one. An environment that could not be read has no
- * known hostname and is left out; where none could be read, or the hostnames
- * differ, the stack is held to the first case (`hostnamePort` reports the
- * difference), and the second is not applied.
+ * known hostname and is left out; where none could be read, the stack is held
+ * to the first case, and where the hostnames differ, `hostnamePort` reports it
+ * and this check says nothing of the stack.
  */
 function singlePort(compose: Compose, stack: StackFacts): string[] {
   const binders = Object.entries(compose.services)
     .map(([name, service]) => [name, portsOf(service).filter(bindsLoopbackVar).length] as const)
     .filter(([, bound]) => bound > 0);
   const mappings = binders.reduce((sum, [, bound]) => sum + bound, 0);
-  const read = stack.environments.filter((e) => !e.unread);
+  const read = hostnameKnown(stack);
   const hostnames = read.filter((e) => e.hostname !== undefined).length;
+  if (hostnames > 0 && hostnames < read.length) return [];
   if (read.length > 0 && hostnames === 0) {
     const [first] = binders;
     return first
@@ -550,7 +551,7 @@ function environmentFile(stack: StackFacts): string[] {
 /** The names an environment lists under `env` or `secrets`, whose value may have been refused. */
 const listed = (e: Environment, key: 'env' | 'secrets') => [...Object.keys(e[key]), ...e.refused[key]];
 
-/** The environments of which something is known: a file that could not be read at all is left out of every comparison. */
+/** The environments of which something is known: a file that could not be read at all is left out of every comparison, and a part of one whose value is unusable (`invalid`) out of the comparison of that part. */
 const readEnvironments = (stack: StackFacts): Environment[] => stack.environments.filter((e) => !e.unread);
 
 /**
@@ -566,13 +567,15 @@ function environmentParity(stack: StackFacts): string[] {
     ...read.flatMap((e) => listed(e, 'env').filter((n) => listed(e, 'secrets').includes(n))),
   ]);
   const problems: string[] = [];
-  for (const key of ['env', 'secrets'] as const)
-    for (const name of new Set(read.flatMap((e) => listed(e, key)))) {
-      const holder = read.find((e) => listed(e, key).includes(name));
-      for (const e of read)
+  for (const key of ['env', 'secrets'] as const) {
+    const of = read.filter((e) => !e.invalid.includes(key));
+    for (const name of new Set(of.flatMap((e) => listed(e, key)))) {
+      const holder = of.find((e) => listed(e, key).includes(name));
+      for (const e of of)
         if (holder && !doubled.has(name) && !listed(e, key).includes(name))
           problems.push(`${e.name}.yaml lists no \`${name}\` under \`${key}\`, which ${holder.name}.yaml does`);
     }
+  }
   return problems;
 }
 
@@ -588,18 +591,22 @@ function environmentCoverage(compose: Compose, stack: StackFacts): string[] {
     .filter((v) => !PLATFORM_VARIABLES.includes(v))
     .flatMap((variable) =>
       readEnvironments(stack)
-        .filter((e) => !listed(e, 'env').includes(variable))
+        .filter((e) => !e.invalid.includes('env') && !listed(e, 'env').includes(variable))
         .map((e) =>
           variable in e.secrets
-            ? `compose.yaml requires \`${variable}\`, which ${e.name}.yaml lists under \`secrets\` only; compose fills \`\${…}\` from \`.env\`, and a secret reaches a container through \`env_file\`, so list it under \`env\``
+            ? `compose.yaml requires \`${variable}\`, which ${e.name}.yaml lists under \`secrets\` only; a secret is not interpolated: a service reads it from its environment, which \`env_file\` fills, so interpolate no secret`
             : `compose.yaml requires \`${variable}\`, which ${e.name}.yaml does not list under \`env\``,
         ),
     );
 }
 
+/** The environments whose `hostname`, set or left out, is known: its value is usable. */
+const hostnameKnown = (stack: StackFacts): Environment[] =>
+  readEnvironments(stack).filter((e) => !e.invalid.includes('hostname'));
+
 /** PLX-Stack/HostnamePort: the files all set `hostname` or all leave it out. */
 function hostnamePort(stack: StackFacts): string[] {
-  const read = readEnvironments(stack);
+  const read = hostnameKnown(stack);
   const set = read.filter((e) => e.hostname !== undefined).map((e) => `${e.name}.yaml`);
   const out = read.filter((e) => e.hostname === undefined).map((e) => `${e.name}.yaml`);
   return set.length > 0 && out.length > 0
@@ -696,6 +703,15 @@ const MOVED_TO_STACK = new Set([
 /** What a requirement that was renamed as it moved is called now. */
 const RENAMED_ON_MOVE: Readonly<Record<string, string>> = { NoCommittedValues: 'NoCommittedSecrets' };
 
+/** Requirements of a version the index of this plx still holds that the compendium no longer has: a deviation under them is unknown whatever the index says. */
+const REMOVED = new Set(['PLX-Stack/PathPrefix']);
+
+/** What a released `PLX-Stack/…` name is called now, where it was renamed; the `PLX-App/…` form is `movedTo`'s. */
+function renamedInStack(name: string): string | undefined {
+  const rest = name.startsWith('PLX-Stack/') ? name.slice('PLX-Stack/'.length) : undefined;
+  return rest !== undefined && rest in RENAMED_ON_MOVE ? `PLX-Stack/${RENAMED_ON_MOVE[rest]}` : undefined;
+}
+
 function movedTo(name: string): string | undefined {
   const rest = name.startsWith('PLX-App/') ? name.slice('PLX-App/'.length) : undefined;
   if (rest === undefined) return undefined;
@@ -780,7 +796,12 @@ function diagnoseUnit(unit: Facts, known: Set<string>): UnitReport {
         requirement: name,
         problem: `listed under \`deviations\`, but no requirement has this name: it moved to \`${moved}\``,
       });
-    else if (!known.has(name))
+    else if (renamedInStack(name))
+      findings.push({
+        requirement: name,
+        problem: `listed under \`deviations\`, but no requirement has this name: it is now \`${renamedInStack(name)}\``,
+      });
+    else if (!known.has(name) || REMOVED.has(name))
       findings.push({ requirement: name, problem: 'listed under `deviations`, but no requirement has this name' });
     else if (!reasonGiven(declaration?.body ?? '', name))
       findings.push({

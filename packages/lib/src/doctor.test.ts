@@ -214,6 +214,7 @@ const envFile = (name: string, over: Partial<Environment> = {}): Environment => 
   env: {},
   secrets: {},
   refused: { env: [], secrets: [] },
+  invalid: [],
   unread: false,
   problems: [],
   ...over,

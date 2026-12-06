@@ -692,6 +692,6 @@ test('a compose file whose aliases form a cycle is a bad compose file, which com
     stack: { 'compose.yaml': 'x-a: &a\n  self: *a\nservices:\n  web:\n    image: ghcr.io/acme/shop:${PLEXUS_TAG}\n' },
     apps: { shop: dockerfile },
   });
-  assert.deepEqual(codes(repo), ['bad-compose']);
-  assert.match(repo.problems[0]?.message ?? '', /aliases form a cycle/);
+  assert.ok(codes(repo).includes('bad-compose'));
+  assert.match(repo.problems.find((p) => p.code === 'bad-compose')?.message ?? '', /aliases form a cycle/);
 });

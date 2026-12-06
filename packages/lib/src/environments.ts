@@ -13,12 +13,19 @@
 // no name has a meaning: no code compares one with a literal. The file is a
 // YAML map with exactly four keys:
 //   host      the machine as an SSH destination, `[user@]address[:port]`, as in
-//             `deploy@192.0.2.10:2222`; required. The address is a name or an
-//             IPv4 or IPv6 address, the last in brackets where a port follows
-//             and bare otherwise. It is returned as written (`host`) and
-//             parsed (`target`: the address, the user and the port where given,
-//             absent where not; the default user and port are the connecting
-//             side's to name, not this file's)
+//             `deploy@192.0.2.10:2222`; required. As checked: the user, where
+//             given, starts with a letter, a digit or `_` and holds letters,
+//             digits, `.`, `_` and `-` (so never an ssh option); the address is
+//             a DNS name (labels of letters, digits and `-`, none starting or
+//             ending with `-`, separated by single dots, no trailing dot), or an
+//             IPv4 address (`net.isIP`; a name with the shape of one that is
+//             none is refused), or an IPv6 address (`net.isIP`), bare, or in
+//             brackets, which it needs where a port follows and which hold
+//             nothing else; the port is a number from 1 to 65535. It is
+//             returned as written (`host`) and parsed (`target`: the address
+//             without brackets, the user and the port where given, absent where
+//             not; the default user and port are the connecting side's to name,
+//             not this file's)
 //   hostname  the public name the proxy serves, a non-empty string; optional,
 //             and without it the environment gets no loopback port and no route
 //   env       a map of names to strings; absent reads as empty. A value that
@@ -46,6 +53,7 @@
 // value of the document, as compose does (services, top-level `volumes` and
 // `networks`, `x-` fields, lists), and no key. Compose fills them from `.env`,
 // that is from `env`, and never from `.env.secret`.
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { type Compose, isMapping, yamlError } from './compose.ts';
@@ -69,14 +77,25 @@ export interface SshTarget {
 /** The form of `host`, shown in the finding. */
 const HOST_FORM = '`[user@]address[:port]`, as in `deploy@192.0.2.10:2222`';
 
-/** A `host` parsed, or why it is no SSH destination. */
+/** What a user name is: it never starts with `-`, which ssh would read as an option. */
+const USER = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+
+/** What a DNS label is: letters, digits and `-`, not starting or ending with `-`. */
+const LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
+
+/** The address of a `host` that is none of IPv6: an IPv4 address (`net.isIP`) or a DNS name, and a name never has the shape of an IPv4 address. */
+function addressProblem(address: string): string | undefined {
+  if (isIP(address) === 4) return undefined;
+  if (/^[0-9.]+$/.test(address)) return 'it has the shape of an IPv4 address and is none';
+  return address.split('.').every((label) => LABEL.test(label)) ? undefined : 'it is no DNS name, IPv4 or IPv6 address';
+}
+
+/** A `host` parsed, or why it is no SSH destination. The grammar is in the header. */
 export function parseHost(host: string): SshTarget | string {
-  if (/\s/.test(host)) return 'it holds whitespace';
-  if (host.includes('/')) return 'it holds a scheme or a path';
   const at = host.lastIndexOf('@');
   const user = at < 0 ? undefined : host.slice(0, at);
   const rest = host.slice(at + 1);
-  if (user !== undefined && (user === '' || /[@:]/.test(user))) return 'the user is empty or holds `@` or `:`';
+  if (user !== undefined && !USER.test(user)) return 'the user is no user name';
   let address = rest;
   let port: string | undefined;
   if (rest.startsWith('[')) {
@@ -84,18 +103,16 @@ export function parseHost(host: string): SshTarget | string {
     if (close < 0) return 'a bracket is not closed';
     address = rest.slice(1, close);
     const after = rest.slice(close + 1);
-    if (after !== '') {
-      if (!after.startsWith(':')) return 'only a port may follow the closing bracket';
-      port = after.slice(1);
-    }
-    if (!/^[0-9a-fA-F:.]*:[0-9a-fA-F:.]*$/.test(address)) return 'the bracketed address is no IPv6 address';
+    if (after !== '' && !after.startsWith(':')) return 'only a port may follow the closing bracket';
+    if (after !== '') port = after.slice(1);
+    if (isIP(address) !== 6) return 'what the brackets hold is no IPv6 address';
   } else if (rest.split(':').length > 2) {
-    if (!/^[0-9a-fA-F:.]+$/.test(rest)) return 'the address is no IPv6 address';
-  } else if (rest.includes(':')) {
+    if (isIP(rest) !== 6) return 'it is no IPv6 address, which is bracketed where a port follows';
+  } else {
     [address = '', port] = rest.split(':');
+    const problem = addressProblem(address);
+    if (problem) return `the address ${problem}`;
   }
-  if (!rest.startsWith('[') && !address.includes(':') && !/^[A-Za-z0-9._-]+$/.test(address))
-    return 'the address is empty or holds characters no name or address has';
   if (port !== undefined && !(/^[0-9]+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535))
     return 'the port is not a number from 1 to 65535';
   return { address, ...(user === undefined ? {} : { user }), ...(port === undefined ? {} : { port: Number(port) }) };
@@ -117,6 +134,8 @@ export interface Environment {
   secrets: Record<string, string>;
   /** The names under `env` and under `secrets` whose value was refused: listed, with no value. */
   refused: { env: string[]; secrets: string[] };
+  /** The parts of the file whose value is unusable as a whole (`hostname` empty or no string, `env` or `secrets` no map): nothing is known of them, so no comparison reads them. */
+  invalid: ('hostname' | 'env' | 'secrets')[];
   /** The file could not be read as a map at all. */
   unread: boolean;
   /** What makes the file unusable, one line each, each naming the file. */
@@ -143,6 +162,7 @@ async function readEnvironment(ctx: Context, dir: string, label: string): Promis
     env: {},
     secrets: {},
     refused: { env: [], secrets: [] },
+    invalid: [],
     unread: false,
     problems: [],
   };
@@ -182,13 +202,17 @@ async function readEnvironment(ctx: Context, dir: string, label: string): Promis
   }
   if (doc.hostname !== undefined) {
     if (typeof doc.hostname === 'string' && doc.hostname !== '') environment.hostname = doc.hostname;
-    else problem('`hostname` is not a non-empty string');
+    else {
+      problem('`hostname` is not a non-empty string');
+      environment.invalid.push('hostname');
+    }
   }
   for (const key of ['env', 'secrets'] as const) {
     const map = doc[key];
     if (map === undefined || map === null) continue;
     if (!isMapping(map)) {
       problem(`\`${key}\` is not a map of names to values`);
+      environment.invalid.push(key);
       continue;
     }
     for (const [variable, value] of Object.entries(map)) {
