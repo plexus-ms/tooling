@@ -1,9 +1,6 @@
-// the environment a branch deploys into (§ 3 PLX-Delivery): `environmentOf`
-// is the one place that says it, for `plx` and `plx-ci`. Where a stack goes is
-// not here: it is the `host` of the stack's environment file (environments.ts).
-
-/** The environment main deploys into. */
-export const DEFAULT_ENVIRONMENT = 'production';
+// The branches that deploy and the environment each deploys into (§ 3 PLX-Delivery): `environmentOf` is the
+// one place that says it, for `plx` and `plx-ci`; `ENVIRONMENT_BRANCHES` is the list it applies and a refusal names.
+// Where a stack goes is not here: it is the `host` of the stack's environment file (environments.ts).
 
 /**
  * The environment a run deploys into (§ 3 PLX-Delivery): `given` when the
@@ -20,4 +17,4 @@ export function environmentOf(event: string, ref: string, given = ''): string {
 }
 
 /** The branches that deploy, each into its environment: the rule `environmentOf` applies, and the list a refusal names. */
-export const ENVIRONMENT_BRANCHES: Readonly<Record<string, string>> = { main: DEFAULT_ENVIRONMENT, develop: 'staging' };
+export const ENVIRONMENT_BRANCHES: Readonly<Record<string, string>> = { main: 'production', develop: 'staging' };

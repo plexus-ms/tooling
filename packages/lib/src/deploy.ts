@@ -51,10 +51,12 @@
 //      version of the collection is installed is not checked.
 //   5. The runs, one per stack with the file, all at once:
 //        ansible-playbook --ssh-common-args '-o StrictHostKeyChecking=accept-new'
-//          -e stack_name=<stack> -e stack_environment_file=<its file>
-//          -e stack_compose_file=<rendered file> [--check --diff]
+//          -e '{"stack_name": <stack>, "stack_environment_file": <its file>,
+//          "stack_compose_file": <rendered file>}' [--check --diff]
 //          [<arguments after -->] plexus.platform.stack
-//      with no inventory, user or port: the playbook takes the host from the
+//      with no inventory, user or port, and the variables as one JSON object,
+//      since Ansible splits `key=value` words on whitespace and a path may
+//      hold some: the playbook takes the host from the
 //      file, and the environment's name from its name; it resolves the file's
 //      `op://` pointers where it runs, with the `op` there (§ 1 PLX-Secrets).
 //      The run is in the run's directory, so that no ansible.cfg of the
@@ -79,11 +81,12 @@
 // registry an app's image is in (for the digests); ansible-playbook on the
 // PATH and the collection plexus.platform where Ansible looks, which brings
 // community.docker at the version its galaxy.yml names (for any stack with a
-// file); SSH access to each file's host as the user it names, whose host key
+// file); SSH access to each file's host as the user it names, else the default user the stack playbook's header names, whose host key
 // is taken on first contact (accept-new) into the known_hosts of whoever runs
 // it; and, where an environment has secrets, `op` on the PATH, signed in or
 // with OP_SERVICE_ACCOUNT_TOKEN, which the playbook reads them with. A person
 // runs the same verb from a checkout with their own session of the vault.
+// In CI (GITHUB_ACTIONS), a run whose files list secrets and that has no OP_SERVICE_ACCOUNT_TOKEN is refused before any host is reached, naming the repository secret DEPLOY_VAULT_TOKEN.
 //
 // Every process the verb starts runs in a process group of its own, with a
 // limit: two minutes for a read (a digest, the syntax check), an hour for a
@@ -211,6 +214,7 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
   if (repo.stacks.length === 0) throw new Error(await noStack(ctx, repo.root));
   const named = repo.stacks.map((s) => ({ stack: s, file: s.environments.find((e) => e.name === environment) }));
   refuseFiles(repo.root, named, environment);
+  refuseMissingToken(repo.root, named);
   const legs = named.flatMap(({ stack, file }): Leg[] =>
     file ? [{ stack: stack.name, file: file.file, host: file.host as string }] : [],
   );
@@ -334,10 +338,27 @@ function refuseFiles(
   environment: string,
 ): void {
   const lines = named.flatMap(({ stack, file }) =>
-    (file?.problems ?? []).map((problem) => join(relative(root, stack.dir), problem)),
+    (file?.problems ?? []).map((problem) => `${relative(root, stack.dir)}/${problem}`),
   );
   if (lines.length > 0)
     throw new UsageError(`${lines.join('\n')}\nno stack was deployed into ${environment}; plx doctor reports the same`);
+}
+
+/**
+ * In CI, where the playbook resolves pointers with the repository's secret
+ * `DEPLOY_VAULT_TOKEN` as OP_SERVICE_ACCOUNT_TOKEN, a run with pointers and
+ * no token is refused here, naming the secret, since op's own error does not.
+ * A person at a checkout has a session of their own, and is not asked.
+ */
+function refuseMissingToken(root: string, named: { stack: Stack; file: Environment | undefined }[]): void {
+  if (process.env.GITHUB_ACTIONS !== 'true' || process.env.OP_SERVICE_ACCOUNT_TOKEN) return;
+  const files = named.flatMap(({ stack, file }) =>
+    file && Object.keys(file.secrets).length > 0 ? [`${relative(root, stack.dir)}/${file.name}.yaml`] : [],
+  );
+  if (files.length > 0)
+    throw new UsageError(
+      `${files.join(', ')} list secrets, and the job has no token to read them with: the repository secret DEPLOY_VAULT_TOKEN is missing or empty; no host was reached`,
+    );
 }
 
 /** The loader's problems, but an app no stack uses, as one refusal. */
@@ -520,12 +541,9 @@ async function runStack(
   const args = [
     '--ssh-common-args',
     '-o StrictHostKeyChecking=accept-new',
+    // One JSON object: Ansible splits `key=value` words on whitespace, which a path of a checkout may hold.
     '-e',
-    `stack_name=${stack}`,
-    '-e',
-    `stack_environment_file=${leg.file}`,
-    '-e',
-    `stack_compose_file=${file}`,
+    JSON.stringify({ stack_name: stack, stack_environment_file: leg.file, stack_compose_file: file }),
     ...(ctx.dryRun ? ['--check', '--diff'] : []),
     ...(options.ansible ?? []),
     PLAYBOOK,

@@ -552,6 +552,44 @@ test('an environment file with a problem refuses the run before any host is reac
   assert.equal(existsSync(join(f.fake, 'docker.log')), false, 'no registry was read');
 });
 
+test('a refusal gives the loader’s message as it wrote it: an op:// pointer stays op://', async () => {
+  const f = fixture();
+  put(f.repo, environment('admin', 'staging', 'a.example.com', 'secrets: {TOKEN: not-a-pointer}\n'));
+  await assert.rejects(
+    plx(staging(f), f.fake),
+    (e: unknown) =>
+      e instanceof UsageError &&
+      e.message.includes('stacks/admin/staging.yaml') &&
+      e.message.includes('is no `op://` pointer') &&
+      !e.message.includes('op:/`'),
+  );
+});
+
+test('in CI an environment with secrets and no vault token is refused by naming the repository secret, before any host or registry is touched; a person at a checkout is not', async () => {
+  const withSecrets = (f: Fixture) =>
+    put(f.repo, environment('admin', 'staging', 'a.example.com', 'secrets: {TOKEN: op://acme/admin/token}\n'));
+  const ci = { GITHUB_ACTIONS: 'true', OP_SERVICE_ACCOUNT_TOKEN: '' };
+  const f = fixture();
+  withSecrets(f);
+  await assert.rejects(
+    plx(staging(f), f.fake, ci),
+    (e: unknown) =>
+      e instanceof UsageError &&
+      e.message.includes('DEPLOY_VAULT_TOKEN') &&
+      e.message.includes('stacks/admin/staging.yaml'),
+  );
+  assert.equal(existsSync(join(f.fake, 'ansible.log')), false, 'no playbook ran');
+  assert.equal(existsSync(join(f.fake, 'docker.log')), false, 'no registry was read');
+  // A token, a person's session (no CI), or no secrets at all: the run goes on.
+  await plx(staging(f), f.fake, { ...ci, OP_SERVICE_ACCOUNT_TOKEN: 'a-token' });
+  const person = fixture();
+  withSecrets(person);
+  await plx(staging(person), person.fake, { GITHUB_ACTIONS: '', OP_SERVICE_ACCOUNT_TOKEN: '' });
+  const bare = fixture();
+  await plx(staging(bare), bare.fake, ci);
+  assert.equal(runs(bare.fake).length, 3);
+});
+
 test('in the human mode plx deploy prints no result on stdout, and with --json the result', async () => {
   const f = fixture();
   await plx(staging(f), f.fake);

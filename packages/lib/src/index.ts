@@ -42,7 +42,7 @@ export {
   renderCommitSha,
   type StackOutcome,
 } from './deploy.ts';
-export { DEFAULT_ENVIRONMENT, ENVIRONMENT_BRANCHES, environmentOf } from './deployTargets.ts';
+export { ENVIRONMENT_BRANCHES, environmentOf } from './deployTargets.ts';
 export {
   type AppFacts,
   CHECKS,
