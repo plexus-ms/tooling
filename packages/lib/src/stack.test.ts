@@ -20,7 +20,10 @@ test('a stack is its compose file, its marker and a file for each environment th
   const result = await render();
   assert.deepEqual(result.errors, []);
   assert.deepEqual(pathsOf(result), ['PLEXUS.md', 'compose.yaml', 'production.yaml', 'staging.yaml']);
-  for (const [path, origin] of result.files) assert.equal(origin.policy, 'born-once', path);
+  // The compose file and the marker are never re-synced; an environment's file is written at a birth alone, so that an
+  // update adds none to a stack that was born before the template had it.
+  for (const [path, origin] of result.files)
+    assert.equal(origin.policy, path.endsWith('.yaml') && path !== 'compose.yaml' ? 'birth-only' : 'born-once', path);
   assert.deepEqual(result.birth, []);
 });
 

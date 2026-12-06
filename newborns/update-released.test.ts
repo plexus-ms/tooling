@@ -253,6 +253,36 @@ for (const kind of ['app', 'operations'] as const) {
   });
 }
 
+/** A stack of the released version in `repo`, at `stacks/docs`, with its files committed and pushed; the branch the repo is on. */
+async function addStack(repo: string): Promise<void> {
+  await sh('node', [plxOf(RELEASED), 'new', 'stacks/docs', 'stack', '-a', 'tenant=acme'], repo, env);
+  await git(repo, 'add', '-A');
+  await git(repo, 'commit', '-q', '-m', 'a stack of the released version');
+  await sh('git', ['push', '-q', 'origin', 'main'], repo, env);
+}
+
+test(`operations: a stack of ${RELEASED} gets no environment file from the update, which touches none the person wrote`, async () => {
+  const repo = await repoAt(RELEASED, 'operations');
+  await addStack(repo);
+  const written = 'host: deploy@own.example.com\nenv: {}\nsecrets: {}\n';
+  writeFileSync(join(repo, 'stacks', 'docs', 'production.yaml'), written);
+  await git(repo, 'add', '-A');
+  await git(repo, 'commit', '-q', '-m', 'the production file, written by a person');
+  await sh('git', ['push', '-q', 'origin', 'main'], repo, env);
+  const taken = await take(FIRST, repo, FIRST);
+  assert.ok(taken.ok, taken.output);
+  const files = execFileSync('git', ['ls-tree', '--name-only', `plexus/${FIRST}`, 'stacks/docs/'], {
+    cwd: originOf(repo),
+    encoding: 'utf8',
+  })
+    .trim()
+    .split('\n');
+  // Its own file stays as written; no staging file is added, and nothing is said of one.
+  assert.deepEqual(files, ['stacks/docs/PLEXUS.md', 'stacks/docs/compose.yaml', 'stacks/docs/production.yaml']);
+  assert.equal(taken.read('stacks/docs/production.yaml'), written);
+  assert.doesNotMatch(taken.output, /staging\.yaml/);
+});
+
 /** The repo's group `ci`, as 0.134.1 renders it empty; with `host` listed in it, the tenant's own edit, committed and pushed. */
 async function listHost(repo: string, host: string): Promise<void> {
   const hosts = join(repo, 'inventory', 'hosts.yml');
