@@ -2583,7 +2583,6 @@ ${SITE_SERVICES}    ports: ["127.0.0.1:\${PLEXUS_LOOPBACK_PORT:?set}:3000"]
       MODE: \${MODE}
       SENTRY: \${SENTRY_DSN:-}
       REGION: \${REGION:-eu}
-      SHA: \${PLEXUS_COMMIT_SHA:-}
       PROJECT: \${COMPOSE_PROJECT_NAME}
       ESCAPED: $\${NOT_A_VARIABLE}
 `;
@@ -2664,12 +2663,105 @@ test("a variable the compose file requires that an environment lists nowhere fai
   ]);
   const alone = await environmentFindings(
     environmentFiles({
-      'compose.yaml': compose(FROM_ENV.replace('${MODE}', '${PLEXUS_TAG}')),
+      'compose.yaml': compose(FROM_ENV.replace('${MODE}', '${PLEXUS_LOOPBACK_PORT}')),
       'production.yaml': PRODUCTION.replace('  MODE: production\n', ''),
       'staging.yaml': STAGING.replace('  MODE: staging\n', ''),
     }),
   );
   assert.deepEqual(alone, []);
+});
+
+/** What doctor says of an interpolated name under `PLEXUS_` that the platform does not provide. */
+const UNPROVIDED_FINDING = (name: string) =>
+  `compose.yaml interpolates \`${name}\`: a compose file can interpolate only the names under \`PLEXUS_\` that the platform provides to it (\`PLEXUS_LOOPBACK_PORT\`, and \`PLEXUS_TAG\` at the end of an image), and no environment file can list another; an image carries its own variables to its container, not to the compose file; an app reads what its image carries (\`PLEXUS_BUILD_COMMIT_HASH\`, \`PLEXUS_TURBO_BUILD_HASH\`, \`PLEXUS_SEMANTIC_VERSION\`) from its container's own environment, and the compose file interpolates none of them`;
+
+test('a compose file that interpolates a name under PLEXUS_ that the platform does not provide, in any spelling, fails once, with words that lead to no dead end', async () => {
+  const cases: [string, string][] = [
+    ['PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA}'],
+    ['PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA:-}'],
+    ['PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA-x}'],
+    ['PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA:+x}'],
+    ['PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA:?set}'],
+    ['PLEXUS_COMMIT_SHA', '$PLEXUS_COMMIT_SHA'],
+    ['PLEXUS_COMMIT_SHA', '${OTHER:-${PLEXUS_COMMIT_SHA}}'],
+    ['PLEXUS_BUILD_COMMIT_HASH', '${PLEXUS_BUILD_COMMIT_HASH:-}'],
+    ['PLEXUS_SEMANTIC_VERSION', '${PLEXUS_SEMANTIC_VERSION}'],
+    ['PLEXUS_TYPO', '${PLEXUS_TYPO}'],
+  ];
+  for (const [name, spelling] of cases) {
+    const found = await environmentFindings(
+      environmentFiles({ 'compose.yaml': compose(FROM_ENV.replace('${MODE}', () => spelling)) }),
+    );
+    assert.deepEqual(
+      found.filter((p) => p.includes(name)),
+      [UNPROVIDED_FINDING(name)],
+      `${spelling}: ${found.join('\n')}`,
+    );
+  }
+});
+
+const TAG_FINDING =
+  "compose.yaml interpolates `PLEXUS_TAG` anywhere but at the end of a service's `image`, with nothing after it and no default: the commit of a deploy reaches no container; an app reads what its image carries (`PLEXUS_BUILD_COMMIT_HASH`, `PLEXUS_TURBO_BUILD_HASH`, `PLEXUS_SEMANTIC_VERSION`) from its container's own environment";
+
+test('PLEXUS_TAG outside the image of a service fails once; in that image it is no finding', async () => {
+  for (const spelling of ['${PLEXUS_TAG}', '${PLEXUS_TAG:-x}', '$PLEXUS_TAG', '${OTHER:-${PLEXUS_TAG}}']) {
+    const found = await environmentFindings(
+      environmentFiles({ 'compose.yaml': compose(FROM_ENV.replace('${MODE}', () => spelling)) }),
+    );
+    assert.deepEqual(
+      found.filter((p) => p.includes('PLEXUS_TAG')),
+      [TAG_FINDING],
+      `${spelling}: ${found.join('\n')}`,
+    );
+  }
+  assert.deepEqual(
+    (await environmentFindings(environmentFiles())).filter((p) => p.includes('PLEXUS_TAG')),
+    [],
+  );
+});
+
+test('the names the platform provides, and an escaped $${…}, are no finding of an interpolated PLEXUS_ name', async () => {
+  for (const spelling of [
+    '${PLEXUS_LOOPBACK_PORT}',
+    '${COMPOSE_PROJECT_NAME}',
+    '$${PLEXUS_COMMIT_SHA}',
+    '$$PLEXUS_COMMIT_SHA',
+  ]) {
+    const found = await environmentFindings(
+      environmentFiles({ 'compose.yaml': compose(FROM_ENV.replace('${MODE}', () => spelling)) }),
+    );
+    assert.deepEqual(
+      found.filter((p) => p.includes('interpolates')),
+      [],
+      spelling,
+    );
+  }
+});
+
+test('a reference nested in a default is no required variable of the file, but for one that fails where unset: `:?` and `?`', async () => {
+  const required = async (spelling: string) => requiredBy(compose(FROM_ENV.replace('${MODE}', () => spelling)));
+  assert.deepEqual(await required('${OTHER:-${NESTED}}'), []);
+  assert.deepEqual(await required('${OTHER:-$NESTED}'), [], 'a bare $NAME inside a default');
+  assert.deepEqual(await required('${OTHER:-{x}${NESTED}}'), [], 'a default with a brace of its own');
+  assert.deepEqual(await required('${OTHER:-${NESTED:?m}}'), ['NESTED']);
+  assert.deepEqual(await required('${OTHER:+${NESTED:?m}}'), ['NESTED']);
+  assert.deepEqual(await required('${OTHER:-{x}${NESTED:?m}}'), ['NESTED']);
+  assert.deepEqual(await required('${OTHER:-${NESTED?m}}'), ['NESTED']);
+});
+
+test('an app image with something after the tag, or a default, is told the tag stands at the end of an image and nowhere else', async () => {
+  for (const image of ['ghcr.io/acme/site:${PLEXUS_TAG}-debug', 'ghcr.io/acme/site:${PLEXUS_TAG:-latest}']) {
+    const found = await environmentFindings(
+      environmentFiles({
+        'compose.yaml': compose(FROM_ENV.replace('ghcr.io/acme/site:${PLEXUS_TAG:?set}', () => image)),
+      }),
+    );
+    assert.deepEqual(
+      found.filter((p) => p.includes('PLEXUS_TAG')),
+      [TAG_FINDING],
+      image,
+    );
+  }
 });
 
 test('a variable the compose file requires and an environment lists only under secrets is not covered: compose fills it from .env', async () => {

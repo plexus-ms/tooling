@@ -1,9 +1,8 @@
 // The environments of a stack, and the variables the platform supplies: what
 // the loader (stacks.ts) reads of a stack's directory beyond its compose file,
 // and the one list `plx doctor` holds environment files and compose files
-// against. The stack playbook and the deploy verb will read environment files
-// through the loader and take the list from here; nothing outside `lib` reads
-// it yet.
+// against. The stack playbook and the deploy verb read environment files
+// through the loader and take the list from here.
 //
 // An environment is one stack on one host with its full configuration, and its
 // configuration is a file in the stack's directory named after it:
@@ -37,6 +36,9 @@
 // No name stands in both maps, none is one `PLATFORM_VARIABLES` lists (the
 // platform supplies those, so no file does), and none is under `RESERVED_PREFIX`,
 // which belongs to the platform, the deployer and the pipeline.
+// `unprovidedFindings` tells a compose file that interpolates a name under
+// `RESERVED_PREFIX` that the platform does not provide, or `PLEXUS_TAG` but
+// at the end of a service's image.
 // `readEnvironments` returns one `Environment` per file in the order of their
 // names, and never throws: whatever makes a file unusable is a line of its
 // `problems` that names the file, one line per bad value, and the values it
@@ -50,7 +52,10 @@
 // environment to give: those it interpolates without a default (`${NAME}`,
 // `$NAME`, `${NAME:?message}`, `${NAME?message}`), not the ones with a
 // default or an alternative (`${NAME:-x}`, `${NAME-x}`, `${NAME:+x}`,
-// `${NAME+x}`); `$$` is compose's escape and no variable. It reads every
+// `${NAME+x}`); `$$` is compose's escape and no variable. A reference inside
+// a default or an alternative is read as compose reads it: `${NAME:?m}` and
+// `${NAME?m}` there are required, since compose fails where the default is
+// taken and the name is unset, and any other reference there is not. It reads every
 // value of the document, as compose does (services, top-level `volumes` and
 // `networks`, `x-` fields, lists), and no key. Compose fills them from `.env`,
 // that is from `env`, and never from `.env.secret`.
@@ -60,13 +65,8 @@ import { parse } from 'yaml';
 import { type Compose, isMapping, yamlError } from './compose.ts';
 import type { Context } from './context.ts';
 
-/** The variables the platform and the deployer supply to a stack, which no environment file lists: the project name and the loopback port in `.env`, the tag and the commit at deploy time. */
-export const PLATFORM_VARIABLES: readonly string[] = [
-  'COMPOSE_PROJECT_NAME',
-  'PLEXUS_LOOPBACK_PORT',
-  'PLEXUS_TAG',
-  'PLEXUS_COMMIT_SHA',
-];
+/** The variables the platform and the deployer supply to a stack, which no environment file lists: the project name and the loopback port in `.env`, the tag at deploy time. */
+export const PLATFORM_VARIABLES: readonly string[] = ['COMPOSE_PROJECT_NAME', 'PLEXUS_LOOPBACK_PORT', 'PLEXUS_TAG'];
 
 /** The prefix of the names the platform, the deployer and the pipeline bind: no environment file lists a name under it. */
 export const RESERVED_PREFIX = 'PLEXUS_';
@@ -248,22 +248,95 @@ async function readEnvironment(ctx: Context, dir: string, label: string): Promis
   return environment;
 }
 
-/** A variable of a string: `$NAME`, or `${NAME` with what follows it up to the brace. */
-const REFERENCE = /(\$+)(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)([^}]*)\})/g;
+/** A variable of a string: `$NAME`, or `${NAME`; what follows it is read from the text. */
+const REFERENCE = /(\$+)(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*))/g;
 
-/** The variables a compose file interpolates without a default, in the order found, once each. */
-export function requiredVariables(compose: Compose): string[] {
-  const found = new Set<string>();
+/** Where the brace opened just before `from` closes, nested braces counted; the end of the text where it does not. */
+function closeOf(text: string, from: number): number {
+  let depth = 1;
+  for (let i = from; i < text.length; i++) {
+    if (text[i] === '{') depth++;
+    else if (text[i] === '}' && --depth === 0) return i;
+  }
+  return text.length;
+}
+
+/**
+ * Every variable of every string of the compose file, once each, with whether
+ * some reference gives it no default or alternative, or an error message. A
+ * reference inside the default or alternative of another is read, as compose
+ * reads it, and needs something of the environment only with an error
+ * message.
+ */
+function references(document: unknown): Map<string, { required: boolean }> {
+  const found = new Map<string, { required: boolean }>();
+  const note = (name: string, required: boolean) =>
+    found.set(name, { required: required || (found.get(name)?.required ?? false) });
   const visit = (value: unknown): void => {
     if (typeof value === 'string') {
-      for (const [, dollars, bare, braced, rest] of value.matchAll(REFERENCE)) {
+      const defaults: number[] = [];
+      for (const { 0: whole, 1: dollars, 2: bare, 3: braced, index } of value.matchAll(REFERENCE)) {
         if ((dollars?.length ?? 0) % 2 === 0) continue;
-        if (bare !== undefined) found.add(bare);
-        else if (braced !== undefined && !/^:?[-+]/.test(rest ?? '')) found.add(braced);
+        const end = index + whole.length;
+        const inDefault = defaults.some((until) => index < until);
+        if (bare !== undefined) note(bare, !inDefault);
+        else if (braced !== undefined) {
+          const after = value.slice(end, end + 2);
+          const withDefault = /^:?[-+]/.test(after);
+          if (withDefault) defaults.push(closeOf(value, end));
+          note(braced, /^:?\?/.test(after) || (!withDefault && !inDefault));
+        }
       }
     } else if (Array.isArray(value)) value.forEach(visit);
     else if (isMapping(value)) for (const child of Object.values(value)) visit(child);
   };
-  visit(compose.document);
-  return [...found];
+  visit(document);
+  return found;
+}
+
+/** The variables a compose file interpolates without a default, in the order found, once each. */
+export const requiredVariables = (compose: Compose): string[] =>
+  [...references(compose.document)].filter(([, { required }]) => required).map(([name]) => name);
+
+/** What an app may read of its image, which no finding on a name under `RESERVED_PREFIX` leaves unsaid. */
+const IMAGE_KNOWS =
+  "an app reads what its image carries (`PLEXUS_BUILD_COMMIT_HASH`, `PLEXUS_TURBO_BUILD_HASH`, `PLEXUS_SEMANTIC_VERSION`) from its container's own environment";
+
+/** An image reference ending in the tag variable, bare or with an error message: `<name>:${PLEXUS_TAG}`. */
+export const TAGGED_IMAGE = /:\$\{PLEXUS_TAG(?::\?[^}]*)?\}$/;
+
+/** The compose document without the `image` of each service that ends it in the tag variable, which is where the tag variable stands. */
+function withoutTaggedImages(document: unknown): unknown {
+  if (!isMapping(document) || !isMapping(document.services)) return document;
+  const kept = Object.fromEntries(
+    Object.entries(document.services).map(([name, service]) => [
+      name,
+      isMapping(service) && typeof service.image === 'string' && TAGGED_IMAGE.test(service.image)
+        ? { ...service, image: undefined }
+        : service,
+    ]),
+  );
+  return { ...document, services: kept };
+}
+
+/**
+ * The findings on the names under `RESERVED_PREFIX` that a compose file
+ * interpolates, with or without a default, in any spelling, and that the
+ * platform does not provide (`PLATFORM_VARIABLES`): no environment file can
+ * list such a name, so compose would read it as empty. The tag variable is
+ * provided for the end of a service's `image` and nowhere else: the commit of
+ * a deploy reaches no container.
+ */
+export function unprovidedFindings(compose: Compose): string[] {
+  return [...references(withoutTaggedImages(compose.document)).keys()].flatMap((name) => {
+    if (name === 'PLEXUS_TAG')
+      return [
+        `compose.yaml interpolates \`${name}\` anywhere but at the end of a service's \`image\`, with nothing after it and no default: the commit of a deploy reaches no container; ${IMAGE_KNOWS}`,
+      ];
+    if (name.startsWith(RESERVED_PREFIX) && !PLATFORM_VARIABLES.includes(name))
+      return [
+        `compose.yaml interpolates \`${name}\`: a compose file can interpolate only the names under \`${RESERVED_PREFIX}\` that the platform provides to it (\`PLEXUS_LOOPBACK_PORT\`, and \`PLEXUS_TAG\` at the end of an image), and no environment file can list another; an image carries its own variables to its container, not to the compose file; ${IMAGE_KNOWS}, and the compose file interpolates none of them`,
+      ];
+    return [];
+  });
 }

@@ -55,7 +55,6 @@ export {
   deploy,
   imagePrefix,
   imageRef,
-  renderCommitSha,
   type StackOutcome,
 } from './deploy.ts';
 export { environmentOf } from './deployTargets.ts';

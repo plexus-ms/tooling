@@ -80,16 +80,6 @@ export function parseCompose(text: string, path: string): Compose {
   return { document: doc, services, ...(isMapping(doc) && doc.include != null ? { includes: true as const } : {}) };
 }
 
-/**
- * The deploy verb's placeholder for the commit sha, the commit a deployment
- * was started from, in any spelling `${PLEXUS_COMMIT_SHA…}`: the verb pins
- * the commit in place of every one, and a file without one is given none.
- * Where nothing pins it, as in development, compose's default applies
- * (`${PLEXUS_COMMIT_SHA:-}`). `$${PLEXUS_COMMIT_SHA}` is compose's escape for
- * the literal text, and no placeholder.
- */
-export const COMMIT_SHA_PLACEHOLDER = /(?<!\$)\$\{PLEXUS_COMMIT_SHA(:[^}]*)?\}/g;
-
 /** Lists compose concatenates when a service extends another, dropping duplicates; any other list of the service replaces the base's. */
 const CONCATENATED = new Set([
   'ports',
