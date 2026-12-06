@@ -46,6 +46,8 @@
 //                         (lowercase letters, digits, `-` and `_`, starting
 //                         with a letter or digit)
 //   bad-compose           a `compose.yaml` that is not YAML compose can read
+//   bad-environment-file  a `<name>.yml` in a stack's directory, which is no
+//                         environment file; the problem says to name it `.yaml`
 //   unused-app            an app that no stack uses
 //   unknown-app           a service whose image carries the tag variable and
 //                         names no app, or whose pinned image is in a registry
@@ -59,6 +61,10 @@ import { type Environment, readEnvironments } from './environments.ts';
 import { MARKER_FILE, splitFrontmatter } from './marker.ts';
 import { APPS_DIR } from './model.ts';
 import { isDirectory } from './overview.ts';
+
+/** The names of a stack's compose files: the one the deploy reads, and the one a developer runs locally. */
+export const COMPOSE_FILE = 'compose.yaml';
+export const DEV_COMPOSE_FILE = 'compose.dev.yaml';
 
 /** The key of the root marker that names the repo; a key of the marker's own, no question of a template. */
 export const REPO_KEY = 'repo';
@@ -120,6 +126,7 @@ export type StackProblemCode =
   | 'no-compose'
   | 'bad-name'
   | 'bad-compose'
+  | 'bad-environment-file'
   | 'unused-app'
   | 'unknown-app';
 
@@ -151,8 +158,9 @@ export async function loadStacks(ctx: Context, rootGiven: string): Promise<RepoS
   const read: Read[] = [];
   const layoutProblems: StackProblem[] = [];
   if (single && repoName !== undefined)
-    read.push(await stackAt(ctx, join(root, 'stack'), repoName, apps, composeProblems));
-  for (const dir of names) read.push(await stackAt(ctx, join(root, 'stacks', dir), dir, apps, composeProblems));
+    read.push(await stackAt(ctx, 'stack', join(root, 'stack'), repoName, apps, composeProblems));
+  for (const dir of names)
+    read.push(await stackAt(ctx, join('stacks', dir), join(root, 'stacks', dir), dir, apps, composeProblems));
   if (single && several)
     layoutProblems.push({
       code: 'both-layouts',
@@ -202,14 +210,23 @@ interface Read {
 
 async function stackAt(
   ctx: Context,
+  where: string,
   dir: string,
   name: string,
   apps: string[],
   problems: StackProblem[],
 ): Promise<Read> {
-  const entries = new Set((await ctx.readDir(dir)).map((e) => e.name));
+  const listing = await ctx.readDir(dir);
+  const entries = new Set(listing.map((e) => e.name));
+  const files = listing.filter((e) => !e.directory).map((e) => e.name);
+  for (const file of files.filter((f) => f.endsWith('.yml')))
+    problems.push({
+      code: 'bad-environment-file',
+      message: `${join(where, file)}: name it ${file.slice(0, -'.yml'.length)}.yaml`,
+      stack: name,
+    });
   const marker = entries.has(MARKER_FILE) ? await readMarker(ctx, join(dir, MARKER_FILE)) : undefined;
-  const file = join(dir, 'compose.yaml');
+  const file = join(dir, COMPOSE_FILE);
   const used: Pick<Stack, 'apps' | 'pinned'> = { apps: [], pinned: [] };
   let images: Image[] = [];
   const text = await ctx.readFile(file).catch(() => undefined);
@@ -229,10 +246,14 @@ async function stackAt(
     name,
     dir,
     compose: file,
-    dev: entries.has('compose.dev.yaml'),
+    dev: entries.has(DEV_COMPOSE_FILE),
     ...(marker === undefined ? {} : { marker }),
     ...used,
-    environments: await readEnvironments(ctx, dir),
+    environments: await readEnvironments(
+      ctx,
+      dir,
+      files.filter((f) => f.endsWith('.yaml') && f !== COMPOSE_FILE && f !== DEV_COMPOSE_FILE),
+    ),
   };
   return { stack, images, hasCompose: text !== undefined };
 }

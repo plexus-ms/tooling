@@ -509,39 +509,53 @@ export const CHECKS: Readonly<Record<string, RepoCheck | AppCheck | StackCheck>>
 
 /**
  * What a stack's environment files must meet, none of it a requirement yet
- * and so a finding of none, which no deviation silences. A stack without
- * environment files meets all of it. Each file is usable (the loader's
- * `problems`, one line each); the files list the same names under `env` and
- * the same names under `secrets`, one line for each name an environment
- * lacks, naming the first that has it; every variable the compose file
- * requires by interpolation (`requiredVariables`) is listed under `env` of
- * each (compose fills `${…}` from `.env` alone), but for the platform's (`PLATFORM_VARIABLES`); and an
- * environment has a `hostname` exactly where the compose file binds
- * `PLEXUS_LOOPBACK_PORT`, as the environment gets a port and a route only then.
+ * and so a finding of none, which no deviation silences, in four groups that
+ * the requirements will take one to one. A stack without environment files
+ * meets all of it. (1) The shape: each file is usable, its keys, pointers and
+ * name, and no `<name>.yml` stands for one (the loader's `problems`, one
+ * line per bad value). (2) The same names across the files: the files list
+ * the same names under `env` and under `secrets`, one line for each name an
+ * environment lacks, naming the first that has it; a file that could not be
+ * read is left out. (3) Every variable the compose file requires by
+ * interpolation (`requiredVariables`) is listed under `env` of each (compose
+ * fills `${…}` from `.env` alone), but for the platform's
+ * (`PLATFORM_VARIABLES`). (4) An environment has a `hostname` exactly where
+ * the compose file binds `PLEXUS_LOOPBACK_PORT`, as it gets a port and a route
+ * only then.
  */
 function environmentFindings(stack: StackFacts): string[] {
-  const { environments, compose } = stack;
-  const problems = environments.flatMap((e) => e.problems);
+  const { compose } = stack;
+  const environments = stack.environments;
+  const read = environments.filter((e) => !e.unread);
+  // The shape of the files, their names and keys and pointers.
+  const problems = [
+    ...stack.problems.filter((p) => p.code === 'bad-environment-file').map((p) => p.message),
+    ...environments.flatMap((e) => e.problems),
+  ];
+  // The same names across the files.
+  const listed = (e: Environment, key: 'env' | 'secrets') => [...Object.keys(e[key]), ...e.refused[key]];
   for (const key of ['env', 'secrets'] as const) {
-    const names = [...new Set(environments.flatMap((e) => Object.keys(e[key])))];
+    const names = [...new Set(read.flatMap((e) => listed(e, key)))];
     for (const name of names) {
-      const holder = environments.find((e) => name in e[key]);
-      for (const e of environments)
-        if (holder && !(name in e[key]))
+      const holder = read.find((e) => listed(e, key).includes(name));
+      for (const e of read)
+        if (holder && !listed(e, key).includes(name))
           problems.push(`${e.name}.yaml lists no \`${name}\` under \`${key}\`, which ${holder.name}.yaml does`);
     }
   }
-  if (compose && environments.length > 0) {
+  if (compose && read.length > 0) {
+    // Every required variable listed.
     for (const variable of requiredVariables(compose).filter((v) => !PLATFORM_VARIABLES.includes(v)))
-      for (const e of environments)
-        if (!(variable in e.env))
+      for (const e of read)
+        if (!listed(e, 'env').includes(variable))
           problems.push(
             variable in e.secrets
               ? `compose.yaml requires \`${variable}\`, which ${e.name}.yaml lists under \`secrets\` only; compose fills \`\${…}\` from \`.env\`, and a secret reaches a container through \`env_file\`, so list it under \`env\``
               : `compose.yaml requires \`${variable}\`, which ${e.name}.yaml does not list under \`env\``,
           );
+    // A hostname exactly where the port is bound.
     const binds = Object.values(compose.services).some((service) => portsOf(service).some(bindsLoopbackVar));
-    for (const e of environments) {
+    for (const e of read) {
       if (binds && e.hostname === undefined)
         problems.push(
           `${e.name}.yaml has no \`hostname\`, but compose.yaml binds \`PLEXUS_LOOPBACK_PORT\`, which needs the public name the proxy serves`,

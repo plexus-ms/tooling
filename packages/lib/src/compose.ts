@@ -32,6 +32,10 @@ export interface Compose {
 export const isMapping = (value: unknown): value is Mapping =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
+/** What a YAML error says, in one line: `not valid YAML: <first line of the parser's message>`. */
+export const yamlError = (error: unknown): string =>
+  `not valid YAML: ${(error as Error).message.split('\n')[0]?.replace(/:$/, '')}`;
+
 /**
  * A compose file from its text. A file that is not YAML compose could read
  * (duplicate keys among them) is a usage error naming the file.
@@ -41,7 +45,7 @@ export function parseCompose(text: string, path: string): Compose {
   try {
     doc = parse(text, { merge: true });
   } catch (error) {
-    throw new UsageError(`${path}: not valid YAML: ${(error as Error).message.split('\n')[0]?.replace(/:$/, '')}`);
+    throw new UsageError(`${path}: ${yamlError(error)}`);
   }
   const declared = isMapping(doc) && isMapping(doc.services) ? doc.services : {};
   const written: Record<string, Mapping> = {};
