@@ -252,6 +252,38 @@ for (const kind of ['app', 'operations'] as const) {
   });
 }
 
+/** A declaration of environments as a person writes it into a marker: a comment, a block, a value nested two deep. */
+const DECLARATION = `# What deploys, and from where.
+environments:
+  staging:
+    promotes_from: main
+    auto_promote: true
+  production:
+    promotes_from: staging
+`;
+
+for (const kind of ['app', 'operations'] as const)
+  test(`${kind}: a declaration of environments in the marker of a repo of ${RELEASED} stands as written when ${FIRST} is taken`, async () => {
+    const repo = await repoAt(RELEASED, kind);
+    const marker = join(repo, 'PLEXUS.md');
+    const text = readFileSync(marker, 'utf8');
+    const close = text.indexOf('\n---\n', 4);
+    writeFileSync(marker, `${text.slice(0, close + 1)}${DECLARATION}${text.slice(close + 1)}`);
+    await git(repo, 'commit', '-q', '-am', 'declare the environments');
+    const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+    await sh('git', ['push', '-q', 'origin', branch], repo, env);
+    const taken = await take(FIRST, repo, FIRST);
+    assert.ok(taken.ok, taken.output);
+    const after = taken.read('PLEXUS.md');
+    assert.ok(after.includes(DECLARATION), after);
+    assert.equal(after.match(/^environments:/gm)?.length, 1, 'no default is added beside the answer');
+    assert.match(after, new RegExp(`^version: ${FIRST.replaceAll('.', '\\.')}$`, 'm'));
+    assert.deepEqual(parse(after.split('\n---\n')[0]?.slice(4) ?? '').environments, {
+      staging: { promotes_from: 'main', auto_promote: true },
+      production: { promotes_from: 'staging' },
+    });
+  });
+
 /** The repo's group `ci`, as 0.134.1 renders it empty; with `host` listed in it, the tenant's own edit, committed and pushed. */
 async function listHost(repo: string, host: string): Promise<void> {
   const hosts = join(repo, 'inventory', 'hosts.yml');

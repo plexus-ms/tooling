@@ -8,7 +8,17 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, test } from 'node:test';
-import { apply, Context, diagnose, examine, newSite, realIo, templatesRoot } from './index.ts';
+import {
+  apply,
+  Context,
+  declareEnvironments,
+  diagnose,
+  examine,
+  newSite,
+  readDeclaredEnvironments,
+  realIo,
+  templatesRoot,
+} from './index.ts';
 import { writeVersionFiles } from './templateVersion.ts';
 import { git, quietContext, repoWith, scratchDir, templatesAt, text, write } from './testing/siteRepo.ts';
 
@@ -419,6 +429,43 @@ test('a repo from repo-turbo with updates beside it, an app from app-nextjs and 
   const report = await doctorOf(target);
   assert.deepEqual(report.findings, []);
   assert.equal(report.units, 3);
+});
+
+test('a repo born with environments holds the declaration in its marker, read back as given, and with a file for each it passes the doctor', async () => {
+  const environments = {
+    staging: { promotes_from: 'main', auto_promote: true },
+    production: { promotes_from: 'staging' },
+  };
+  const target = scratch.fresh('turbo-environments');
+  const { ctx } = recording();
+  const created = await newSite(ctx, {
+    dir: target,
+    templates: ['repo-turbo', 'updates'],
+    answers: { tenant: 'acme', repo: 'shop', environments },
+    plxVersion: bundled.version,
+    root: templatesRoot(),
+  });
+  git(target, 'init', '-q', '-b', 'main');
+  assert.deepEqual(created.answers.environments, environments);
+  assert.deepEqual(await readDeclaredEnvironments(ctx, target), declareEnvironments(environments));
+  assert.deepEqual(
+    (await readDeclaredEnvironments(ctx, target)).environments.map((e) => [e.branch, e.source, e.autoPromote]),
+    [
+      ['env/staging', 'main', true],
+      ['env/production', 'env/staging', false],
+    ],
+  );
+  await nested(join(target, 'apps', 'web'), ['app-nextjs'], { name: 'web' });
+  await nested(join(target, 'stack'), ['stack'], { apps: 'web' });
+  const file = (host: string, hostname: string) => `host: ${host}\nhostname: ${hostname}\n`;
+  write(target, {
+    'stack/staging.yaml': file('192.0.2.1', 'staging.shop.example.com'),
+    'stack/production.yaml': file('192.0.2.2', 'shop.example.com'),
+  });
+  assert.deepEqual((await doctorOf(target)).findings, []);
+  // Without a file for one of them, or with a file for one that is not declared, it fails.
+  write(target, { 'stack/qa.yaml': file('192.0.2.3', 'qa.shop.example.com') });
+  assert.deepEqual((await doctorOf(target)).findings.length, 1);
 });
 
 test('a stateful stack whose app carries the migration passes the doctor as born', async () => {
