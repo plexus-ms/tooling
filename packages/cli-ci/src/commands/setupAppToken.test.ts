@@ -1,5 +1,6 @@
 // plx-ci setup in a job that pushes to its own repo as the tenant's GitHub App: the job that commits the changeset a
-// bump owes (`changeset`) and the job that takes a version (`update`). The App's token is minted for the job's repo
+// bump owes (`changeset`), the job that takes a version (`update`) and the one that promotes an environment
+// (`promote`), whose push of the environment's branch must start the pipeline there. The App's token is minted for the job's repo
 // with the permissions the job needs, from the App's credentials on the forge, or without them from the vault.
 import assert from 'node:assert/strict';
 import { createVerify, generateKeyPairSync } from 'node:crypto';
@@ -15,6 +16,23 @@ const APP = generateKeyPairSync('rsa', {
 const CLIENT_ID = 'Iv23acmeclientid';
 /** The App's credentials as the forge hands them to the step: the variable GH_CLIENT_ID and the secret GH_PRIVATE_KEY. */
 const FORGE_APP = { GH_CLIENT_ID: CLIENT_ID, GH_PRIVATE_KEY: APP.privateKey };
+
+/**
+ * `plx-ci setup <job>` as the forge starts it: a promote job names its environment and follows a run of the head of
+ * its source (setupPromote.test.ts), whatever else is in `env`.
+ */
+const jobOf = (job: string, options: Parameters<typeof runJob>[1] = {}) =>
+  job === 'promote'
+    ? runJob([job, 'staging'], {
+        ...options,
+        marker: '---\nenvironments:\n  staging:\n    promotes_from: main\n---\n',
+        origin: { main: 1 },
+        env: (commits) => ({
+          ...(typeof options.env === 'function' ? options.env(commits) : options.env),
+          FOLLOWED_COMMIT: commits.main?.at(-1) ?? '',
+        }),
+      })
+    : runJob([job], options);
 
 /** A curl call's request: its method, URL, JWT and data. */
 const requestOf = (input = '') => ({
@@ -38,9 +56,11 @@ const masksFirst = (log: string): string[] => {
 for (const [job, permissions] of [
   ['changeset', { contents: 'write' }],
   ['update', { contents: 'write', pull_requests: 'write', workflows: 'write' }],
+  // A fast-forward that brings a changed workflow file onto the environment's branch needs workflows.
+  ['promote', { contents: 'write', workflows: 'write' }],
 ] as const) {
   test(`${job === 'update' ? 'an' : 'a'} ${job} job is handed a token of the tenant’s App for its own repo, with ${Object.keys(permissions).join(', ')} write, from the forge’s credentials`, () => {
-    const run = runJob([job], { env: FORGE_APP });
+    const run = jobOf(job, { env: FORGE_APP });
     assert.equal(run.status, 0, run.log);
     assert.deepEqual(run.output, { 'app-token': 'ghs_web' });
     assert.ok(masksFirst(run.log).includes('::add-mask::ghs_web'), run.log);
@@ -146,9 +166,9 @@ test('a job on a runner without op installs it to read the App’s credentials f
   );
 });
 
-for (const job of ['changeset', 'update'] as const)
+for (const job of ['changeset', 'update', 'promote'] as const)
   test(`${job}: a job with neither the forge’s credentials nor the vault’s fails in one line that names both ways, and reads nothing`, () => {
-    const run = runJob([job], { vault: VAULT });
+    const run = jobOf(job, { vault: VAULT });
     assert.equal(run.status, 1, run.log);
     assert.deepEqual(run.calls, []);
     const lines = run.log.trim().split('\n');

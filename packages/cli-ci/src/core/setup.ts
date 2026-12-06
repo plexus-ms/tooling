@@ -4,12 +4,18 @@ import { appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   type Context,
+  DRY_RUN_VARIABLE,
+  declarationRefusal,
+  describeBranches,
   detailOf,
-  ENVIRONMENT_BRANCHES,
   environmentOf,
+  environmentRefusal,
   orAbsent,
   type Plan,
+  readDeclaredEnvironments,
+  remoteRefs,
   run,
+  UsageError,
   write,
 } from '@plexus-ms/lib';
 import { need, ownerOf } from '../commands/shared.ts';
@@ -17,19 +23,23 @@ import { ghOf } from './gh.ts';
 import { opOf } from './op.ts';
 import { mask, type Vault, vaultAccess, vaultOf, withoutSecrets } from './vault.ts';
 
-export const JOBS = ['repo', 'deploy', 'changeset', 'update'] as const;
+export const JOBS = ['repo', 'deploy', 'changeset', 'update', 'promote'] as const;
 export type Job = (typeof JOBS)[number];
 
 /**
  * The jobs that push to their own repo as the tenant's GitHub App, and the
  * permissions of the App's token each is handed: the changeset job commits to
- * the update bot's branch, and the update job pushes a branch that may change
- * a workflow file and opens its pull request. Named as GitHub's API names them
- * (GitHub's docs, "Create an installation access token for an app").
+ * the update bot's branch, the update job pushes a branch that may change
+ * a workflow file and opens its pull request, and the promote job
+ * fast-forwards an environment's branch, which may bring a changed workflow
+ * file onto it (commands/setup.ts says why that asks for workflows write).
+ * Named as GitHub's API names them (GitHub's docs, "Create an installation
+ * access token for an app").
  */
 const PUSHES: Partial<Record<Job, Record<string, string>>> = {
   changeset: { contents: 'write' },
   update: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+  promote: { contents: 'write', workflows: 'write' },
 };
 
 /**
@@ -54,7 +64,12 @@ export interface SetupOptions {
   privatePackages?: boolean;
   /** What the repo's publish puts into a registry; a repo job's, `images` unless named. */
   publishes?: Publishes;
+  /** The environment a promote job promotes. */
+  environment?: string;
 }
+
+/** The commit of the run a promote job follows, which the workflow hands the step (`github.event.workflow_run.head_sha`). */
+const FOLLOWED_COMMIT = 'FOLLOWED_COMMIT';
 
 /** The forge's registries, which the job's own token logs in to. */
 const IMAGE_REGISTRY = 'ghcr.io';
@@ -70,18 +85,22 @@ const NETBIRD_VERSION = '0.82.0';
 const cacheHostOf = (env: NodeJS.ProcessEnv): string | undefined => env.PLX_TURBO_CACHE_HOST?.trim() || undefined;
 
 /**
- * A run of the workflow on_push, which a person can start on any branch, on a
- * branch that deploys nowhere would build and push images and only then fail
- * in the deploy: it fails here, before anything is read, built or pushed. The
- * workflow is told by its name, which the forge hands every step.
+ * A run on a branch that deploys nowhere, or on a tag, as a run started by
+ * hand can be, fails here, before anything is read, built or pushed: a deploy
+ * job in whatever workflow mounts it, and a repo job publishing images in the
+ * workflow on_push, which would build and push them and only then fail in the
+ * deploy. The workflow is told by its name, which the forge hands every step;
+ * a step that names none runs in no workflow and is not refused.
  */
-function refuseOnPushWithoutEnvironment(env: NodeJS.ProcessEnv): void {
-  if (env.GITHUB_WORKFLOW !== 'on_push') return;
+async function refuseOffEnvironment(ctx: Context, env: NodeJS.ProcessEnv, deploys: boolean): Promise<void> {
+  const workflow = env.GITHUB_WORKFLOW;
+  if (!workflow || (!deploys && workflow !== 'on_push')) return;
   const ref = env.GITHUB_REF_NAME ?? '';
   const tag = env.GITHUB_REF_TYPE === 'tag';
-  if (!tag && environmentOf(env.GITHUB_EVENT_NAME ?? '', ref)) return;
+  const declared = await readDeclaredEnvironments(ctx, '.');
+  if (!tag && environmentOf(declared, env.GITHUB_EVENT_NAME ?? '', ref)) return;
   throw new Error(
-    `on_push on ${tag ? 'tag ' : ''}${ref} deploys nowhere: only the branches ${Object.keys(ENVIRONMENT_BRANCHES).join(' and ')} deploy; run on_push there`,
+    `${workflow} on ${tag ? 'tag ' : ''}${ref} deploys nowhere: ${declarationRefusal(declared) ?? `this repo deploys from ${describeBranches(declared, 'and')}; run ${workflow} there`}`,
   );
 }
 
@@ -140,10 +159,40 @@ async function vaultFor(
   return undefined;
 }
 
+/**
+ * Whether a promote job promotes: the commit of the run it follows is the head of the environment's source on the
+ * remote, which is read here and which `plx promote` reads again later (the window between the two is the header's of
+ * commands/setup.ts). Where the source has moved on, one line says that the newer commit's own run promotes. A step
+ * handed no commit, an environment the repo does not declare, a declaration that is invalid and a source that is not on
+ * the remote fail the job, so that nothing is promoted on a decision that could not be made.
+ */
+async function followsHead(ctx: Context, env: NodeJS.ProcessEnv, name: string): Promise<boolean> {
+  const followed = need(FOLLOWED_COMMIT, env);
+  if (!/^[0-9a-f]{40}$/.test(followed))
+    throw new UsageError(
+      `${FOLLOWED_COMMIT} is ${JSON.stringify(followed)}, not a full commit SHA of 40 hexadecimal characters`,
+    );
+  const declared = await readDeclaredEnvironments(ctx, '.');
+  const refusal = environmentRefusal(declared, name);
+  if (refusal) throw new Error(refusal);
+  const { source, branch } = declared.environments.find((e) => e.name === name) ?? { source: '', branch: '' };
+  const ref = `refs/heads/${source}`;
+  const head = (await remoteRefs(ctx, '.', [ref])).get(ref);
+  if (!head) throw new Error(`${source}, the source of ${branch}, is not on the remote: nothing to promote`);
+  if (head === followed) return true;
+  const line = `${source} is at ${head.slice(0, 7)}, not at ${followed.slice(0, 7)}, the commit of the run this job follows: nothing is promoted here, the run of the newer commit promotes`;
+  // On the forge a notice, which the run's summary shows; elsewhere a plain line.
+  if (env.GITHUB_ACTIONS === 'true') ctx.io.stdout.write(`::notice::${line}\n`);
+  else ctx.say(line);
+  return false;
+}
+
 export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  // Before anything is read from the vault or minted: a promote job that cannot tell fails with nothing in hand.
+  const promotes = options.job === 'promote' ? await followsHead(ctx, env, options.environment ?? '') : true;
   // The job repo of an app repo, whose publish pushes the apps' images.
   const images = options.job === 'repo' && (options.publishes ?? 'images') === 'images';
-  if (images || options.job === 'deploy') refuseOnPushWithoutEnvironment(env);
+  if (images || options.job === 'deploy') await refuseOffEnvironment(ctx, env, options.job === 'deploy');
   const repository = need('GITHUB_REPOSITORY', env);
   const owner = ownerOf(repository);
   const repo = repository.split('/')[1] ?? repository;
@@ -151,7 +200,9 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
   const temp = need('RUNNER_TEMP', env);
   const permissions = PUSHES[options.job];
   const outputs: Record<string, string> = {};
-  const variables: Record<string, string> = {};
+  // `plx promote` runs as a dry run where the followed commit is not the source's head: it fetches, says what it would
+  // push and pushes nothing, and the job ends green. The variable is plx's own (--dry-run).
+  const variables: Record<string, string> = promotes ? {} : { [DRY_RUN_VARIABLE]: 'true' };
   /** Directories later steps put first on their PATH. */
   const paths: string[] = [];
   const plan: Plan = [];

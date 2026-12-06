@@ -23,10 +23,10 @@
 # --limit that leaves out localhost, or --skip-tags always, makes
 # ansible-playbook run none of its tasks and exit 0 without a Result line.
 # Arguments for the connection, such as --ssh-common-args or --private-key,
-# apply. PLEXUS_TAG and PLEXUS_COMMIT_SHA are the caller's: it renders them
-# into the compose file it hands over, each app's image pinned by its digest in
-# place of ${PLEXUS_TAG} and the commit in place of ${PLEXUS_COMMIT_SHA}; the
-# playbook writes neither, and the compose file is otherwise handed over
+# apply. PLEXUS_TAG is the caller's: it renders it into the compose file it
+# hands over, each app's image pinned by its digest in place of ${PLEXUS_TAG};
+# the playbook writes no tag, and no version or commit reaches a container but
+# the ones its image carries; the compose file is otherwise handed over
 # uninterpolated, since the host interpolates it from .env.
 #
 # What it expects where it runs: the vault's CLI, op, with a session or a

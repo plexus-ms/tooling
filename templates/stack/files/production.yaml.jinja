@@ -1,9 +1,0 @@
-{%- set names = apps.split(',') | map('trim') | reject('equalto', '') | list -%}
-# Generated from plexus-ms/tooling, templates/stack, once: the environment `production` of this stack (PLX-Stack), its own from then on.
-# Replace `host` (`[user@]address[:port]`); list the values the compose file reads under `env` and each secret, an `op://` pointer, under `secrets`.
-host: host.example.com
-{%- if names %}
-hostname: {{ names[0] }}.example.com
-{%- endif %}
-env: {}
-secrets: {}

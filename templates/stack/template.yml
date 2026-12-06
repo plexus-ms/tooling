@@ -1,11 +1,15 @@
 # One stack (PLX-Stack), rendered at stack/ in a repo with one stack and at stacks/<stack>/ in a repo with several:
-# its compose file, its marker and the file of each environment the branches deploy today.
+# its compose file, its marker and the file of each environment the repo declares.
 # Its name is its directory's, or at stack/ the repo's, so no question asks it.
 name: stack
 
-# The enclosing repo's answer; whoever renders the stack passes it.
+# The enclosing repo's answer, and the environments its root marker declares as plx computes them for every render;
+# whoever renders the stack passes both, but the plx of an earlier version, which renders this one when a repo takes
+# it and hands it the answers alone: it renders as for a repo that declares none.
 reads:
   tenant:
+  declared_environments:
+    default: []
 
 questions:
   profile:
@@ -50,8 +54,11 @@ policies:
   # Every file is the stack's own from birth and never re-synced: the services of the compose file are the
   # person's, the marker's body is the stack's prose, its frontmatter is plx's, and an environment's file holds the
   # person's host, values and pointers. An update never adds an environment's file to a stack that was born without
-  # it: the files are birth-only.
+  # it, nor plx apply one for an environment declared after the stack's birth: the files are birth-only.
   PLEXUS.md.jinja: born-once
   compose.yaml.jinja: born-once
-  production.yaml.jinja: birth-only
-  staging.yaml.jinja: birth-only
+  "{{ _item.name }}.yaml.jinja": birth-only
+
+# One file for each environment the repo declares, at the stack's birth.
+each:
+  "{{ _item.name }}.yaml.jinja": declared_environments

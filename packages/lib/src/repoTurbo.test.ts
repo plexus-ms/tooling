@@ -16,7 +16,6 @@ const render = (answers: Record<string, unknown> = {}) => renderBundled(['repo-t
 
 const COMMON = [
   '.github/workflows/on_pr.yml',
-  '.github/workflows/on_push.yml',
   '.gitignore',
   'PLEXUS.md',
   'biome.json',
@@ -29,16 +28,21 @@ const COMMON = [
   'turbow',
 ];
 
-test('an app repo is rendered with its apps directory and its commit workflows', async () => {
+test('an app repo is rendered with its apps directory and its commit workflows, and on_push once it declares an environment', async () => {
   const result = await render();
   assert.deepEqual(result.errors, []);
   assert.deepEqual(pathsOf(result), [...COMMON, '.github/workflows/on_commit.yml', 'apps/.gitkeep'].sort());
+  const declared = await render({ environments: { live: { promotes_from: 'main' } } });
+  assert.deepEqual(
+    pathsOf(declared),
+    [...COMMON, '.github/workflows/on_commit.yml', '.github/workflows/on_push.yml', 'apps/.gitkeep'].sort(),
+  );
 });
 
 test('a package repo has changesets instead of apps and the commit workflows', async () => {
   const result = await render({ publishes_packages: true });
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(pathsOf(result), [...COMMON, '.changeset/config.json'].sort());
+  assert.deepEqual(pathsOf(result), [...COMMON, '.changeset/config.json', '.github/workflows/on_push.yml'].sort());
 });
 
 test('no repo, in any shape, holds a housekeeping workflow or anything of the registry pair and its question', async () => {
@@ -68,6 +72,7 @@ test('the answers of a plain app repo are the questions’ defaults', async () =
     ci_service_account: true,
     postgres: '',
     turbo_cache_host: '',
+    environments: {},
   });
 });
 
@@ -167,7 +172,7 @@ test('a new repo is born with git, mise and the two exact toolchain pins', async
   assert.deepEqual(
     (await render()).birth.map((b) => b.command),
     [
-      ['git', 'init'],
+      ['git', 'init', '--initial-branch=main'],
       ['mise', 'trust'],
       ['mise', 'install'],
       ['mise', 'exec', '--', 'npx', 'corepack', 'use', 'pnpm@12'],
@@ -176,9 +181,10 @@ test('a new repo is born with git, mise and the two exact toolchain pins', async
   );
 });
 
-test('the repo pins no Python or uv, which nothing in it needs', async () => {
-  const mise = textOf(await render(), 'mise.toml');
-  assert.deepEqual(toolsOf(mise), ['node', 'hk', '"npm:@plexus-ms/cli"', '"npm:@plexus-ms/cli-ci"']);
+test('the repo pins no Python or uv, which nothing in it needs; an app repo pins crane, which its image step runs', async () => {
+  const pins = ['node', 'hk', '"npm:@plexus-ms/cli"', '"npm:@plexus-ms/cli-ci"'];
+  assert.deepEqual(toolsOf(textOf(await render(), 'mise.toml')), [...pins, 'crane']);
+  assert.deepEqual(toolsOf(textOf(await render({ publishes_packages: true }), 'mise.toml')), pins);
 });
 
 test('the marker says the version is its own, and the pin follows it', async () => {
@@ -234,6 +240,15 @@ test('a repo has the six verbs as root tasks, each taking an optional name, and 
       assert.match(taskOf(mise, verb), /^usage = .*\[name\]/m, verb);
     }
     assert.ok(!tasks.includes('verify'), 'no verify task');
+  }
+});
+
+test('a repo renders no task for deploy, promote or release: they are commands of plx', async () => {
+  for (const answers of SHAPES) {
+    const mise = textOf(await render(answers), 'mise.toml');
+    for (const task of ['deploy', 'promote', 'release'])
+      assert.ok(!tasksOf(mise).includes(task), `${task} ${JSON.stringify(answers)}`);
+    assert.doesNotMatch(mise, /git push origin/);
   }
 });
 

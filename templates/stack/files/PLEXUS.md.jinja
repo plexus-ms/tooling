@@ -4,7 +4,7 @@
 - Born with no app of the repo, its compose file holds `services: {}`, which `plx doctor` reports until the services of the software it runs are written.
 {%- endif %}
 - An app joins it by a service whose image is `<registry>/<owner>/<app>:${PLEXUS_TAG:?set by the deploy}`, which loads `.env` and `.env.secret` (optional) and declares a healthcheck; one service of the stack publishes `PLEXUS_LOOPBACK_PORT`.
-- Each environment is a file beside the compose file, named after it: `production.yaml` and `staging.yaml` are born with the stack, and a further environment is a further file.
+- Each environment is a file beside the compose file, named after it, `<environment>.yaml`: one for each environment the root marker declares is born with the stack, and an environment declared later gets its file written by hand, as `plx doctor` asks where no stack has one.
   Its `host` is where it deploys, `[user@]address[:port]`, and replacing the placeholder is the first thing to do; its `hostname` is the public name the proxy serves, which the service that publishes the loopback port needs.
   Its `env` holds the plain values the compose file reads, and its `secrets` the same kind of names as `op://` pointers, which the deploy resolves; every environment lists the same names.
 - A second stack in the repo moves `stack/` to `stacks/<repo>/` and is created beside it with `plx new stacks/<stack> stack -a apps=<app>`.

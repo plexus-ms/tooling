@@ -170,8 +170,6 @@ function fakes(root: string, tools: ('docker' | 'ansible-playbook')[] = ['docker
 const SHOP_COMPOSE = `services:
   web:
     image: ghcr.io/acme/shop:\${PLEXUS_TAG:?set by the deploy}
-    environment:
-      RELEASE: \${PLEXUS_TAG}
     labels:
       plexus.tenant: acme
   migrate:
@@ -203,11 +201,14 @@ interface Fixture {
  * A checkout with the apps shop and admin and the stacks shop, admin and docs, which has no app; a file for staging
  * in each, shop and admin on one host, docs on another as a user of its own and on its own port.
  */
+/** The declaration of one environment, staging, as a root marker's frontmatter holds it. */
+const STAGING = 'environments:\n  staging:\n    promotes_from: main\n';
+
 function fixture(prefix = 'case-'): Fixture {
   const root = mkdtempSync(join(scratch, prefix));
   const repo = join(root, 'repo');
   put(repo, {
-    'PLEXUS.md': '---\nrepo: shop\n---\n',
+    'PLEXUS.md': '---\nrepo: shop\nenvironments:\n  staging:\n    promotes_from: main\n---\n',
     'apps/shop/Dockerfile': 'FROM scratch\n',
     'apps/admin/Dockerfile': 'FROM scratch\n',
     ...stack('shop', SHOP_COMPOSE),
@@ -278,16 +279,15 @@ const summary = (err: string): string[] => {
   return lines.slice(from);
 };
 
-test('plx deploy renders each stack with every app image pinned by the digest its commit resolves to, and the commit for PLEXUS_TAG', async () => {
+test('plx deploy renders each stack with every app image pinned by the digest its commit resolves to, and the commit nowhere', async () => {
   const f = fixture();
   await plx(staging(f), f.fake);
   assert.equal(
     readFileSync(join(f.fake, 'shop-staging.yaml'), 'utf8'),
-    SHOP_COMPOSE.replaceAll(
-      'ghcr.io/acme/shop:${PLEXUS_TAG:?set by the deploy}',
-      `ghcr.io/acme/shop@${SHOP_DIGEST}`,
-    ).replace('RELEASE: ${PLEXUS_TAG}', `RELEASE: "${SHA}"`),
+    SHOP_COMPOSE.replaceAll('ghcr.io/acme/shop:${PLEXUS_TAG:?set by the deploy}', `ghcr.io/acme/shop@${SHOP_DIGEST}`),
   );
+  for (const name of ['shop', 'admin', 'docs'])
+    assert.doesNotMatch(readFileSync(join(f.fake, `${name}-staging.yaml`), 'utf8'), new RegExp(SHA), name);
   assert.equal(
     readFileSync(join(f.fake, 'admin-staging.yaml'), 'utf8'),
     `services:\n  web:\n    image: "ghcr.io/acme/admin@${ADMIN_DIGEST}"\n`,
@@ -419,7 +419,7 @@ test('a repo whose stacks have zero apps deploys the same way: no image is resol
   const f = fixture();
   const ops = join(f.root, 'operations');
   put(ops, {
-    'PLEXUS.md': '---\ntemplates: [repo-operations]\n---\n',
+    'PLEXUS.md': '---\ntemplates: [repo-operations]\nenvironments:\n  staging:\n    promotes_from: main\n---\n',
     ...stack('docs', DOCS_COMPOSE),
     ...stack('wiki', DOCS_COMPOSE),
     ...environment('docs', 'staging', 'b.example.com'),
@@ -430,17 +430,79 @@ test('a repo whose stacks have zero apps deploys the same way: no image is resol
   assert.equal(existsSync(join(f.fake, 'docker.log')), false);
 });
 
-test('without --environment the environment follows the branch; where it follows none, the verb says so', async () => {
+test('without --environment the environment follows the declared branch; where it follows none, the verb says so and names the branches', async () => {
   const f = fixture();
   const args = ['deploy', '--commit', SHA, '-C', f.repo];
   await assert.rejects(
     plx(args, f.fake, { GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF_NAME: '3/merge' }),
     UsageError,
   );
+  for (const ref of ['main', 'develop', 'env/preview'])
+    await assert.rejects(
+      plx(args, f.fake, { GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: ref }),
+      (e: unknown) => e instanceof UsageError && e.message.includes('run on a push to env/staging'),
+      ref,
+    );
   assert.deepEqual(runs(f.fake), []);
-  const err = await plx(args, f.fake, { GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'develop' });
+  const err = await plx(args, f.fake, { GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'env/staging' });
   assert.equal(runs(f.fake).length, 3);
   assert.equal(summary(err).length, 3);
+});
+
+test('a repo that declares no environment deploys from no branch, and a declaration that is invalid is refused with its reason', async () => {
+  const f = fixture();
+  const args = ['deploy', '--commit', SHA, '-C', f.repo];
+  put(f.repo, { 'PLEXUS.md': '---\nrepo: shop\n---\n' });
+  await assert.rejects(
+    plx(args, f.fake, { GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'env/staging' }),
+    (e: unknown) =>
+      e instanceof UsageError &&
+      e.message.includes('the repo declares no environment; declare one under `environments` in the root marker'),
+  );
+  put(f.repo, { 'PLEXUS.md': '---\nrepo: shop\nenvironments:\n  staging:\n    promotes_from: develop\n---\n' });
+  await assert.rejects(
+    plx(args, f.fake, { GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'env/staging' }),
+    (e: unknown) =>
+      e instanceof UsageError &&
+      e.message.includes('are invalid: `staging`: `promotes_from` names `develop`') &&
+      !e.message.includes('run on a push'),
+  );
+  assert.deepEqual(runs(f.fake), []);
+});
+
+test('--environment names a declared environment: any other name is refused before anything is read, and so is every name where the repo declares none or its declaration is invalid', async () => {
+  const f = fixture();
+  const args = (name: string) => ['deploy', '-e', name, '--commit', SHA, '-C', f.repo];
+  put(f.repo, { 'stack/qa.yaml': 'host: a.example.com\n' });
+  for (const name of ['production', 'qa', 'main'])
+    await assert.rejects(
+      plx(args(name), f.fake),
+      (e: unknown) =>
+        e instanceof UsageError &&
+        e.message.includes(`--environment ${name}: the repo declares no environment \`${name}\`; it declares staging`),
+      name,
+    );
+  // Also where the run stands on a declared branch: the name given is what is deployed, and it is refused.
+  await assert.rejects(
+    plx(args('production'), f.fake, { GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'env/staging' }),
+    UsageError,
+  );
+  for (const marker of [
+    '---\nrepo: shop\n---\n',
+    '---\nrepo: shop\nenvironments:\n  staging:\n    promotes_from: develop\n---\n',
+  ]) {
+    put(f.repo, { 'PLEXUS.md': marker });
+    await assert.rejects(
+      plx(args('staging'), f.fake),
+      (e: unknown) =>
+        e instanceof UsageError &&
+        e.message.startsWith('--environment staging: ') &&
+        /declares no environment; declare one|are invalid/.test(e.message),
+      marker,
+    );
+  }
+  assert.deepEqual(runs(f.fake), []);
+  assert.equal(existsSync(join(f.fake, 'docker.log')), false);
 });
 
 /** `plx` as its own process, which ends as a command line does: its exit code and what it wrote to stderr. */
@@ -514,7 +576,7 @@ test('an image the registry refuses to an anonymous client names the login it ne
 test('a checkout without a stack is refused, for there is nothing to deploy; a compose file inside an app is named as the old layout', async () => {
   const f = fixture();
   const bare = join(f.root, 'bare');
-  put(bare, { 'PLEXUS.md': '---\nrepo: shop\n---\n' });
+  put(bare, { 'PLEXUS.md': `---\nrepo: shop\n${STAGING}---\n` });
   const args = ['deploy', '-e', 'staging', '-C', bare];
   await assert.rejects(
     plx(args, f.fake),
@@ -539,6 +601,7 @@ test('a checkout without a stack is refused, for there is nothing to deploy; a c
 
 test('where no stack has a file for the environment, each is named, and the run fails, for nothing was deployed; it needs no Ansible', async () => {
   const f = fixture();
+  put(f.repo, { 'PLEXUS.md': `---\nrepo: shop\n${STAGING}  production:\n    promotes_from: staging\n---\n` });
   const noAnsible = fakes(join(f.root, 'no-ansible'), ['docker']);
   const err = await plx(
     staging(f).map((a) => (a === 'staging' ? 'production' : a)),
@@ -636,61 +699,131 @@ test('in the human mode plx deploy prints no result on stdout, and with --json t
   );
 });
 
-test('a commit that YAML would read as a number goes in quoted, for PLEXUS_TAG as for PLEXUS_COMMIT_SHA', async () => {
-  const f = fixture();
-  const ops = join(f.root, 'operations');
-  const numeric = `1234e5${'6'.repeat(34)}`;
-  put(ops, {
-    ...stack(
-      'docs',
-      `services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      RELEASE: \${PLEXUS_TAG}\n      COMMIT: \${PLEXUS_COMMIT_SHA:-}\n`,
-    ),
-    ...stack('wiki', DOCS_COMPOSE),
-    ...environment('docs', 'staging', 'b.example.com'),
-  });
-  await plx(['deploy', '-e', 'staging', '--commit', numeric, '-C', ops], f.fake);
-  assert.equal(
-    readFileSync(join(f.fake, 'docs-staging.yaml'), 'utf8'),
-    `services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      RELEASE: "${numeric}"\n      COMMIT: "${numeric}"\n`,
-  );
-});
-
-test('only the image of a service that runs an app is pinned: a literal pin that starts the same stays as written, and $$ keeps both variables literal', async () => {
+test('only the image of a service that runs an app is pinned: a literal pin that starts the same stays as written, and $$ keeps the variable literal', async () => {
   const f = fixture();
   const compose = `services:
   web:
     image: ghcr.io/acme/shop:\${PLEXUS_TAG}   # the app
   debug:
-    image: 'ghcr.io/acme/shop:\${PLEXUS_TAG}-debug'
+    image: 'ghcr.io/acme/shop:1.0-debug'
     environment:
       TAG: $\${PLEXUS_TAG}
-      COMMIT: $\${PLEXUS_COMMIT_SHA}
 `;
   put(f.repo, stack('shop', compose));
   await plx(staging(f), f.fake);
   assert.equal(
     readFileSync(join(f.fake, 'shop-staging.yaml'), 'utf8'),
-    compose
-      .replace('image: ghcr.io/acme/shop:${PLEXUS_TAG}   #', `image: ghcr.io/acme/shop@${SHOP_DIGEST}   #`)
-      .replace("'ghcr.io/acme/shop:${PLEXUS_TAG}-debug'", `'ghcr.io/acme/shop:${SHA}-debug'`),
+    compose.replace('image: ghcr.io/acme/shop:${PLEXUS_TAG}   #', `image: ghcr.io/acme/shop@${SHOP_DIGEST}   #`),
   );
+});
+
+for (const [how, name, value] of [
+  ['PLEXUS_COMMIT_SHA bare', 'PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA}'],
+  ['PLEXUS_COMMIT_SHA with a default', 'PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA:-}'],
+  ['PLEXUS_COMMIT_SHA with an alternative', 'PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA:+x}'],
+  ['PLEXUS_COMMIT_SHA without braces', 'PLEXUS_COMMIT_SHA', '$PLEXUS_COMMIT_SHA'],
+  ['PLEXUS_COMMIT_SHA nested in a default', 'PLEXUS_COMMIT_SHA', '${OTHER:-${PLEXUS_COMMIT_SHA}}'],
+  ['PLEXUS_BUILD_COMMIT_HASH with a default', 'PLEXUS_BUILD_COMMIT_HASH', '${PLEXUS_BUILD_COMMIT_HASH:-}'],
+  ['PLEXUS_TYPO', 'PLEXUS_TYPO', '${PLEXUS_TYPO}'],
+])
+  test(`a compose file that interpolates ${how} refuses the run before any registry or host is reached, for a stack with an app and for one without, beside clean stacks`, async () => {
+    for (const [stackName, compose] of [
+      [
+        'shop',
+        `services:\n  web:\n    image: ghcr.io/acme/shop:\${PLEXUS_TAG}\n    environment:\n      COMMIT: ${value}\n`,
+      ],
+      ['docs', `services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      COMMIT: ${value}\n`],
+    ] as const) {
+      const f = fixture();
+      put(f.repo, stack(stackName, compose));
+      await assert.rejects(
+        plx(staging(f), f.fake),
+        (e: unknown) =>
+          e instanceof Error &&
+          e.message.includes(`${stackName}: compose.yaml interpolates \`${name}\``) &&
+          e.message.includes('can interpolate only the names under `PLEXUS_` that the platform provides to it') &&
+          e.message.includes("from its container's own environment") &&
+          /no stack was deployed/.test(e.message),
+      );
+      assert.equal(existsSync(join(f.fake, 'ansible.log')), false, `${stackName}: no playbook ran`);
+      assert.equal(existsSync(join(f.fake, 'docker.log')), false, `${stackName}: no registry was read`);
+    }
+  });
+
+for (const [how, name, value] of [
+  ['in an environment value', 'shop', '      COMMIT: ${PLEXUS_TAG}\n'],
+  ['with a default', 'shop', '      COMMIT: ${PLEXUS_TAG:-x}\n'],
+  ['nested in another default', 'shop', '      COMMIT: ${OTHER:-${PLEXUS_TAG}}\n'],
+])
+  test(`PLEXUS_TAG ${how} refuses the run before any registry or host is reached: the commit of a deploy reaches no container`, async () => {
+    const f = fixture();
+    put(
+      f.repo,
+      stack(name, `services:\n  web:\n    image: ghcr.io/acme/shop:\${PLEXUS_TAG}\n    environment:\n${value}`),
+    );
+    await assert.rejects(
+      plx(staging(f), f.fake),
+      (e: unknown) =>
+        e instanceof Error &&
+        e.message.includes(
+          `${name}: compose.yaml interpolates \`PLEXUS_TAG\` anywhere but at the end of a service's \`image\`, with nothing after it and no default: the commit of a deploy reaches no container`,
+        ) &&
+        e.message.includes("from its container's own environment") &&
+        /no stack was deployed/.test(e.message),
+    );
+    assert.equal(existsSync(join(f.fake, 'ansible.log')), false, 'no playbook ran');
+    assert.equal(existsSync(join(f.fake, 'docker.log')), false, 'no registry was read');
+  });
+
+test('PLEXUS_TAG in the image of a service that runs no app refuses the run as well, whatever follows it', async () => {
+  const f = fixture();
+  put(f.repo, stack('docs', 'services:\n  web:\n    image: docker.io/acme/docs:${PLEXUS_TAG}-debug\n'));
+  await assert.rejects(
+    plx(staging(f), f.fake),
+    (e: unknown) =>
+      e instanceof Error &&
+      e.message.includes(
+        "docs: compose.yaml interpolates `PLEXUS_TAG` anywhere but at the end of a service's `image`, with nothing after it and no default",
+      ),
+  );
+  assert.equal(existsSync(join(f.fake, 'docker.log')), false, 'no registry was read');
+});
+
+test('a stack without the environment file is not read for what it interpolates: the stacks with it are deployed', async () => {
+  const f = fixture();
+  put(f.repo, {
+    ...stack(
+      'wiki',
+      'services:\n  web:\n    image: docker.io/acme/wiki:1\n    environment:\n      COMMIT: ${PLEXUS_COMMIT_SHA}\n',
+    ),
+  });
+  const err = await plx(staging(f), f.fake);
+  assert.match(err, /- wiki-staging: no staging\.yaml; not deployed/);
+  assert.match(err, /✓ shop-staging: deployed/);
+});
+
+test('an escaped $${PLEXUS_COMMIT_SHA} is no interpolation: the run goes on and the rendered file keeps it as written', async () => {
+  const f = fixture();
+  const compose =
+    'services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      COMMIT: $${PLEXUS_COMMIT_SHA}\n';
+  put(f.repo, stack('docs', compose));
+  await plx(staging(f), f.fake);
+  assert.equal(readFileSync(join(f.fake, 'docs-staging.yaml'), 'utf8'), compose);
 });
 
 // --- what refuses a run before any host is reached ------------------------------------------------
 
-for (const [how, compose, where] of [
+for (const [how, compose] of [
   [
     'through a merge key',
     'x-base: &base\n  image: ghcr.io/acme/shop:${PLEXUS_TAG}\nservices:\n  web:\n    <<: *base\n',
-    'its image comes through the merge key `<<: *base`',
   ],
   [
     'as an alias of the whole service',
     'x-web: &web\n  image: ghcr.io/acme/shop:${PLEXUS_TAG}\nservices:\n  web: *web\n',
-    'the service is the alias `*web`',
   ],
 ])
-  test(`an app's image a service takes ${how} is not pinned by its digest, so the run is refused, naming the stack, the service and where the image comes from`, async () => {
+  test(`an app's image a service takes ${how} is refused, since PLEXUS_TAG stands outside the image of a service`, async () => {
     const f = fixture();
     put(f.repo, stack('shop', compose));
     await assert.rejects(
@@ -698,14 +831,28 @@ for (const [how, compose, where] of [
       (e: unknown) =>
         e instanceof Error &&
         e.message.includes(
-          `shop: the service \`web\` would run \`ghcr.io/acme/shop:${SHA}\`, not an image pinned by its digest`,
+          "shop: compose.yaml interpolates `PLEXUS_TAG` anywhere but at the end of a service's `image`, with nothing after it and no default",
         ) &&
-        e.message.includes(where) &&
-        e.message.includes('write the image in the service itself') &&
         /no stack was deployed/.test(e.message),
     );
     assert.equal(existsSync(join(f.fake, 'ansible.log')), false, 'no playbook ran');
+    assert.equal(existsSync(join(f.fake, 'docker.log')), false, 'no registry was read');
   });
+
+test("an app's image that a service takes through a merge key from a service of the file is pinned with it", async () => {
+  const f = fixture();
+  put(
+    f.repo,
+    stack(
+      'shop',
+      'services:\n  base: &base\n    image: ghcr.io/acme/shop:${PLEXUS_TAG}\n  web:\n    <<: *base\n    command: [run]\n',
+    ),
+  );
+  await plx(staging(f), f.fake);
+  const text = readFileSync(join(f.fake, 'shop-staging.yaml'), 'utf8');
+  assert.doesNotMatch(text, /PLEXUS_TAG/);
+  assert.match(text, new RegExp(`image: ghcr.io/acme/shop@${SHOP_DIGEST}`));
+});
 
 test('an app image that does not resolve refuses the whole run before any host is reached, naming the image and the stack', async () => {
   const f = fixture();
@@ -725,7 +872,7 @@ test('a repo whose stack/ its root marker does not name is refused, naming the k
   const f = fixture();
   const one = join(f.root, 'one');
   put(one, {
-    'PLEXUS.md': '---\ntemplates: [repo-turbo]\n---\n',
+    'PLEXUS.md': `---\ntemplates: [repo-turbo]\n${STAGING}---\n`,
     'apps/shop/Dockerfile': 'FROM scratch\n',
     'stack/PLEXUS.md': '---\nprofile: stateless\n---\n',
     'stack/compose.yaml': SHOP_COMPOSE,
@@ -740,7 +887,7 @@ test('a repo whose stack/ its root marker does not name is refused, naming the k
       !/frontmatter/.test(e.message),
   );
   assert.equal(existsSync(join(f.fake, 'ansible.log')), false);
-  put(one, { 'PLEXUS.md': '---\ntemplates: [repo-turbo]\nrepo: shop\n---\n' });
+  put(one, { 'PLEXUS.md': `---\ntemplates: [repo-turbo]\nrepo: shop\n${STAGING}---\n` });
   const err = await plx(args, f.fake);
   assert.deepEqual(summary(err), ['✓ shop-staging: deployed']);
 });
@@ -763,6 +910,7 @@ test('a repo whose stacks the loader finds a problem with is refused with every 
 function operations(f: Fixture): string[] {
   const ops = join(f.root, 'operations');
   put(ops, {
+    'PLEXUS.md': `---\n${STAGING}---\n`,
     ...stack('docs', DOCS_COMPOSE),
     ...stack('wiki', DOCS_COMPOSE),
     ...environment('docs', 'staging', 'b.example.com'),
@@ -1032,7 +1180,7 @@ test('against this machine’s Docker daemon: deployed, unchanged, one service r
 
     const repo = join(root, 'repo');
     put(repo, {
-      'PLEXUS.md': '---\nrepo: shop\n---\n',
+      'PLEXUS.md': `---\nrepo: shop\n${STAGING}---\n`,
       'apps/shop/Dockerfile': 'FROM busybox:1.37\n',
       'apps/admin/Dockerfile': 'FROM busybox:1.37\n',
       [`stacks/${run}-shop/compose.yaml`]: `services:
@@ -1040,8 +1188,6 @@ test('against this machine’s Docker daemon: deployed, unchanged, one service r
     image: ${registry}/${run}/shop:\${PLEXUS_TAG:?set by the deploy}
     init: true
     command: ["sleep", "3600"]
-    environment:
-      RELEASE: \${PLEXUS_TAG}
     healthcheck:
       test: ["CMD-SHELL", "grep -qx good /state"]
       interval: 1s
@@ -1095,7 +1241,11 @@ test('against this machine’s Docker daemon: deployed, unchanged, one service r
     assert.equal(process.exitCode, undefined);
     assert.equal(inspect('web', '{{.Config.Image}}'), shop1);
     assert.equal(inspect('worker', '{{.Config.Image}}'), admin);
-    assert.match(inspect('web', '{{json .Config.Env}}'), new RegExp(`"RELEASE=${commit(1)}"`));
+    assert.doesNotMatch(
+      inspect('web', '{{json .Config.Env}}'),
+      new RegExp(commit(1)),
+      'the commit reaches no container',
+    );
     const web = container('web');
     const worker = container('worker');
 

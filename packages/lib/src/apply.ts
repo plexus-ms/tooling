@@ -103,7 +103,7 @@ const AT_HEAD = 'at HEAD';
 const IN_TREE = 'in the working tree';
 
 /** The top of the repo that `dir` is inside; rejects, saying so, when it is inside none. */
-async function topOf(ctx: Context, dir: string): Promise<string> {
+export async function topOf(ctx: Context, dir: string): Promise<string> {
   try {
     return (await ctx.read('git', ['rev-parse', '--show-toplevel'], { cwd: dir })).trim();
   } catch {

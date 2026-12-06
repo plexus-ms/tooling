@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { REGULAR, readTree, render, type Tree as Template } from '@plexus-ms/cli-template';
 import { type Compose, type Mapping, parseCompose } from './compose.ts';
 import { Context } from './context.ts';
+import { declareEnvironments } from './declaredEnvironments.ts';
 import { type AppFacts, CHECKS, diagnose, examine, type Facts, type RepoFacts, type StackFacts } from './doctor.ts';
 import type { Environment } from './environments.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
@@ -319,6 +320,23 @@ const FAILING: Record<string, { unit: (deviations?: string[]) => Facts; problem:
         d,
       ),
     problem: /^compose\.yaml requires `MODE`, which staging\.yaml does not list under `env`$/,
+  },
+  'PLX-Stack/FileNamesDeclared': {
+    unit: (deviations = []) =>
+      repo({
+        stacks: stacksOf({ stacks: [loaded({ environments: [envFile('staging')] })] }),
+        marker: { declaration: { deviations, body: reasoned(deviations) } },
+      }),
+    problem:
+      /^stack\/staging\.yaml names the environment `staging`, which the root PLEXUS\.md does not declare under `environments`; it declares none$/,
+  },
+  'PLX-Stack/DeclaredHasFile': {
+    unit: (deviations = []) =>
+      repo({
+        declared: declareEnvironments({ staging: { promotes_from: 'main' } }),
+        marker: { declaration: { deviations, body: reasoned(deviations) } },
+      }),
+    problem: /^the environment `staging` is declared in the root PLEXUS\.md and no stack has a file `staging\.yaml`$/,
   },
   'PLX-Stack/SinglePort': {
     unit: onStack('stateless', {
@@ -1750,8 +1768,20 @@ async function webReport(change: (web: Tree) => void, tracked: string[] = []) {
   };
 }
 
+/** The root marker of the `web` repo, declaring each of `names` as an environment that promotes from main, written as a person would. */
+const declaring = (...names: string[]): string =>
+  `---\nrepo: web\nenvironments:\n${names.map((n) => `  ${n}:\n    promotes_from: main\n`).join('')}---\n\n- A repo.\n`;
+
+/**
+ * Files put into the stack's directory; the environment each `<name>.yaml` stands for is declared in the repo's root
+ * marker, so that what a test is about is not also an undeclared environment.
+ */
 const withStack = (web: Tree, files: Tree) => {
   web.stack = { ...(web.stack as Tree), ...files };
+  const names = Object.keys(files)
+    .filter((f) => /^[a-z]+\.yaml$/.test(f) && f !== 'compose.yaml')
+    .map((f) => f.slice(0, -'.yaml'.length));
+  if (names.length > 0) web['PLEXUS.md'] = declaring(...names);
 };
 const SITE_SERVICES = `    env_file: [{ path: .env, required: false }, { path: .env.secret, required: false }]
     labels: { plexus.tenant: t }
@@ -1869,6 +1899,150 @@ test('PLX-Stack/Stateful/Seed: the package.json of the app whose image migrate r
   assert.deepEqual(await seeded('{"scripts":{}}'), ['apps/site/package.json has no `seed` script']);
   assert.deepEqual(await seeded('not json'), ['apps/site/package.json is not JSON']);
   assert.deepEqual(await seeded(undefined), []);
+});
+
+// --- the declaration of the environments ----------------------------------------------
+
+/** The findings of the repo's own unit under one requirement, or of no requirement. */
+const declared = async (marker: string | undefined, files: Tree = {}, requirement?: string) => {
+  const { text } = await webReport((web) => {
+    if (marker !== undefined) web['PLEXUS.md'] = marker;
+    web.stack = { ...(web.stack as Tree), ...files };
+  });
+  return text('.', requirement);
+};
+const UNDECLARED = (file: string, name: string, rest: string) =>
+  `${file} names the environment \`${name}\`, which the root PLEXUS.md does not declare under \`environments\`${rest}`;
+
+test('a repo with stacks and no `environments` and no environment file deploys nothing and passes', async () => {
+  const { of } = await webReport(() => {});
+  assert.deepEqual(of('.'), []);
+});
+
+test('a repo without environments and without stacks passes', async () => {
+  const { of } = await webReport((web) => delete web.stack);
+  assert.deepEqual(
+    of('.').filter((f) => f.requirement?.startsWith('PLX-Stack/') && f.requirement !== 'PLX-Stack/AppInStack'),
+    [],
+  );
+});
+
+test('PLX-Stack/FileNamesDeclared: an environment file that no declaration names is a finding, with or without a declaration', async () => {
+  const file = { 'staging.yaml': STAGING };
+  assert.deepEqual(await declared(undefined, file, 'PLX-Stack/FileNamesDeclared'), [
+    UNDECLARED('stack/staging.yaml', 'staging', '; it declares none'),
+  ]);
+  assert.deepEqual(await declared(declaring('production'), file, 'PLX-Stack/FileNamesDeclared'), [
+    UNDECLARED('stack/staging.yaml', 'staging', '; it declares `production`'),
+  ]);
+  assert.deepEqual(await declared(declaring('staging'), file, 'PLX-Stack/FileNamesDeclared'), []);
+});
+
+test('PLX-Stack/FileNamesDeclared: each file of each stack is named by its own path', async () => {
+  const { text } = await webReport((web) => {
+    delete web.stack;
+    const good = { 'PLEXUS.md': '---\nprofile: stateless\n---\n', 'compose.yaml': compose(SITE_WEB) };
+    web.stacks = {
+      a: { ...good, 'staging.yaml': STAGING },
+      b: { ...good, 'staging.yaml': STAGING, 'qa.yaml': STAGING },
+    };
+    web['PLEXUS.md'] = declaring('staging');
+  });
+  assert.deepEqual(text('.', 'PLX-Stack/FileNamesDeclared'), [
+    UNDECLARED('stacks/b/qa.yaml', 'qa', '; it declares `staging`'),
+  ]);
+});
+
+test('PLX-Stack/DeclaredHasFile: a declared environment that no stack has a file for is a finding, one in any stack is enough', async () => {
+  assert.deepEqual(
+    await declared(declaring('staging', 'production'), { 'staging.yaml': STAGING }, 'PLX-Stack/DeclaredHasFile'),
+    ['the environment `production` is declared in the root PLEXUS.md and no stack has a file `production.yaml`'],
+  );
+  const { text } = await webReport((web) => {
+    delete web.stack;
+    const good = { 'PLEXUS.md': '---\nprofile: stateless\n---\n', 'compose.yaml': compose(SITE_WEB) };
+    web.stacks = { a: good, b: { ...good, 'staging.yaml': STAGING } };
+    web['PLEXUS.md'] = declaring('staging');
+  });
+  assert.deepEqual(text('.', 'PLX-Stack/DeclaredHasFile'), []);
+});
+
+test('PLX-Stack/DeclaredHasFile: a repo with no stack that declares an environment fails it', async () => {
+  const { text } = await webReport((web) => {
+    delete web.stack;
+    web['PLEXUS.md'] = declaring('staging');
+  });
+  assert.deepEqual(text('.', 'PLX-Stack/DeclaredHasFile'), [
+    'the environment `staging` is declared in the root PLEXUS.md and no stack has a file `staging.yaml`',
+  ]);
+});
+
+test('an invalid declaration is a finding of no requirement that gives the reason, and no deviation silences it', async () => {
+  const env = (body: string) => `---\nrepo: web\nenvironments:\n${body}---\n`;
+  const cases: [string, string, string][] = [
+    [
+      'a cycle',
+      '  a:\n    promotes_from: b\n  b:\n    promotes_from: a\n',
+      'the environments `a`, `b` promote from one another in a cycle',
+    ],
+    [
+      'main as a name',
+      '  main:\n    promotes_from: main\n',
+      '`main` is no environment name: it is the branch environments promote from',
+    ],
+    [
+      'an unknown key',
+      '  staging:\n    promotes_from: main\n    host: x\n',
+      '`staging`: unknown key `host`; the keys are `promotes_from` and `auto_promote`',
+    ],
+    ['no source', '  staging: {}\n', '`staging` has no `promotes_from`'],
+    [
+      'a name that is no word',
+      '  Stage-1:\n    promotes_from: main\n',
+      '`Stage-1` is no environment name; a name is one lowercase word (letters only, no `-`)',
+    ],
+    [
+      'a source that is not declared',
+      '  staging:\n    promotes_from: develop\n',
+      '`staging`: `promotes_from` names `develop`, which is neither `main` nor a declared environment',
+    ],
+    [
+      'auto_promote that is no boolean',
+      '  staging:\n    promotes_from: main\n    auto_promote: soon\n',
+      '`staging`: `auto_promote` is not a boolean',
+    ],
+  ];
+  for (const [what, body, reason] of cases) {
+    const { of } = await webReport((web) => {
+      web['PLEXUS.md'] = env(body);
+    });
+    assert.ok(
+      of('.').some((f) => f.requirement === undefined && f.problem === reason),
+      `${what}: ${of('.')
+        .map((f) => f.problem)
+        .join('; ')}`,
+    );
+  }
+  const silenced = await webReport((web) => {
+    web['PLEXUS.md'] =
+      '---\nrepo: web\ndeviations: [PLX-Stack/DeclaredHasFile]\nenvironments:\n  staging:\n    promotes_from: develop\n---\n\n- `PLX-Stack/DeclaredHasFile`: the reason.\n';
+  });
+  assert.ok(
+    silenced.of('.').some((f) => f.requirement === undefined && f.problem.includes('`promotes_from` names `develop`')),
+  );
+});
+
+test('a root marker that cannot be read is reported once, not again as a problem of the declaration', async () => {
+  const { of } = await webReport((web) => {
+    web['PLEXUS.md'] = '---\nenvironments: [\n---\n';
+  });
+  assert.equal(
+    of('.').filter((f) => f.problem.startsWith('PLEXUS.md: ')).length,
+    1,
+    of('.')
+      .map((f) => f.problem)
+      .join('; '),
+  );
 });
 
 test('two stacks: what is wrong with one is reported on it and not on the other', async () => {
@@ -2409,7 +2583,6 @@ ${SITE_SERVICES}    ports: ["127.0.0.1:\${PLEXUS_LOOPBACK_PORT:?set}:3000"]
       MODE: \${MODE}
       SENTRY: \${SENTRY_DSN:-}
       REGION: \${REGION:-eu}
-      SHA: \${PLEXUS_COMMIT_SHA:-}
       PROJECT: \${COMPOSE_PROJECT_NAME}
       ESCAPED: $\${NOT_A_VARIABLE}
 `;
@@ -2490,12 +2663,105 @@ test("a variable the compose file requires that an environment lists nowhere fai
   ]);
   const alone = await environmentFindings(
     environmentFiles({
-      'compose.yaml': compose(FROM_ENV.replace('${MODE}', '${PLEXUS_TAG}')),
+      'compose.yaml': compose(FROM_ENV.replace('${MODE}', '${PLEXUS_LOOPBACK_PORT}')),
       'production.yaml': PRODUCTION.replace('  MODE: production\n', ''),
       'staging.yaml': STAGING.replace('  MODE: staging\n', ''),
     }),
   );
   assert.deepEqual(alone, []);
+});
+
+/** What doctor says of an interpolated name under `PLEXUS_` that the platform does not provide. */
+const UNPROVIDED_FINDING = (name: string) =>
+  `compose.yaml interpolates \`${name}\`: a compose file can interpolate only the names under \`PLEXUS_\` that the platform provides to it (\`PLEXUS_LOOPBACK_PORT\`, and \`PLEXUS_TAG\` at the end of an image), and no environment file can list another; an image carries its own variables to its container, not to the compose file; an app reads what its image carries (\`PLEXUS_BUILD_COMMIT_HASH\`, \`PLEXUS_TURBO_BUILD_HASH\`, \`PLEXUS_SEMANTIC_VERSION\`) from its container's own environment, and the compose file interpolates none of them`;
+
+test('a compose file that interpolates a name under PLEXUS_ that the platform does not provide, in any spelling, fails once, with words that lead to no dead end', async () => {
+  const cases: [string, string][] = [
+    ['PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA}'],
+    ['PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA:-}'],
+    ['PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA-x}'],
+    ['PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA:+x}'],
+    ['PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA:?set}'],
+    ['PLEXUS_COMMIT_SHA', '$PLEXUS_COMMIT_SHA'],
+    ['PLEXUS_COMMIT_SHA', '${OTHER:-${PLEXUS_COMMIT_SHA}}'],
+    ['PLEXUS_BUILD_COMMIT_HASH', '${PLEXUS_BUILD_COMMIT_HASH:-}'],
+    ['PLEXUS_SEMANTIC_VERSION', '${PLEXUS_SEMANTIC_VERSION}'],
+    ['PLEXUS_TYPO', '${PLEXUS_TYPO}'],
+  ];
+  for (const [name, spelling] of cases) {
+    const found = await environmentFindings(
+      environmentFiles({ 'compose.yaml': compose(FROM_ENV.replace('${MODE}', () => spelling)) }),
+    );
+    assert.deepEqual(
+      found.filter((p) => p.includes(name)),
+      [UNPROVIDED_FINDING(name)],
+      `${spelling}: ${found.join('\n')}`,
+    );
+  }
+});
+
+const TAG_FINDING =
+  "compose.yaml interpolates `PLEXUS_TAG` anywhere but at the end of a service's `image`, with nothing after it and no default: the commit of a deploy reaches no container; an app reads what its image carries (`PLEXUS_BUILD_COMMIT_HASH`, `PLEXUS_TURBO_BUILD_HASH`, `PLEXUS_SEMANTIC_VERSION`) from its container's own environment";
+
+test('PLEXUS_TAG outside the image of a service fails once; in that image it is no finding', async () => {
+  for (const spelling of ['${PLEXUS_TAG}', '${PLEXUS_TAG:-x}', '$PLEXUS_TAG', '${OTHER:-${PLEXUS_TAG}}']) {
+    const found = await environmentFindings(
+      environmentFiles({ 'compose.yaml': compose(FROM_ENV.replace('${MODE}', () => spelling)) }),
+    );
+    assert.deepEqual(
+      found.filter((p) => p.includes('PLEXUS_TAG')),
+      [TAG_FINDING],
+      `${spelling}: ${found.join('\n')}`,
+    );
+  }
+  assert.deepEqual(
+    (await environmentFindings(environmentFiles())).filter((p) => p.includes('PLEXUS_TAG')),
+    [],
+  );
+});
+
+test('the names the platform provides, and an escaped $${…}, are no finding of an interpolated PLEXUS_ name', async () => {
+  for (const spelling of [
+    '${PLEXUS_LOOPBACK_PORT}',
+    '${COMPOSE_PROJECT_NAME}',
+    '$${PLEXUS_COMMIT_SHA}',
+    '$$PLEXUS_COMMIT_SHA',
+  ]) {
+    const found = await environmentFindings(
+      environmentFiles({ 'compose.yaml': compose(FROM_ENV.replace('${MODE}', () => spelling)) }),
+    );
+    assert.deepEqual(
+      found.filter((p) => p.includes('interpolates')),
+      [],
+      spelling,
+    );
+  }
+});
+
+test('a reference nested in a default is no required variable of the file, but for one that fails where unset: `:?` and `?`', async () => {
+  const required = async (spelling: string) => requiredBy(compose(FROM_ENV.replace('${MODE}', () => spelling)));
+  assert.deepEqual(await required('${OTHER:-${NESTED}}'), []);
+  assert.deepEqual(await required('${OTHER:-$NESTED}'), [], 'a bare $NAME inside a default');
+  assert.deepEqual(await required('${OTHER:-{x}${NESTED}}'), [], 'a default with a brace of its own');
+  assert.deepEqual(await required('${OTHER:-${NESTED:?m}}'), ['NESTED']);
+  assert.deepEqual(await required('${OTHER:+${NESTED:?m}}'), ['NESTED']);
+  assert.deepEqual(await required('${OTHER:-{x}${NESTED:?m}}'), ['NESTED']);
+  assert.deepEqual(await required('${OTHER:-${NESTED?m}}'), ['NESTED']);
+});
+
+test('an app image with something after the tag, or a default, is told the tag stands at the end of an image and nowhere else', async () => {
+  for (const image of ['ghcr.io/acme/site:${PLEXUS_TAG}-debug', 'ghcr.io/acme/site:${PLEXUS_TAG:-latest}']) {
+    const found = await environmentFindings(
+      environmentFiles({
+        'compose.yaml': compose(FROM_ENV.replace('ghcr.io/acme/site:${PLEXUS_TAG:?set}', () => image)),
+      }),
+    );
+    assert.deepEqual(
+      found.filter((p) => p.includes('PLEXUS_TAG')),
+      [TAG_FINDING],
+      image,
+    );
+  }
 });
 
 test('a variable the compose file requires and an environment lists only under secrets is not covered: compose fills it from .env', async () => {
@@ -2683,6 +2949,13 @@ test('PLX-Stack/SinglePort: with environment files a stack that binds two port m
   const single = found.filter((f) => f.requirement === 'PLX-Stack/SinglePort');
   assert.equal(single.length, 1, found.map((f) => f.problem).join('\n'));
   assert.equal(found.length, 1);
+});
+
+test('a name under the reserved prefix is one finding of its file, and not also reported as missing from the other files', async () => {
+  const found = await environmentFindings(
+    environmentFiles({ 'staging.yaml': STAGING.replace('env:\n', 'env:\n  PLEXUS_OWN: x\n') }),
+  );
+  assert.deepEqual(found, ['staging.yaml: `PLEXUS_OWN` is under the reserved prefix `PLEXUS_`; remove it']);
 });
 
 test('a name the platform supplies, or listed under both maps, is not also reported as missing from the other files', async () => {

@@ -1,12 +1,16 @@
 {% raw %}name: on_commit
 
 # Generated from templates/repo-operations of @plexus-ms/cli: edit the template, never this file.
-# The check of a push to main, the trunk that takes an operator's direct pushes: the job repo runs test, which runs check first.
+# On a push to any branch but those of the declared environments, main among them, the trunk that takes an operator's direct pushes: the job repo runs test, which runs check first.
 
 on:
-  push:
-    branches: [main]
-    paths-ignore: ['**/*.md']
+  push:{% endraw %}
+{%- if declared_environments %}
+    branches-ignore: [{{ declared_environments | map(attribute='branch') | join(', ') }}]
+{%- else %}
+    branches: ['**']
+{%- endif %}{% raw %}
+    # No paths filter: every push gets a run, so that whatever waits for a run of a push, a promotion among it, finds one.
 
 permissions:
   contents: read

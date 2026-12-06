@@ -49,6 +49,7 @@ import {
   born,
   bornStacks,
   close,
+  ENVIRONMENTS,
   git,
   type Launched,
   launch,
@@ -224,7 +225,11 @@ async function newborn(
   apps: Record<string, 'stateless' | 'stateful'>,
   answers: Record<string, string> = {},
 ): Promise<string> {
-  const dir = await born(join(here, name), ['repo-turbo', 'updates'], { tenant: 'acme', ...answers });
+  const dir = await born(join(here, name), ['repo-turbo', 'updates'], {
+    tenant: 'acme',
+    environments: ENVIRONMENTS,
+    ...answers,
+  });
   await bornStacks(
     dir,
     Object.fromEntries(Object.entries(apps).map(([app, profile]) => [app, { profile, apps: [app] }])),

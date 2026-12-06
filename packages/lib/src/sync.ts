@@ -66,6 +66,7 @@ import { join } from 'node:path';
 import type { Answers, MergeEntry, MergePlan, RenderError, RenderedSide } from '@plexus-ms/cli-template';
 import { loadTemplate, readTemplate } from './bundled.ts';
 import type { Context } from './context.ts';
+import { templateAnswers } from './declaredEnvironments.ts';
 import { type Plan, write } from './effects.ts';
 import { engine } from './engine.ts';
 import { MARKER_FILE, removeMarkerKeys, setMarkerKeys } from './marker.ts';
@@ -168,7 +169,10 @@ class Errors {
   }
 }
 
-/** The render of a source with `templates`; its problems go to `errors`. */
+/**
+ * The render of a source with `templates`, given its answers as plx gives every render (`templateAnswers`); its
+ * problems go to `errors`.
+ */
 async function renderSource(
   templates: Templates,
   dir: string,
@@ -176,8 +180,9 @@ async function renderSource(
   label: string,
   errors: Errors,
 ): Promise<Rendered | undefined> {
+  const answers = templateAnswers(source.answers);
   if (templates.render) {
-    const { rendered, errors: found } = await templates.render(source.templates, source.answers);
+    const { rendered, errors: found } = await templates.render(source.templates, answers);
     for (const e of found) errors.add(`${dir}: ${e}`, label);
     return found.length > 0 ? undefined : rendered;
   }
@@ -191,7 +196,7 @@ async function renderSource(
     }
   }
   if (trees.length < source.templates.length) return undefined;
-  const result = render(trees, source.answers);
+  const result = render(trees, answers);
   for (const e of result.errors) errors.add(describeError(dir, e), label);
   if (result.errors.length > 0) return undefined;
   return { tree: result.tree, policies: result.files, answers: result.answers };

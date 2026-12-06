@@ -3,6 +3,9 @@
 // `env:` cannot work with.
 import { UsageError } from './version.ts';
 
+/** The variable that makes a run of `plx` or `plx-ci` a dry run, as `--dry-run` does; `plx-ci setup promote` hands it on. */
+export const DRY_RUN_VARIABLE = 'PLX_DRY_RUN';
+
 /**
  * Whether the variable `name` says yes: `true` and `1` do; unset, empty, `false` and `0` do not; any other value is a
  * usage error that names the variable and what it holds.

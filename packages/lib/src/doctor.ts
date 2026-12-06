@@ -47,6 +47,15 @@
 // stack's port the one of PLX-Stack/SinglePort, in its three cases; a stack
 // without environment files meets the four as it is.
 //
+// A repo's environments are what its root marker declares (declaredEnvironments.ts,
+// the one reader and validator): PLX-Stack/FileNamesDeclared holds each
+// environment file of each stack against the declaration, a repo that declares
+// none included, and PLX-Stack/DeclaredHasFile holds each declared environment
+// against the files, a repo with no stack included; a repo with stacks and no
+// declaration and no environment file passes. An invalid declaration is a
+// finding of no requirement, one line for each fault with its reason, which no
+// deviation silences.
+//
 // Also of no requirement, and no deviation silences it: a repo with `stack/`
 // whose root marker has no `repo` key, which names it (stacks.ts, `no-repo-name`).
 //
@@ -107,7 +116,14 @@ import {
 } from './compose.ts';
 import { filesWithConflictMarkers } from './conflicts.ts';
 import type { Context } from './context.ts';
-import { type Environment, PLATFORM_VARIABLES, requiredVariables } from './environments.ts';
+import { type DeclaredEnvironments, ENVIRONMENTS_KEY, readDeclaredEnvironments } from './declaredEnvironments.ts';
+import {
+  type Environment,
+  environmentNameProblem,
+  isReservedName,
+  requiredVariables,
+  unprovidedFindings,
+} from './environments.ts';
 import { ExecError } from './io.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
 import { type Declaration, MARKER_FILE, parseMarker, reasonGiven } from './marker.ts';
@@ -158,6 +174,8 @@ export interface RepoFacts {
   oldComposeFiles?: string[];
   /** Its stacks and what is wrong with their layout, as the loader reads them; absent where there are none to read. */
   stacks?: RepoStacks;
+  /** The environments its root marker declares, and what is wrong with the declaration; absent reads as none declared. */
+  declared?: DeclaredEnvironments;
   /** The `plx` pin of its `mise.toml`: the Plexus version it is on. */
   pin?: string;
   /** Every tracked marker read as configuration, the root first; undefined outside a git checkout. */
@@ -526,6 +544,8 @@ export const CHECKS: Readonly<Record<string, RepoCheck | AppCheck | StackCheck>>
   'PLX-Stack/EnvironmentFile': { binds: 'stack', check: environmentFile },
   'PLX-Stack/EnvironmentParity': { binds: 'stack', check: environmentParity },
   'PLX-Stack/EnvironmentCoverage': { binds: 'stack', check: onCompose(environmentCoverage) },
+  'PLX-Stack/FileNamesDeclared': { binds: 'repo', check: fileNamesDeclared },
+  'PLX-Stack/DeclaredHasFile': { binds: 'repo', check: declaredHasFile },
   'PLX-Stack/SinglePort': { binds: 'stack', check: onCompose(singlePort) },
   'PLX-Stack/LoopbackPort': { binds: 'stack', check: onCompose(loopbackPort) },
   'PLX-Stack/HostnamePort': { binds: 'stack', check: hostnamePort },
@@ -557,22 +577,19 @@ const readEnvironments = (stack: StackFacts): Environment[] => stack.environment
 /**
  * PLX-Stack/EnvironmentParity: the files list the same names under `env` and
  * under `secrets`, one line for each name an environment lacks, naming the
- * first that has it. A name the platform supplies, or one listed under both
+ * first that has it. A name the platform supplies or under the reserved prefix, or one listed under both
  * maps, has its finding in EnvironmentFile already.
  */
 function environmentParity(stack: StackFacts): string[] {
   const read = readEnvironments(stack);
-  const doubled = new Set([
-    ...PLATFORM_VARIABLES,
-    ...read.flatMap((e) => listed(e, 'env').filter((n) => listed(e, 'secrets').includes(n))),
-  ]);
+  const doubled = new Set(read.flatMap((e) => listed(e, 'env').filter((n) => listed(e, 'secrets').includes(n))));
   const problems: string[] = [];
   for (const key of ['env', 'secrets'] as const) {
     const of = read.filter((e) => !e.invalid.includes(key));
     for (const name of new Set(of.flatMap((e) => listed(e, key)))) {
       const holder = of.find((e) => listed(e, key).includes(name));
       for (const e of of)
-        if (holder && !doubled.has(name) && !listed(e, key).includes(name))
+        if (holder && !isReservedName(name) && !doubled.has(name) && !listed(e, key).includes(name))
           problems.push(`${e.name}.yaml lists no \`${name}\` under \`${key}\`, which ${holder.name}.yaml does`);
     }
   }
@@ -582,21 +599,64 @@ function environmentParity(stack: StackFacts): string[] {
 /**
  * PLX-Stack/EnvironmentCoverage: every variable the compose file interpolates
  * in a value (`requiredVariables`, keys not read), but for the platform's
- * (`PLATFORM_VARIABLES`), is listed under `env` of each environment. Compose
- * fills `${…}` from `.env` alone, so a name only under `secrets` is not
- * covered.
+ * (`PLATFORM_VARIABLES`) and those under the reserved prefix, is listed under
+ * `env` of each environment. Compose fills `${…}` from `.env` alone, so a name
+ * only under `secrets` is not covered. A name under the reserved prefix that
+ * the platform does not provide (`unprovidedFindings`), in any spelling, is
+ * one finding that says what to read instead, since no environment can list
+ * it.
  */
 function environmentCoverage(compose: Compose, stack: StackFacts): string[] {
-  return requiredVariables(compose)
-    .filter((v) => !PLATFORM_VARIABLES.includes(v))
-    .flatMap((variable) =>
-      readEnvironments(stack)
-        .filter((e) => !e.invalid.includes('env') && !listed(e, 'env').includes(variable))
-        .map((e) =>
-          variable in e.secrets
-            ? `compose.yaml requires \`${variable}\`, which ${e.name}.yaml lists under \`secrets\` only; a secret is not interpolated: a service reads it from its environment, which \`env_file\` fills, so interpolate no secret`
-            : `compose.yaml requires \`${variable}\`, which ${e.name}.yaml does not list under \`env\``,
-        ),
+  return [
+    ...unprovidedFindings(compose),
+    ...requiredVariables(compose)
+      .filter((v) => !isReservedName(v))
+      .flatMap((variable) =>
+        readEnvironments(stack)
+          .filter((e) => !e.invalid.includes('env') && !listed(e, 'env').includes(variable))
+          .map((e) =>
+            variable in e.secrets
+              ? `compose.yaml requires \`${variable}\`, which ${e.name}.yaml lists under \`secrets\` only; a secret is not interpolated: a service reads it from its environment, which \`env_file\` fills, so interpolate no secret`
+              : `compose.yaml requires \`${variable}\`, which ${e.name}.yaml does not list under \`env\``,
+          ),
+      ),
+  ];
+}
+
+/** The environment files of the repo's stacks, as the loader read them: the stack's directory, relative to the repo, and the environments in it. */
+const environmentFilesOf = (repo: RepoFacts) =>
+  (repo.stacks?.stacks ?? []).map((s) => ({
+    dir: relative(repo.stacks?.root ?? '', s.dir),
+    environments: s.environments,
+  }));
+
+/**
+ * PLX-Stack/FileNamesDeclared: every environment file of every stack names an
+ * environment the root marker declares, so that a repo that declares none and
+ * has a file has an undeclared environment. A file whose name is no
+ * environment's has its finding in EnvironmentFile already.
+ */
+function fileNamesDeclared(repo: RepoFacts): string[] {
+  const declared = (repo.declared?.environments ?? []).map((e) => e.name);
+  const list = declared.length > 0 ? `declares ${declared.map((n) => `\`${n}\``).join(', ')}` : 'declares none';
+  return environmentFilesOf(repo).flatMap(({ dir, environments }) =>
+    environments
+      .filter((e) => environmentNameProblem(e.name) === undefined && !declared.includes(e.name))
+      .map(
+        (e) =>
+          `${dir}/${e.name}.yaml names the environment \`${e.name}\`, which the root ${MARKER_FILE} does not declare under \`${ENVIRONMENTS_KEY}\`; it ${list}`,
+      ),
+  );
+}
+
+/** PLX-Stack/DeclaredHasFile: every declared environment has a file in at least one stack. */
+function declaredHasFile(repo: RepoFacts): string[] {
+  const files = new Set(environmentFilesOf(repo).flatMap(({ environments }) => environments.map((e) => e.name)));
+  return (repo.declared?.environments ?? [])
+    .filter((e) => !files.has(e.name))
+    .map(
+      (e) =>
+        `the environment \`${e.name}\` is declared in the root ${MARKER_FILE} and no stack has a file \`${e.name}.yaml\``,
     );
 }
 
@@ -648,6 +708,14 @@ function markerConfig(repo: RepoFacts): string[] {
     ...(repo.templates ? templateFindings(sites, repo.templates, repo.rootAnswers) : []),
   ];
 }
+
+/**
+ * What is wrong with the declaration of the environments (declaredEnvironments.ts):
+ * a finding of no requirement, one line for each fault, which no deviation
+ * silences. A root marker that cannot be read is reported by PLX-Repo/Marker.
+ */
+const declarationProblems = (repo: RepoFacts): string[] =>
+  repo.marker?.problem ? [] : (repo.declared?.problems ?? []);
 
 /** Stays for the transition, with the old names in the repo templates; the issues labelled Contraction track its removal. */
 const OLD_STRATEGY_NAMES = ['on-prem', 'hybrid'];
@@ -832,6 +900,7 @@ function diagnoseUnit(unit: Facts, known: Set<string>): UnitReport {
     for (const problem of repoNaming(unit)) findings.push({ problem });
     for (const file of unit.conflicted ?? []) findings.push({ problem: `\`${file}\` holds a conflict marker` });
     for (const problem of markerConfig(unit)) findings.push({ problem });
+    for (const problem of declarationProblems(unit)) findings.push({ problem });
   }
   const obsolete = (declaration?.obsolete ?? []).map((k) => `\`${k}\``).join(' and ');
   const hints: string[] = [];
@@ -1069,6 +1138,7 @@ async function readRepo(
   const conflicted = tracked === undefined ? undefined : await filesWithConflictMarkers(ctx, dir.path);
   const sites = tracked !== undefined && crossedOver(tracked) ? await readSites(ctx, dir.path) : undefined;
   const stacks = await loadStacks(ctx, dir.path);
+  const declared = await readDeclaredEnvironments(ctx, dir.path);
   return {
     kind,
     ...(tracked !== undefined && !crossedOver(tracked) ? { uncrossed: true as const } : {}),
@@ -1080,6 +1150,7 @@ async function readRepo(
     ...(conflicted?.length ? { conflicted } : {}),
     apps: [],
     stacks,
+    declared,
     ...(dir.pin ? { pin: dir.pin } : {}),
     ...sites,
     ...(sites?.sites ? await templateFacts(sites.sites, plxVersion) : {}),

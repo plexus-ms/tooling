@@ -20,15 +20,18 @@
 //      reached; the files of other environments are not read for it. Where no
 //      stack has the file, the run ends here: the summary names each stack,
 //      and the verb fails, for nothing was deployed; it needs no Ansible.
-//   3. The rendering: each compose.yaml with ${PLEXUS_TAG}, bare or with an
-//      error message, set to the commit (given, else the checkout's HEAD),
-//      and every app's image, `<name>:<commit>` then, replaced by
-//      `<name>@<digest>`, the digest the registry holds for it, read with
-//      Docker's buildx and Docker's login to the registry (`docker buildx
-//      imagetools inspect`); and the commit in place of ${PLEXUS_COMMIT_SHA}
-//      where the file uses it; where either is a whole unquoted value, the
-//      commit goes in double-quoted, so that YAML never reads it as a number.
-//      `$$` escapes either variable, which then stays as written. The digest
+//   3. The rendering. First, before any registry or host is reached, a file
+//      that interpolates a name under PLEXUS_ that the platform does not
+//      provide (PLEXUS_COMMIT_SHA among them), or PLEXUS_TAG anywhere but at
+//      the end of a service's image (`unprovidedFindings`), refuses the run:
+//      the host would read the name as empty, and the deploy hands a
+//      container no commit and no version. Then each compose.yaml with every
+//      app's image, `<name>:${PLEXUS_TAG}`, bare or with an error message,
+//      replaced by `<name>@<digest>`, the digest the registry holds for
+//      `<name>:<commit>`, the commit given, else the checkout's HEAD, read
+//      with Docker's buildx and Docker's login to the registry (`docker
+//      buildx imagetools inspect`); `$$` escapes the variable, which then
+//      stays as written. The digest
 //      replaces only the value of the `image:` key of each service the loader
 //      names as running an app, so a literal pin whose reference starts the
 //      same way keeps its own; every other byte of the file stays as it is.
@@ -36,13 +39,11 @@
 //      app reads no registry. An app's image that does not resolve refuses
 //      the whole run before any host is reached, and a registry that refuses
 //      the client names `docker login <registry>`; a read of a digest that
-//      takes more than two minutes is stopped and does not resolve. So does a
-//      service the loader names as running an app whose image in the rendered
-//      file, read again, is not pinned by its digest: one that takes its image
-//      through a merge key, or is an alias of a whole mapping, named with
-//      where its image comes from. Each rendered file is
-//      written into a directory of the run's own under the system's temporary
-//      directory.
+//      takes more than two minutes is stopped and does not resolve. An image
+//      an app's service takes through a merge key or an alias of an `x-` field
+//      puts the tag variable outside a service's image, which the first step
+//      refuses. Each rendered file is written into a directory of the run's
+//      own under the system's temporary directory.
 //   4. Ansible: `ansible-playbook --syntax-check plexus.platform.stack` once;
 //      ansible-playbook not on the PATH, or a playbook it cannot load (the
 //      collection, or its dependency community.docker, not where Ansible
@@ -112,11 +113,11 @@ import { rmSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { type Document, isAlias, isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
-import { COMMIT_SHA_PLACEHOLDER, parseCompose } from './compose.ts';
+import { isAlias, isScalar, parseDocument } from 'yaml';
+import { parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
 import { write } from './effects.ts';
-import type { Environment } from './environments.ts';
+import { type Environment, TAGGED_IMAGE, unprovidedFindings } from './environments.ts';
 import { detailOf, ExecError, onInterrupt, render, TimeoutError } from './io.ts';
 import { APPS_DIR } from './model.ts';
 import { isFile, loadStacks, type Stack, type StackProblem } from './stacks.ts';
@@ -176,11 +177,6 @@ const RESULTS: [string, DeployOutcome, boolean][] = [
   ['failed: ', 'failed', false],
 ];
 
-/** The tag variable as the stack contract spells it, bare or with an error message; `$$` escapes it. */
-const TAG_VARIABLE = /(?<!\$)\$\{PLEXUS_TAG(?::\?[^}]*)?\}/g;
-/** The same at the end of an image reference, with the colon before it. */
-const TAG_SUFFIX = /:\$\{PLEXUS_TAG(?::\?[^}]*)?\}$/;
-
 /** Where the collection is installed from, before its version. */
 const COLLECTION = 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,';
 
@@ -218,6 +214,10 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
   refuseTemplated([repo.root, ...named.flatMap(({ file }) => (file ? [file.file] : [])), tmpdir()]);
   const legs = named.flatMap(({ stack, file }): Leg[] =>
     file ? [{ stack: stack.name, file: file.file, host: file.host as string }] : [],
+  );
+  await refuseUnprovided(
+    ctx,
+    named.flatMap(({ stack, file }) => (file ? [stack] : [])),
   );
   const names = repo.stacks.map((s) => s.name);
   const everyStack = (outcomes: StackOutcome[]) => withTheRest(outcomes, names, environment);
@@ -374,6 +374,25 @@ function refuseMissingToken(root: string, named: { stack: Stack; file: Environme
     );
 }
 
+/**
+ * The compose files of the stacks to deploy, read for a name under the
+ * reserved prefix that the platform does not provide (`unprovidedFindings`),
+ * which compose would read as empty: each is refused with its words, before a
+ * registry or a host is reached.
+ */
+async function refuseUnprovided(ctx: Context, stacks: Stack[]): Promise<void> {
+  const lines = (
+    await Promise.all(
+      stacks.map(async (stack) =>
+        unprovidedFindings(parseCompose(await ctx.readFile(stack.compose), stack.compose)).map(
+          (finding) => `${stack.name}: ${finding}`,
+        ),
+      ),
+    )
+  ).flat();
+  if (lines.length > 0) throw new UsageError(`${lines.join('\n')}\nno stack was deployed`);
+}
+
 /** The loader's problems, but an app no stack uses, as one refusal. */
 function refuseProblems(problems: StackProblem[]): void {
   const blocking = problems.filter((p) => p.code !== 'unused-app');
@@ -384,9 +403,8 @@ function refuseProblems(problems: StackProblem[]): void {
 
 /**
  * The stack's compose file as the playbook gets it: every app's image pinned
- * by the digest its commit's tag resolves to, the tag variable and the commit
- * placeholder set to the commit; or every image of its apps that does not
- * resolve, each with why.
+ * by the digest its commit's tag resolves to and the tag variable set to the
+ * commit; or every image of its apps that does not resolve, each with why.
  */
 async function renderStack(
   ctx: Context,
@@ -394,14 +412,13 @@ async function renderStack(
   commitOf: () => Promise<string>,
 ): Promise<{ text: string } | { unresolved: string[] }> {
   const original = await ctx.readFile(stack.compose);
-  const needsCommit = stack.apps.length > 0 || /(?<!\$)\$\{PLEXUS_(TAG|COMMIT_SHA)\b/.test(original);
-  if (!needsCommit) return { text: original };
+  if (stack.apps.length === 0) return { text: original };
   const commit = await commitOf();
   const { services } = parseCompose(original, stack.compose);
   const written = [...new Set(stack.apps.map(({ service }) => String(services[service]?.image)))];
   const pins = await Promise.all(
     written.map(async (image) => {
-      const name = image.replace(TAG_SUFFIX, '');
+      const name = image.replace(TAGGED_IMAGE, '');
       const ref = `${name}:${commit}`;
       const found = await resolve(ctx, ref);
       return { image, ref, pinned: `${name}@${found.digest}`, why: found.why };
@@ -412,48 +429,8 @@ async function renderStack(
     .map((p) => `${p.ref}, an image of the stack ${stack.name}, does not resolve: ${p.why}`);
   if (unresolved.length > 0) return { unresolved };
   const pinnedOf = new Map(pins.map((p) => [p.image, p.pinned]));
-  const pinned = pinPlaceholder(pinImages(original, stack, pinnedOf), TAG_VARIABLE, commit, stack.compose);
-  const text = renderCommitSha(pinned, commit, stack.compose);
-  const unpinned = unpinnedApps(text, original, stack);
-  return unpinned.length > 0 ? { unresolved: unpinned } : { text };
-}
-
-/** A digest-pinned image reference. */
-const BY_DIGEST = /@sha256:[0-9a-f]{64}$/;
-
-/**
- * Every service the loader names as running an app whose image in the
- * rendered file, merge keys and same-file `extends` resolved, is not pinned by
- * its digest, with where its image comes from in the file as written: the
- * pin rewrites only a service's own `image:`, so an image it takes through a
- * merge key, or as an alias of a whole mapping, would run the commit's tag.
- */
-function unpinnedApps(text: string, original: string, stack: Stack): string[] {
-  const { services } = parseCompose(text, stack.compose);
-  const doc = parseDocument(original);
-  return stack.apps
-    .filter(({ service }) => !BY_DIGEST.test(String(services[service]?.image ?? '')))
-    .map(({ service }) => {
-      const image = services[service]?.image;
-      const runs = image === undefined ? 'an image this file does not name' : `\`${String(image)}\``;
-      return `${stack.name}: the service \`${service}\` would run ${runs}, not an image pinned by its digest: ${whence(doc, service)}, which plx deploy does not rewrite; write the image in the service itself, \`image: <name>:\${PLEXUS_TAG}\``;
-    });
-}
-
-/** Where a service's image comes from, as the file is written. */
-function whence(doc: Document, service: string): string {
-  const node = doc.getIn(['services', service], true);
-  if (isAlias(node)) return `the service is the alias \`*${node.source}\``;
-  const merge = isMap(node) ? node.items.find((pair) => isScalar(pair.key) && pair.key.value === '<<') : undefined;
-  if (merge) return `its image comes through the merge key \`<<: ${aliasesOf(merge.value)}\``;
-  return 'it has no `image:` of its own';
-}
-
-/** A merge key's value as written: an alias, or a list of them. */
-function aliasesOf(node: unknown): string {
-  if (isAlias(node)) return `*${node.source}`;
-  if (isSeq(node)) return `[${node.items.map(aliasesOf).join(', ')}]`;
-  return String(isScalar(node) ? node.value : node);
+  const text = pinImages(original, stack, pinnedOf);
+  return { text };
 }
 
 /**
@@ -596,46 +573,6 @@ async function runStack(
     return failed(`ansible-playbook exited ${code}${why ? `: ${why}` : ''}`);
   }
   return { stack, environment, host: leg.host, outcome: known[1], ok: known[2], line: `${project}: ${result}` };
-}
-
-/** A full commit hash, SHA-1 or SHA-256, in lower case. */
-const COMMIT_SHA = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
-
-/**
- * `value` in place of every match of `placeholder`; a file without one is
- * returned as it is. Where a placeholder is a whole unquoted YAML value, the
- * value goes in double-quoted: compose reads a commit such as `1234e56…`
- * unquoted as a number, which would show as `1.234e+59`.
- */
-function pinPlaceholder(text: string, placeholder: RegExp, value: string, path: string): string {
-  if (!new RegExp(placeholder.source).test(text)) return text;
-  const whole = new RegExp(`^${placeholder.source}$`);
-  const plain: [number, number][] = [];
-  const doc = parseDocument(text);
-  if (doc.errors.length > 0) throw new UsageError(`${path} is not valid YAML: ${doc.errors[0]?.message}`);
-  visit(doc, {
-    Scalar(_key, node) {
-      if (node.type === 'PLAIN' && typeof node.value === 'string' && whole.test(node.value) && node.range)
-        plain.push([node.range[0], node.range[1]]);
-    },
-  });
-  let out = text;
-  for (const [start, end] of plain.sort((a, b) => b[0] - a[0]))
-    out = `${out.slice(0, start)}${JSON.stringify(value)}${out.slice(end)}`;
-  return out.replace(new RegExp(placeholder.source, 'g'), value);
-}
-
-/**
- * Pin the commit sha in place of every ${PLEXUS_COMMIT_SHA} placeholder
- * (§ 3 PLX-Stack); without a placeholder in the file, the text is returned as
- * it is. The full hash, never a short one: shortening is the app's.
- */
-export function renderCommitSha(text: string, commitSha: string, path: string): string {
-  if (!COMMIT_SHA.test(commitSha))
-    throw new UsageError(
-      `commit sha ${JSON.stringify(commitSha)}: a full commit hash, 40 or 64 hex digits in lower case`,
-    );
-  return pinPlaceholder(text, COMMIT_SHA_PLACEHOLDER, commitSha, path);
 }
 
 // The name an app's pipeline publishes its image under (PLX-App/ImageName),

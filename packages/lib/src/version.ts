@@ -16,15 +16,21 @@ export const VERSIONED_REPOS = ['tooling', COMPENDIUM] as const;
 /** A Plexus version is plain semver, no `v` prefix (§ 1.5 PLX). */
 export const isPlexusVersion = (v: string): boolean => /^\d+\.\d+\.\d+$/.test(v);
 
-/** Numeric comparison of two Plexus versions; suffixes ignored. */
+/**
+ * Numeric comparison of two versions, part by part, for numbers of any length; suffixes ignored, a missing part 0.
+ * A part is compared as its leading digits without leading zeros: by their count, then digit by digit.
+ */
 export function compareVersions(a: string, b: string): number {
-  const nums = (v: string) =>
+  const parts = (v: string) =>
     v
       .split('.')
       .slice(0, 3)
-      .map((p) => Number.parseInt(p, 10) || 0);
-  const [x, y] = [nums(a), nums(b)];
-  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0) ? 1 : -1;
+      .map((p) => (/^\d+/.exec(p)?.[0] ?? '').replace(/^0+/, ''));
+  const [x, y] = [parts(a), parts(b)];
+  for (let i = 0; i < 3; i++) {
+    const [p, q] = [x[i] ?? '', y[i] ?? ''];
+    if (p !== q) return p.length !== q.length ? Math.sign(p.length - q.length) : p > q ? 1 : -1;
+  }
   return 0;
 }
 

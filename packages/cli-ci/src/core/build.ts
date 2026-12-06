@@ -6,8 +6,8 @@
 // what the image needs, and is given the app's name as APP. Nothing is built
 // or restored here: the repo's build has run before.
 //
-// The image is built for linux/amd64 and pushed under the two references the
-// caller names, build-<hash> and the commit, with no layer cache,
+// The image is built for linux/amd64 and pushed under the references the
+// caller names, build-<hash>, with no layer cache,
 // SOURCE_DATE_EPOCH fixing the times BuildKit sets, and no provenance or SBOM,
 // so that the manifest is the image and nothing else: one OCI image manifest
 // for linux/amd64, its config and its layers. No rewrite-timestamp: the
@@ -35,7 +35,7 @@ export interface BuildOptions {
   app: string;
   /** The checkout's root. */
   root: string;
-  /** The references the image is pushed under: build-<hash> and the commit's. */
+  /** The references the image is pushed under: build-<hash>. */
   refs: string[];
   /** The BuildKit service to build through, `tcp://<address>:<port>` (BUILDKIT_HOST); without it the machine's Docker. */
   buildkit?: string;

@@ -1,7 +1,7 @@
 // A newborn app repo through the job repo of its on_push.yml: the steps as the
 // rendered workflow lists them, read out of the job's own checkout, each run
 // here in its order, as a job of the forge (GITHUB_ACTIONS=true) on a push to
-// develop, by the walk of jobs.ts. The workflow itself runs only on the forge;
+// env/staging, by the walk of jobs.ts. The workflow itself runs only on the forge;
 // what of a step this file stands in for:
 //
 //   actions/checkout         a fresh clone of the repo's origin at the pushed commit
@@ -23,9 +23,9 @@
 //
 // The repo has two apps from app-nextjs: `web`, with two E2E suites, and `site`,
 // without one. The first run passes every step and pushes each app's image
-// under build-<hash> and the commit. A second run on the same content replays
-// check, test, build and e2e from the caches and only tags each image with the
-// new commit. A run on a machine that names no cache server builds each app
+// under build-<hash>, build-<hash>-<version> and the commit. A second run on
+// the same content replays check, test, build and e2e from the caches and only
+// tags each image with the new commit. A run on a machine that names no cache server builds each app
 // once, in the step build: e2e and publish replay that build from the job's
 // local cache, and the image holds the very directory e2e ran against. Where
 // a suite fails, the step after e2e finds in the checkout, at the path it
@@ -38,7 +38,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { parse } from 'yaml';
 import { type Caches, startCaches } from './caches.ts';
-import { born, bornStacks, close, freePort, open, put, relock, sh, tryRun } from './helpers.ts';
+import { born, bornStacks, close, ENVIRONMENTS, freePort, open, put, relock, sh, tryRun } from './helpers.ts';
 import { type Done, gitOk, of, type Step, walk } from './jobs.ts';
 
 const BROWSERS = join(import.meta.dirname, '..', 'node_modules', '.cache', 'ms-playwright');
@@ -80,7 +80,7 @@ before(async () => {
     GITHUB_REPOSITORY: 'acme/web',
     GITHUB_ACTOR: 'a-maintainer',
     GITHUB_EVENT_NAME: 'push',
-    GITHUB_REF_NAME: 'develop',
+    GITHUB_REF_NAME: 'env/staging',
     // A slot of the runner host names its host's servers and carries their tokens.
     PLX_TURBO_SHARED: `http://127.0.0.1:${sharedPort}`,
     PLX_TURBO_SHARED_TOKEN: 'a-shared-token',
@@ -92,7 +92,12 @@ before(async () => {
     PATH: `${bin}:${process.env.PATH}`,
   };
 
-  const repo = await born(join(here, 'web'), ['repo-turbo'], { tenant: 'acme', repo: 'web', ci_strategy: 'byom' });
+  const repo = await born(join(here, 'web'), ['repo-turbo'], {
+    tenant: 'acme',
+    repo: 'web',
+    ci_strategy: 'byom',
+    environments: ENVIRONMENTS,
+  });
   await born(join(repo, 'apps', 'web'), ['app-nextjs'], { name: '@acme/web' });
   await born(join(repo, 'e2e', 'web'), ['e2e-playwright'], { app: '@acme/web' });
   // A second suite of web: the template names a suite's package after its app, so this one is renamed.
@@ -219,7 +224,7 @@ const VERBS = ['mise run test', 'mise run build', 'mise run e2e'];
 let firstSha = '';
 const hashes: Record<string, string> = {};
 
-test('the first run passes every step of the job repo, setup handing the key on, and pushes each app’s image under build-<hash> and the commit', async () => {
+test('the first run passes every step of the job repo, setup handing the key on, and pushes each app’s image under build-<hash>, build-<hash>-<version> and the commit', async () => {
   put(here, { 'docker-config/config.json': {} });
   firstSha = await gitOk(origin, 'rev-parse', 'HEAD');
   const run = await repoJob(firstSha);
@@ -268,7 +273,7 @@ test('a second run on the same content replays check, test, build and e2e, and o
   assert.doesNotMatch(publish, /building it|buildx build/);
   for (const app of ['web', 'site']) {
     const image = `${registry}/acme/${app}`;
-    assert.match(publish, new RegExp(`${image}:build-${hashes[app]} is there already, tagging it ${sha}`));
+    assert.match(publish, new RegExp(`${image}:build-${hashes[app]}-0\\.0\\.0 is there already, tagging it ${sha}`));
     assert.equal(await digestOf(`${image}:${sha}`), await digestOf(`${image}:${firstSha}`), app);
   }
 });
@@ -315,7 +320,10 @@ test('on a machine that names no cache server, the step build builds each app on
   }
   const publish = of(run, 'mise run publish').output;
   assert.match(publish, new RegExp(`${registry}/acme/web:build-${web[0]} is missing, building it`), publish);
-  assert.match(publish, new RegExp(`${registry}/acme/site:build-${hashes.site} is there already, tagging it ${sha}`));
+  assert.match(
+    publish,
+    new RegExp(`${registry}/acme/site:build-${hashes.site}-0\\.0\\.0 is there already, tagging it ${sha}`),
+  );
   // The directory e2e ran against is the one the step build made, and the image holds that directory.
   assert.deepEqual(kept, { e2e: true, 'mise run publish': true });
   const cat = ['run', '--rm', '-q', '--network', 'none', '--entrypoint', 'cat', `${registry}/acme/web:${sha}`];

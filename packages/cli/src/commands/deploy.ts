@@ -3,8 +3,10 @@
 // (§ 6 PLX-Delivery). lib's `deploy` does the work, and its header says how,
 // in order; this file maps the arguments and sets the exit code.
 //
-// The environment is --environment, else follows from the branch of the
-// forge's run (GITHUB_EVENT_NAME, GITHUB_REF_NAME). Nothing but the checkout
+// The environment is --environment, which must name an environment the root
+// marker declares, else follows from the branch of the forge's run
+// (GITHUB_EVENT_NAME, GITHUB_REF_NAME); a repo that declares none, or whose
+// declaration is invalid, deploys nowhere. Nothing but the checkout
 // is read: the host is in each stack's file, and the secrets the file points
 // at are read by the playbook, with the `op` of whoever runs the verb, in a job
 // with its service account's token (OP_SERVICE_ACCOUNT_TOKEN) and by a person
@@ -15,10 +17,18 @@
 // absent one, so a mount can always pass the flag.
 //
 //   plx deploy --environment staging
-//   plx deploy                                  # in a job, on a push to main or develop
+//   plx deploy                                  # in a job, on a push to a declared env/<name> branch
 //   plx deploy -e production -- -e stack_wait_timeout=180
 import { resolve } from 'node:path';
-import { deploy, ENVIRONMENT_BRANCHES, environmentOf, UsageError } from '@plexus-ms/lib';
+import {
+  declarationRefusal,
+  deploy,
+  describeBranches,
+  environmentOf,
+  environmentRefusal,
+  readDeclaredEnvironments,
+  UsageError,
+} from '@plexus-ms/lib';
 import type { Command } from 'commander';
 import { contextOf, version } from '../program.ts';
 
@@ -47,10 +57,18 @@ export function register(program: Command): void {
       if (opts.commit && !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(opts.commit))
         throw new UsageError(`--commit ${opts.commit}: a full commit hash, 40 or 64 hex digits in lower case`);
       const env = process.env;
-      const environment = environmentOf(env.GITHUB_EVENT_NAME ?? '', env.GITHUB_REF_NAME ?? '', opts.environment);
+      const declared = await readDeclaredEnvironments(ctx, resolve(opts.dir));
+      const refused = opts.environment ? environmentRefusal(declared, opts.environment) : undefined;
+      if (refused) throw new UsageError(`--environment ${opts.environment}: ${refused}`);
+      const environment = environmentOf(
+        declared,
+        env.GITHUB_EVENT_NAME ?? '',
+        env.GITHUB_REF_NAME ?? '',
+        opts.environment,
+      );
       if (!environment)
         throw new UsageError(
-          `no environment: pass --environment, or run on a push to ${Object.keys(ENVIRONMENT_BRANCHES).join(' or ')}`,
+          `no environment: pass --environment; ${declarationRefusal(declared) ?? `or run on a push to ${describeBranches(declared, 'or')}`}`,
         );
       const result = await deploy(ctx, {
         environment,

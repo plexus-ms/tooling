@@ -14,6 +14,11 @@ for (const [args, belongs] of [
     ['deploy', '--private-packages'],
     /--private-packages is an option of the jobs repo, changeset and update, not of deploy/,
   ],
+  [['promote', '--publishes', 'npm'], /--publishes is an option of the job repo, not of promote/],
+  [
+    ['promote', '--private-packages'],
+    /--private-packages is an option of the jobs repo, changeset and update, not of promote/,
+  ],
 ] as const)
   test(`setup ${args.join(' ')} is refused in one line that names the kind the option belongs to`, () => {
     const job = runJob([...args], { env: CONNECT });

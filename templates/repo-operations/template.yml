@@ -22,6 +22,15 @@ questions:
     help: "GitHub org of the tenant (image registry owner and forge org)"
     default: "{{ tenant }}"
 
+  # The repo's environments (§ 3 PLX-Delivery): a map from each environment's name to where it promotes from, `main` or
+  # another declared name, and optionally `auto_promote`. The answer is structured and the engine hands it on as given;
+  # it is read and validated in one place, lib's declaredEnvironments.ts, which `plx doctor` runs over it, so no
+  # validator is written here a second time. Empty by default: a repo that declares none deploys nothing.
+  environments:
+    type: yaml
+    help: "The environments of the repo's stacks, as a map of each name (one lowercase word, never main) to promotes_from (main, or another declared name) and optionally auto_promote (true or false), as in {staging: {promotes_from: main, auto_promote: true}, production: {promotes_from: staging}}; each deploys from its branch env/<name>"
+    default: {}
+
   infrastructure:
     type: bool
     help: "Does this tenant build its own infrastructure layer (Proxmox hypervisor, backup server, ingress VM) instead of buying hosts from a provider? Adds infrastructure.yml, the mount of plexus.infrastructure.playbook"
@@ -114,6 +123,20 @@ questions:
     default: ""
     when: "{{ housekeeping }}"
 
+# The environments the root marker declares, as plx computes them for every render: the branches the workflows run
+# on, and one promotion workflow for each that promotes itself. The plx of an earlier version, which renders this one
+# when a repo takes it, hands the answers alone, and it renders as for a repo that declares none. And whether the
+# promotion hands its setup the vault's token, which nothing here asks: the repo deploys and so reads the vault,
+# where the App's credentials may be (PLX-Delivery/CIVault), and the token is how the setup finds them there.
+reads:
+  declared_environments:
+    default: []
+  ci_service_account:
+    default: true
+
+each:
+  ".github/workflows/{% if _item.auto_promote %}promote-{{ _item.name }}.yml{% endif %}.jinja": declared_environments
+
 policies:
   # The marker is born once: its body is the repo's own prose, which an update would conflict with, and
   # its frontmatter is plx's.
@@ -123,6 +146,7 @@ policies:
   "{% if ci_jobs_strategy == 'byom' %}ci{% endif %}/hosts.auto.tfvars": born-once
 
 birth:
-  - [git, init]
+  # --initial-branch needs git 2.28 or newer; an older git refuses the flag here.
+  - [git, init, --initial-branch=main]
   - [mise, trust]
   - [mise, install]

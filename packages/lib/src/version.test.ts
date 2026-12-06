@@ -2,7 +2,20 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Context } from './context.ts';
 import { fakeIo } from './testing/fakeIo.ts';
-import { isPlexusVersion, plxPinOf, preflightForge } from './version.ts';
+import { compareVersions, isPlexusVersion, plxPinOf, preflightForge } from './version.ts';
+
+test('two versions compare by the number of each part, whatever its length', () => {
+  assert.equal(compareVersions('1.10.0', '1.9.0'), 1);
+  assert.equal(compareVersions('0.9.0', '0.10.0'), -1);
+  assert.equal(compareVersions('1.2.3', '1.2.3'), 0);
+  assert.equal(compareVersions('9007199254740993.0.0', '9007199254740992.0.0'), 1);
+  assert.equal(compareVersions('99999999999999999998.0.0', '99999999999999999999.0.0'), -1);
+  assert.equal(compareVersions('0.9007199254740993.0', '0.9007199254740992.0'), 1);
+  // A suffix is ignored, and a missing or empty part counts as zero, as before.
+  assert.equal(compareVersions('1.2.3-rc.1', '1.2.3'), 0);
+  assert.equal(compareVersions('1.2', '1.2.0'), 0);
+  assert.equal(compareVersions('01.2.3', '1.2.3'), 0);
+});
 
 const withGh = (gh: () => string | undefined) =>
   new Context(

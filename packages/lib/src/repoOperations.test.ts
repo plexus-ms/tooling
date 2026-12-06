@@ -15,8 +15,9 @@ const toolsOf = (mise: string): string[] =>
     .map((line) => /^("[^"]+"|[\w-]+) = /.exec(line)?.[1] ?? '')
     .filter(Boolean);
 
+/** An operations repo of one environment, promoted by hand, unless the answers say otherwise. */
 const render = (answers: Record<string, unknown> = {}) =>
-  renderBundled(['repo-operations'], { tenant: 'acme', ...answers });
+  renderBundled(['repo-operations'], { tenant: 'acme', environments: { live: { promotes_from: 'main' } }, ...answers });
 
 const COMMON = [
   '.github/workflows/deploy.yml',
@@ -78,7 +79,7 @@ test('no file holds anything of the registry pair or its question', async () => 
 });
 
 test('the answers are the questions’ defaults, and the org follows the tenant', async () => {
-  assert.deepEqual((await render()).answers, {
+  assert.deepEqual((await renderBundled(['repo-operations'], { tenant: 'acme' })).answers, {
     tenant: 'acme',
     repo: '',
     github_org: 'acme',
@@ -86,6 +87,7 @@ test('the answers are the questions’ defaults, and the org follows the tenant'
     ci_strategy: 'github',
     ci_overlay: 'none',
     housekeeping: false,
+    environments: {},
   });
   const byom = await render({ ci_strategy: 'byom', github_org: 'acme-gh' });
   assert.equal(byom.answers.github_org, 'acme-gh');
@@ -128,6 +130,9 @@ test('the marker is written once, and without frontmatter, which plx writes', as
   // Third-party software is stacks of no app, as plx deploy reads them; nothing is under apps/.
   assert.match(textOf(result, 'PLEXUS.md'), /`stacks\/<name>\/`.*`stack\/`/);
   assert.match(textOf(result, 'PLEXUS.md'), /plx deploy --environment <name>`.*a file for that environment/);
+  // The workflow deploy deploys each environment from its branch, and the marker names none.
+  assert.match(textOf(result, 'PLEXUS.md'), /workflow `deploy` deploys each environment on a push to its branch/);
+  assert.doesNotMatch(textOf(result, 'PLEXUS.md'), /production|staging/);
   assert.doesNotMatch(textOf(result, 'PLEXUS.md'), /--inventory/);
   assert.doesNotMatch(textOf(result, 'PLEXUS.md'), /apps\//);
   // And what a person adds to the compose file plx new gives such a stack, so that plx doctor passes.
@@ -154,7 +159,7 @@ test('a new repo is born with git and mise', async () => {
   assert.deepEqual(
     (await render()).birth.map((b) => b.command),
     [
-      ['git', 'init'],
+      ['git', 'init', '--initial-branch=main'],
       ['mise', 'trust'],
       ['mise', 'install'],
     ],

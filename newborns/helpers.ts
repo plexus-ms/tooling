@@ -408,6 +408,13 @@ export async function born(
 }
 
 /**
+ * The environments of a newborn that deploys, as `plx new -a` gives them: staging, which promotes itself from main,
+ * and production, promoted by hand from staging. Its stacks are born with a file for each.
+ */
+export const ENVIRONMENTS =
+  '{staging: {promotes_from: main, auto_promote: true}, production: {promotes_from: staging}}';
+
+/**
  * The stacks of a newborn app repo, each created by `plx new` from the template `stack` with its profile and the
  * apps it runs: at stack/ where one is given, which needs the answer `repo` in the root marker, else each at
  * stacks/<name>/.

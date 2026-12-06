@@ -1,4 +1,4 @@
-// plx-ci setup <repo|deploy|changeset|update>: prepare a job of a repo's
+// plx-ci setup <repo|deploy|changeset|update|promote>: prepare a job of a repo's
 // workflows in one step, before every step that needs what it prepares, so
 // that each later step is one command. What it does depends on what the job
 // is for:
@@ -21,20 +21,63 @@
 //              owes, and pushes it to the bot's branch.
 //   update     the job that takes a version (plx update): pushes a branch
 //              that may change a workflow file, and opens its pull request.
+//   promote    the job that promotes an environment (plx-ci setup promote
+//              <environment>, then plx promote <environment>): fast-forwards
+//              the environment's branch, as the App, so that the push starts
+//              the pipeline there. It promotes the commit whose run it follows,
+//              and only that one. The step is handed that commit,
+//              FOLLOWED_COMMIT (the workflow's `workflow_run.head_sha`), and
+//              asks the remote for the head of the environment's source, whose
+//              name the root marker's declaration gives. Where the two are the
+//              same, the later `plx promote` runs as it is. Where the source
+//              has moved on, the step says in one line that the newer commit's
+//              own run promotes, and hands the later step PLX_DRY_RUN=true
+//              (step 10), which makes `plx promote` print what it would push
+//              and push nothing, its result line saying so ("dry run, nothing
+//              pushed"): the job ends green, with no condition in the workflow.
+//              On the forge the line is a notice (::notice::), which the run's
+//              summary shows. Every push to the source has a run to promote
+//              from, since on_commit has no paths filter. A step handed no
+//              commit (a run the workflow was not started by), one that is no
+//              full SHA, an environment the repo does not declare and a source
+//              that is not on the remote fail the job before anything is read
+//              from the vault or minted, so that nothing is promoted on a
+//              decision that could not be made. It reads the remote through the
+//              checkout the step runs in, which the workflow makes first; the
+//              commit's run itself was green (the job's condition on the run's
+//              conclusion). What is left of the gap: between this comparison
+//              and the push of `plx promote`, the minting of the token and a
+//              full-history checkout among what lies between, the source's head
+//              can still move, and `plx promote` then promotes the newer head,
+//              whose own run has not finished; the step does not try to close
+//              it, and the run of that newer push, once green, promotes again.
+//              The fast-forward may bring a changed workflow file onto the
+//              branch, hence the token's workflows write: GitHub's docs ask it
+//              of an App that edits a file under .github/workflows; that the
+//              forge refuses a fast-forward without it is relied on, not
+//              verified.
 //
 // changeset and update can run before the checkout, which they make with the
-// token this step hands them. Every kind also depends on where it runs: a
+// token this step hands them; promote runs after a first checkout, the one
+// that brings the marker and the remote it reads, and its second one takes the
+// token. Every kind also depends on where it runs: a
 // forge runner (RUNNER_ENVIRONMENT github-hosted) or a slot of the tenant's
 // runner host, which is on the overlay already and whose repo slots carry
 // their host's cache servers. In order:
 //
-//   1. Refuse, before anything is read, a run of the workflow on_push (the
-//      forge's GITHUB_WORKFLOW) of an app repo, a repo job publishing images or
-//      a deploy job, on a branch that deploys nowhere, or on a tag, as a run
-//      started by hand can be: the command fails in one line naming the branch
-//      and the branches that deploy. A package repo's on_push, started by hand
-//      on any branch for snapshot versions, is not refused.
-//   2. changeset and update: take the tenant's GitHub App from the forge where
+//   1. Refuse, before anything is read, a deploy job in any workflow (the
+//      forge's GITHUB_WORKFLOW), and a repo job publishing images in the
+//      workflow on_push of an app repo, on a branch that deploys nowhere, or
+//      on a tag, as a run started by hand can be: the command fails in one
+//      line naming the branch and the branches that deploy. A package repo's
+//      on_push, started by hand on any branch for snapshot versions, is not
+//      refused.
+//      A promote job also compares here, before anything is read from the
+//      vault or minted:
+//      the followed run's commit (FOLLOWED_COMMIT) with the head of the
+//      environment's source on the remote, and fails or leaves the later
+//      `plx promote` a dry run as the job kind above says.
+//   2. changeset, update and promote: take the tenant's GitHub App from the forge where
 //      the step has both the variable GH_CLIENT_ID and the secret
 //      GH_PRIVATE_KEY in its environment, masking the key, and then read
 //      nothing from the vault.
@@ -55,7 +98,7 @@
 //      runner itself names cache servers and tokens, as a slot of a runner
 //      host does. A repo job publishing images in the workflow on_push, whose
 //      images carry the repo's one key, a deploy job that joins the overlay,
-//      and a changeset or update job without the App on the forge fail there,
+//      and a changeset, update or promote job without the App on the forge fail there,
 //      in one line that names the credentials missing; the last names both
 //      ways to the App.
 //   4. Read from the vault `<owner>-ci` what the job needs, every read through
@@ -76,7 +119,8 @@
 //                   without it fails for in one line, as nothing can be
 //                   deployed
 //        changeset  without the App on the forge: github-app/client-id and
-//        update     github-app/private-key
+//        update,    github-app/private-key
+//        promote
 //      A key pasted into a one-line field, of the vault or of the repository
 //      secret, gets its lines back, and each of them is masked as it is
 //      restored.
@@ -92,6 +136,7 @@
 //        changeset  the job's own repo, contents write
 //        update     the job's own repo, contents, pull requests and workflows
 //                   write
+//        promote    the job's own repo, contents and workflows write
 //      Each call waits 10 s for a connection and 30 s for its answer. Where
 //      GitHub refuses the App (401), finds it not installed on the repo
 //      (404), or does not answer, the job fails in one line naming the App's
@@ -130,29 +175,34 @@
 //  10. Hand later steps what they need. As outputs of the step:
 //        repo       server-actions-key, publishing images, for the build and
 //                   publish steps alone
-//        changeset  app-token, for the checkout that pushes and, in update,
-//        update     for gh (GH_TOKEN)
+//        changeset, app-token, for the checkout that pushes and, in update,
+//        update,    for gh (GH_TOKEN)
+//        promote
 //        repo and   joined=true, where the job joined the overlay
 //        deploy
 //      As variables of the job (GITHUB_ENV): DOCKER_CONFIG; with an npmrc,
 //      NPM_CONFIG_USERCONFIG; PLX_TURBO_SHARED_TOKEN and
 //      PLX_TURBO_TRUSTED_TOKEN where step 4 read them; PLX_TURBO_TRUSTED=local
-//      (step 9); SSH_AUTH_SOCK. No secret of the vault is a variable of the job
+//      (step 9); SSH_AUTH_SOCK; PLX_DRY_RUN=true, of a promote job that
+//      promotes nothing. No secret of the vault is a variable of the job
 //      but the two cache tokens. First on the job's PATH (GITHUB_PATH): the
 //      directory of the gh installed in step 5, and of the op installed in
 //      step 3 for a deploy job.
 //
 // Under --dry-run it reads and masks, calls no API, and writes, installs and
 // starts nothing. Exit code 1 where the refusal, a missing credential,
-// a read, the token, the install of op or gh, or a deploy job's join fails;
-// 2 for a mistake in the arguments, among them an option of another kind of
-// job, before anything is read: `--private-packages` belongs to repo,
-// changeset and update, `--publishes` to repo.
+// a read, the token, the install of op or gh, a deploy job's join, or a
+// promote job's declaration or source fails; 2 for a mistake in the
+// arguments, among them a promote job handed no commit or one that is no
+// full SHA, and an option of another kind of job, before anything is read: `--private-packages` belongs to repo,
+// changeset and update, `--publishes` to repo, and an environment to promote
+// alone, which needs one.
 //
 //   plx-ci setup repo --overlay netbird --private-packages
 //   plx-ci setup repo --publishes github
 //   plx-ci setup deploy --overlay netbird
 //   plx-ci setup changeset
+//   plx-ci setup promote staging
 //   plx-ci setup update --private-packages
 
 import { UsageError } from '@plexus-ms/lib';
@@ -168,9 +218,10 @@ export function register(program: Command): void {
     .addArgument(
       new Argument(
         '<job>',
-        'what the job is for: repo, the repo verbs; deploy, plx deploy; changeset, the changeset a bump owes; update, plx update',
+        'what the job is for: repo, the repo verbs; deploy, plx deploy; changeset, the changeset a bump owes; update, plx update; promote, plx promote',
       ).choices(JOBS),
     )
+    .argument('[environment]', 'promote: the environment the job promotes')
     .addOption(
       new Option(
         '--overlay <overlay>',
@@ -191,6 +242,7 @@ export function register(program: Command): void {
     .action(
       async (
         job: Job,
+        environment: string | undefined,
         opts: { overlay: Overlay; privatePackages?: boolean; publishes: Publishes },
         command: Command,
       ) => {
@@ -200,7 +252,10 @@ export function register(program: Command): void {
             kinds.length > 1 ? `jobs ${kinds.slice(0, -1).join(', ')} and ${kinds.at(-1)}` : `job ${kinds[0]}`;
           throw new UsageError(`${option} is an option of the ${named}, not of ${job}`);
         }
-        await setup(contextOf(command), { job, ...opts });
+        if (job === 'promote' && !environment) throw new UsageError('promote promotes an environment: name it');
+        if (job !== 'promote' && environment)
+          throw new UsageError(`an environment is an argument of the job promote, not of ${job}`);
+        await setup(contextOf(command), { job, environment, ...opts });
       },
     );
 }
