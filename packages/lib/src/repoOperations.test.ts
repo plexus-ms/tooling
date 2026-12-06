@@ -86,6 +86,7 @@ test('the answers are the questions’ defaults, and the org follows the tenant'
     ci_strategy: 'github',
     ci_overlay: 'none',
     housekeeping: false,
+    environments: {},
   });
   const byom = await render({ ci_strategy: 'byom', github_org: 'acme-gh' });
   assert.equal(byom.answers.github_org, 'acme-gh');
@@ -152,7 +153,7 @@ test('a new repo is born with git and mise', async () => {
   assert.deepEqual(
     (await render()).birth.map((b) => b.command),
     [
-      ['git', 'init'],
+      ['git', 'init', '--initial-branch=main'],
       ['mise', 'trust'],
       ['mise', 'install'],
     ],
