@@ -1,7 +1,7 @@
 // A newborn app repo through the job repo of its on_push.yml: the steps as the
 // rendered workflow lists them, read out of the job's own checkout, each run
 // here in its order, as a job of the forge (GITHUB_ACTIONS=true) on a push to
-// develop, by the walk of jobs.ts. The workflow itself runs only on the forge;
+// env/staging, by the walk of jobs.ts. The workflow itself runs only on the forge;
 // what of a step this file stands in for:
 //
 //   actions/checkout         a fresh clone of the repo's origin at the pushed commit
@@ -38,18 +38,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { parse } from 'yaml';
 import { type Caches, startCaches } from './caches.ts';
-import {
-  born,
-  bornStacks,
-  close,
-  freePort,
-  open,
-  put,
-  relock,
-  STACK_FILE_ENVIRONMENTS,
-  sh,
-  tryRun,
-} from './helpers.ts';
+import { born, bornStacks, close, ENVIRONMENTS, freePort, open, put, relock, sh, tryRun } from './helpers.ts';
 import { type Done, gitOk, of, type Step, walk } from './jobs.ts';
 
 const BROWSERS = join(import.meta.dirname, '..', 'node_modules', '.cache', 'ms-playwright');
@@ -91,7 +80,7 @@ before(async () => {
     GITHUB_REPOSITORY: 'acme/web',
     GITHUB_ACTOR: 'a-maintainer',
     GITHUB_EVENT_NAME: 'push',
-    GITHUB_REF_NAME: 'develop',
+    GITHUB_REF_NAME: 'env/staging',
     // A slot of the runner host names its host's servers and carries their tokens.
     PLX_TURBO_SHARED: `http://127.0.0.1:${sharedPort}`,
     PLX_TURBO_SHARED_TOKEN: 'a-shared-token',
@@ -107,7 +96,7 @@ before(async () => {
     tenant: 'acme',
     repo: 'web',
     ci_strategy: 'byom',
-    environments: STACK_FILE_ENVIRONMENTS,
+    environments: ENVIRONMENTS,
   });
   await born(join(repo, 'apps', 'web'), ['app-nextjs'], { name: '@acme/web' });
   await born(join(repo, 'e2e', 'web'), ['e2e-playwright'], { app: '@acme/web' });

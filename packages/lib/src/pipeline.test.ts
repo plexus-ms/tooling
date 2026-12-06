@@ -69,9 +69,15 @@ const APP = ['on_commit', 'on_pr', 'on_push'] as const;
 type AppWorkflow = (typeof APP)[number];
 type Rendered = { text: string; workflow: Workflow };
 
-/** An app repo's three workflows rendered with `answers`, as text and parsed. */
+/**
+ * Two environments as a repo declares them: one that promotes itself from main, one promoted by hand from the first.
+ * No name has a meaning to a tool, so the tests use names a tool could not know.
+ */
+const DECLARED = { qa: { promotes_from: 'main', auto_promote: true }, live: { promotes_from: 'qa' } };
+
+/** An app repo's three workflows rendered with `answers`, the two environments above declared unless they say otherwise, as text and parsed. */
 async function appRepo(answers: Answers = {}): Promise<Record<AppWorkflow, Rendered>> {
-  const result = await renderBundled(['repo-turbo'], { tenant: 'acme', ...answers });
+  const result = await renderBundled(['repo-turbo'], { tenant: 'acme', environments: DECLARED, ...answers });
   assert.deepEqual(result.errors, []);
   const of = (name: AppWorkflow): Rendered => {
     const text = textOf(result, `.github/workflows/${name}.yml`);
@@ -361,10 +367,146 @@ test('a newer push to the same ref cancels the job repo in all three workflows; 
 test('on_commit and on_pr start no run for a change to nothing but Markdown; on_push has no filter', async () => {
   const { on_commit, on_pr, on_push } = await appRepo();
   assert.deepEqual(on_commit.workflow.on, {
-    push: { 'branches-ignore': ['main', 'develop'], 'paths-ignore': ['**/*.md'] },
+    push: { 'branches-ignore': ['env/qa', 'env/live'], 'paths-ignore': ['**/*.md'] },
   });
   assert.deepEqual(on_pr.workflow.on, { pull_request: { 'paths-ignore': ['**/*.md'] } });
-  assert.deepEqual(on_push.workflow.on, { push: { branches: ['main', 'develop'] }, workflow_dispatch: null });
+  assert.deepEqual(on_push.workflow.on, { push: { branches: ['env/qa', 'env/live'] }, workflow_dispatch: null });
+});
+
+test('on_push runs on a push to the branch of each declared environment, listed by name, and on no other; on_commit on every other branch, main among them', async () => {
+  const three = {
+    staging: { promotes_from: 'main' },
+    production: { promotes_from: 'staging' },
+    demo: { promotes_from: 'main', auto_promote: true },
+  };
+  const { on_commit, on_push } = await appRepo({ environments: three });
+  const branches = ['env/staging', 'env/production', 'env/demo'];
+  assert.deepEqual(on_push.workflow.on.push, { branches });
+  assert.deepEqual(on_commit.workflow.on.push?.['branches-ignore'], branches);
+  assert.match(on_push.text, /^# On a push to the branch of an environment the repo declares, and on no other, /m);
+});
+
+test('a repo that declares no environment, or whose declaration is invalid, has no on_push and no promotion: on_commit runs on every branch', async () => {
+  for (const environments of [{}, { qa: { promotes_from: 'nowhere' } }]) {
+    const result = await renderBundled(['repo-turbo'], { tenant: 'acme', environments });
+    assert.deepEqual(result.errors, []);
+    const workflows = pathsOf(result).filter((path) => path.startsWith('.github/workflows/'));
+    assert.deepEqual(workflows, ['.github/workflows/on_commit.yml', '.github/workflows/on_pr.yml']);
+    const on_commit = parse(textOf(result, '.github/workflows/on_commit.yml')) as Workflow;
+    assert.deepEqual(on_commit.on, { push: { branches: ['**'], 'paths-ignore': ['**/*.md'] } });
+    for (const path of workflows) assert.doesNotMatch(textOf(result, path), /env\//, path);
+  }
+});
+
+test('the job repo of on_push checks out the whole history with its tags, which the version of its images needs; on_commit and on_pr check out the commit', async () => {
+  const { on_commit, on_pr, on_push } = await appRepo();
+  assert.deepEqual(on_push.workflow.jobs.repo?.steps?.[0]?.with, { 'fetch-depth': 0 });
+  for (const { workflow } of [on_commit, on_pr]) assert.equal(workflow.jobs.repo?.steps?.[0]?.with, undefined);
+});
+
+/** The promotion workflows an app repo renders with `environments`, by path, as text and parsed. */
+async function promotions(environments: unknown, answers: Answers = {}): Promise<Map<string, Rendered>> {
+  const result = await renderBundled(['repo-turbo'], { tenant: 'acme', environments, ...answers });
+  assert.deepEqual(result.errors, []);
+  return new Map(
+    pathsOf(result)
+      .filter((path) => path.startsWith('.github/workflows/promote'))
+      .map((path) => {
+        const text = textOf(result, path);
+        return [path, { text, workflow: parse(text) as Workflow }];
+      }),
+  );
+}
+
+/** The App's credentials, which setup takes from the forge where the repo holds them. */
+const APP_CREDENTIALS = { GH_CLIENT_ID: '${{ vars.GH_CLIENT_ID }}', GH_PRIVATE_KEY: '${{ secrets.GH_PRIVATE_KEY }}' };
+
+test('an environment that promotes itself from main has a workflow that, after a green run of on_commit on main, fast-forwards its branch with plx promote, pushed as the App', async () => {
+  for (const answers of SHAPES) {
+    const found = await promotions(DECLARED, answers);
+    assert.deepEqual([...found.keys()], ['.github/workflows/promote-qa.yml'], JSON.stringify(answers));
+    const { workflow } = found.get('.github/workflows/promote-qa.yml') as Rendered;
+    assert.deepEqual(workflow.on, {
+      workflow_run: { workflows: ['on_commit', 'on_push'], types: ['completed'], branches: ['main'] },
+    });
+    assert.deepEqual(workflow.permissions, { contents: 'read' });
+    assert.deepEqual(Object.keys(workflow.jobs), ['promote']);
+    const job = workflow.jobs.promote;
+    assert.equal(job?.if, "${{ github.event.workflow_run.conclusion == 'success' }}");
+    assert.equal(job?.['runs-on'], runner(String(answers.ci_strategy), 'ci-repo'));
+    assert.deepEqual(job?.concurrency, { group: 'promote-qa', 'cancel-in-progress': false });
+    assert.deepEqual(stepsOf(job), [
+      'actions/checkout',
+      'jdx/mise-action',
+      'plx-ci setup promote',
+      'actions/checkout',
+      'plx -y promote qa',
+    ]);
+    const [, , setup, checkout] = job?.steps ?? [];
+    assert.equal(setup?.id, 'setup');
+    assert.deepEqual(setup?.env, {
+      ...APP_CREDENTIALS,
+      ...(answers.ci_service_account ? { OP_SERVICE_ACCOUNT_TOKEN: '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}' } : {}),
+    });
+    // The promotion pushes with the App's token, persisted by the second checkout, so that the push starts on_push on
+    // the environment's branch; plx promote needs the whole history to tell a fast-forward.
+    assert.deepEqual(checkout?.with, { 'fetch-depth': 0, token: '${{ steps.setup.outputs.app-token }}' });
+  }
+});
+
+test('an environment that promotes itself from another environment renders the same workflow, after a green run on that environment’s branch', async () => {
+  const qa = (await promotions(DECLARED)).get('.github/workflows/promote-qa.yml') as Rendered;
+  const found = await promotions({ qa: { promotes_from: 'main' }, live: { promotes_from: 'qa', auto_promote: true } });
+  assert.deepEqual([...found.keys()], ['.github/workflows/promote-live.yml']);
+  const live = found.get('.github/workflows/promote-live.yml') as Rendered;
+  assert.deepEqual(live.workflow.on.workflow_run?.branches, ['env/qa']);
+  assert.equal(
+    live.text,
+    qa.text
+      .replaceAll('branches: [main]', 'branches: [env/qa]')
+      .replaceAll('promote-qa', 'promote-live')
+      .replaceAll('promote qa', 'promote live')
+      .replaceAll('env/qa to the head of main', 'env/live to the head of env/qa')
+      .replaceAll('on main, the branch qa promotes from', 'on env/qa, the branch live promotes from'),
+  );
+});
+
+test('two environments that promote themselves have a workflow each, and one promoted by hand has none', async () => {
+  const found = await promotions({
+    qa: { promotes_from: 'main', auto_promote: true },
+    live: { promotes_from: 'qa', auto_promote: true },
+    demo: { promotes_from: 'main', auto_promote: false },
+  });
+  assert.deepEqual([...found.keys()], ['.github/workflows/promote-live.yml', '.github/workflows/promote-qa.yml']);
+});
+
+test('a step of a promotion workflow is one command, and its only expressions are the runner, the cache of mise, the App’s credentials and token, the vault’s token and the run’s conclusion', async () => {
+  for (const ci_strategy of STRATEGIES) {
+    const allowed = new Set([
+      runner(ci_strategy, 'ci-repo'),
+      "${{ runner.environment == 'github-hosted' }}",
+      "${{ github.event.workflow_run.conclusion == 'success' }}",
+      APP_CREDENTIALS.GH_CLIENT_ID,
+      APP_CREDENTIALS.GH_PRIVATE_KEY,
+      '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}',
+      '${{ steps.setup.outputs.app-token }}',
+    ]);
+    for (const [path, { text, workflow }] of await promotions(DECLARED, { ci_strategy })) {
+      for (const expression of expressions(text)) assert.ok(allowed.has(expression), `${path}: ${expression}`);
+      for (const step of workflow.jobs.promote?.steps ?? [])
+        if (step.run) assert.doesNotMatch(step.run, /[\n;|&$`<>]/, `${path}: ${step.run}`);
+    }
+  }
+});
+
+test('no workflow a template renders holds a condition on an environment’s name or branch', () => {
+  for (const { path, text } of renderedWorkflows())
+    for (const [, condition = ''] of text.matchAll(/^\s*(?:- )?if: (.*)$/gm))
+      assert.doesNotMatch(
+        condition,
+        /env\/|qa|live|staging|production|head_branch|github\.ref/,
+        `${path}: ${condition}`,
+      );
 });
 
 test('the job repo of on_push writes packages, the job deploy reads them, and nothing else of an app repo writes anything', async () => {
@@ -486,10 +628,10 @@ test('no workflow of an app repo names plexus-ms/tooling but to install the coll
   );
   assert.ok(shapes.length > 10, `${shapes.length} shapes`);
   for (const { answers, result } of shapes)
-    for (const name of APP) {
-      const text = textOf(result, `.github/workflows/${name}.yml`);
-      assert.doesNotMatch(withoutCollection(text), /plexus-ms\/tooling/, `${name} ${JSON.stringify(answers)}`);
-      assert.equal(text.includes(CURRENT), name === 'on_push', `${name} and ${CURRENT}`);
+    for (const path of pathsOf(result).filter((p) => p.startsWith('.github/workflows/'))) {
+      const text = textOf(result, path);
+      assert.doesNotMatch(withoutCollection(text), /plexus-ms\/tooling/, `${path} ${JSON.stringify(answers)}`);
+      assert.equal(text.includes(CURRENT), path.endsWith('/on_push.yml'), `${path} and ${CURRENT}`);
     }
 });
 

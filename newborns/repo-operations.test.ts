@@ -33,12 +33,12 @@ import {
   born,
   bornStacks,
   close,
+  ENVIRONMENTS,
   git,
   mise,
   open,
   pass,
   put,
-  STACK_FILE_ENVIRONMENTS,
   sh,
   tryRun,
 } from './helpers.ts';
@@ -537,7 +537,7 @@ interface DeployStep {
 test('the job deploy of a newborn operations repo deploys two stacks of third-party software through its own steps, and one that fails leaves the other deployed', async () => {
   const dir = await born(join(here, 'deploy-job'), ['repo-operations', 'updates'], {
     tenant: 'acme',
-    environments: STACK_FILE_ENVIRONMENTS,
+    environments: ENVIRONMENTS,
   });
   const root = join(here, 'deploy-run');
   const bin = runnerTools(root);
@@ -565,7 +565,7 @@ test('the job deploy of a newborn operations repo deploys two stacks of third-pa
     GITHUB_ACTOR: 'a-maintainer',
     GITHUB_RUN_ID: '41',
     GITHUB_EVENT_NAME: 'push',
-    GITHUB_REF_NAME: 'main',
+    GITHUB_REF_NAME: 'env/production',
     RUNNER_TEMP: temp,
     RUNNER_ENVIRONMENT: 'self-hosted',
     LOGS: logs,
@@ -616,7 +616,8 @@ test('the job deploy of a newborn operations repo deploys two stacks of third-pa
 
   /** The verb step of the workflow, run as the forge runs it: its command, and its environment with the input `dry_run` given as `input`. */
   const verb = async (input: string) => {
-    const step = steps.find((s) => /\bplx deploy --environment production$/.test(s.run ?? ''));
+    // The verb deploys the environment of the branch the run is on, env/production.
+    const step = steps.find((s) => /\bplx deploy$/.test(s.run ?? ''));
     assert.ok(step?.run, 'the workflow has the verb step');
     const env = envOf(step, { '${{ inputs.dry_run }}': input });
     return tryRun('mise', ['exec', '--', ...step.run.split(' ')], dir, { ...jobEnv, ...env });

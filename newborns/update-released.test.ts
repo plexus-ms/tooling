@@ -181,29 +181,23 @@ async function repoAt(
   kind: 'app' | 'package' | 'operations',
   answers: string[] = [],
 ): Promise<string> {
-  const [branch, templates] =
-    kind === 'operations'
-      ? ['main', ['repo-operations', 'updates']]
-      : [kind === 'app' ? 'develop' : 'main', ['repo-turbo', 'updates']];
+  // Every repo is on main, its default branch, where an update lands.
+  const branch = 'main';
+  const templates = kind === 'operations' ? ['repo-operations', 'updates'] : ['repo-turbo', 'updates'];
   if (kind === 'package') answers = ['-a', 'publishes_packages=true', ...answers];
   made += 1;
   const name = `${kind}-${version}-${made}`;
   const dir = join(here, 'repos', name);
   const origin = join(here, 'origins', `${name}.git`);
-  await sh(
-    'node',
-    [plxOf(version), 'new', dir, ...(templates as string[]), '-a', 'tenant=acme', ...answers],
-    here,
-    env,
-  );
+  await sh('node', [plxOf(version), 'new', dir, ...templates, '-a', 'tenant=acme', ...answers], here, env);
   // The forge's default branch is the branch the repo is on, as a forge makes it when a first push creates one.
-  await sh('git', ['init', '--bare', '--quiet', '--initial-branch', branch as string, origin], here, env);
-  await sh('git', ['checkout', '-q', '-B', branch as string], dir, env);
+  await sh('git', ['init', '--bare', '--quiet', '--initial-branch', branch, origin], here, env);
+  await sh('git', ['checkout', '-q', '-B', branch], dir, env);
   await sh('git', ['remote', 'add', 'origin', origin], dir, env);
   await git(dir, 'add', '-A');
   const committed = await git(dir, 'commit', '-q', '-m', `born at ${version}`);
   if (!committed.ok) throw new Error(committed.output);
-  await sh('git', ['push', '-q', 'origin', branch as string], dir, env);
+  await sh('git', ['push', '-q', 'origin', branch], dir, env);
   return dir;
 }
 
@@ -629,7 +623,7 @@ async function updateJob(
 }
 
 for (const [kind, branch] of [
-  ['app', 'develop'],
+  ['app', 'main'],
   ['package', 'main'],
   ['operations', 'main'],
 ] as const) {
@@ -685,7 +679,7 @@ for (const [kind, branch] of [
 
 test('app: a repo with neither the App’s credentials on the forge nor a vault fails the setup in one line that names both ways, and runs no update', async () => {
   const repo = await repoAt(FIRST, 'app');
-  const run = await updateJob(FIRST, repo, 'develop', 'schedule', { credentials: false });
+  const run = await updateJob(FIRST, repo, 'main', 'schedule', { credentials: false });
   assert.ok(run.failed);
   assert.deepEqual(
     run.done.map((d) => d.step),

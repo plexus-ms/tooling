@@ -460,6 +460,10 @@ test('a repo born with environments holds the declaration in its marker, read ba
   );
   // Nothing computed from the declaration is written into the marker: it is computed again for every render.
   assert.doesNotMatch(text(target, 'PLEXUS.md'), /declared_environments/);
+  // The workflows follow the declaration: on_push on both branches, a promotion for the one that promotes itself.
+  assert.match(text(target, '.github/workflows/on_push.yml'), /branches: \[env\/staging, env\/production\]/);
+  assert.match(text(target, '.github/workflows/promote-staging.yml'), /branches: \[main\]/);
+  assert.equal(existsSync(join(target, '.github/workflows/promote-production.yml')), false);
   await nested(join(target, 'apps', 'web'), ['app-nextjs'], { name: 'web' });
   const stack = await nested(join(target, 'stack'), ['stack'], { apps: 'web' });
   assert.deepEqual(stack.files, ['PLEXUS.md', 'compose.yaml', 'production.yaml', 'staging.yaml']);
@@ -468,6 +472,20 @@ test('a repo born with environments holds the declaration in its marker, read ba
   // Without a file for one of them, or with a file for one that is not declared, it fails.
   write(target, { 'stack/qa.yaml': 'host: 192.0.2.3\nhostname: qa.shop.example.com\n' });
   assert.deepEqual((await doctorOf(target)).findings.length, 1);
+});
+
+test('a declaration given as text, as `plx new -a` gives it, renders the workflows as the declaration it reads as', async () => {
+  const target = scratch.fresh('turbo-environments-text');
+  const { ctx } = recording();
+  await newSite(ctx, {
+    dir: target,
+    templates: ['repo-turbo'],
+    answers: { tenant: 'acme', repo: 'shop', environments: '{qa: {promotes_from: main, auto_promote: true}}' },
+    plxVersion: bundled.version,
+    root: templatesRoot(),
+  });
+  assert.match(text(target, '.github/workflows/on_push.yml'), /branches: \[env\/qa\]/);
+  assert.match(text(target, '.github/workflows/promote-qa.yml'), /plx -y promote qa/);
 });
 
 test('a newborn repo with a stack and no declaration passes the doctor: its stack is born with no environment file', async () => {
