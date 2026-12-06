@@ -150,8 +150,15 @@ test('the branch of an environment is env/<name>, and the environment of a branc
   assert.equal(environmentOfBranch([], 'env/staging'), undefined);
 });
 
-test('the branches that deploy are listed for a refusal, and a repo that declares none says so', () => {
-  const { environments } = declareEnvironments(TWO);
-  assert.equal(describeBranches(environments, 'or'), 'env/staging or env/production');
-  assert.match(describeBranches([], 'or'), /declares no environments/);
+test('the branches that deploy are listed for a refusal, what is wrong with the declaration after them, and a repo that declares none says so', () => {
+  assert.equal(describeBranches(declareEnvironments(TWO), 'or'), 'env/staging or env/production');
+  assert.equal(describeBranches(declareEnvironments(TWO), 'and'), 'env/staging and env/production');
+  assert.equal(
+    describeBranches(declareEnvironments(undefined), 'or'),
+    'no branch, since the repo declares no environments',
+  );
+  assert.equal(
+    describeBranches(declareEnvironments({ staging: { promotes_from: 'main' }, b: {} }), 'or'),
+    'env/staging; `b` has no `promotes_from`',
+  );
 });
