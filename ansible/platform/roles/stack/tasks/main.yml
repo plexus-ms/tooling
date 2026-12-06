@@ -1,69 +1,123 @@
 ---
-- name: Deploy, and roll back what a failure after the write of compose.yaml leaves
+# Steps 3 to 8 of the playbook's header, on the environment's host as the
+# deploy user; tasks/environment.yml has read the environment before.
+- name: Deploy, and roll back what a failure after the first write leaves
   block:
-    - name: Check the variables
-      ansible.builtin.assert:
-        that:
-          - ansible_play_hosts_all | length == 1
-          - stack_name | default('') is match('^[a-z0-9][a-z0-9_-]*$')
-          - stack_environment | default('') is match('^[a-z0-9]+$')
-          - stack_compose_file | default('') | length > 0
-        fail_msg: >-
-          the stack playbook deploys one environment onto one host: an inventory of one host, a stack_name of
-          lowercase letters, digits, - and _, a stack_environment of lowercase letters and digits, and a
-          stack_compose_file
-        quiet: true
-
-    - name: Resolve the environment's project, directory and compose file
+    - name: Resolve the environment's directory and files
       ansible.builtin.set_fact:
-        stack_project: "{{ stack_name }}-{{ stack_environment }}"
-        stack_dir: "{{ stack_root }}/{{ stack_name }}-{{ stack_environment }}"
+        stack_dir: "{{ stack_root }}/{{ stack_project }}"
         stack_compose: "{{ stack_compose_file | ansible.builtin.realpath }}"
+        stack_files: [.env, .env.secret, compose.yaml]
+        stack_replaced: []
 
-    - name: Look for the environment's directory
+    - name: Look for the deploy root
       ansible.builtin.stat:
-        path: "{{ stack_dir }}"
-      register: stack_laid_out
+        path: "{{ stack_root }}"
+      register: stack_root_found
 
-    - name: Look for the environment's .env
-      ansible.builtin.stat:
-        path: "{{ stack_dir }}/.env"
-      register: stack_env
-
-    - name: Check that the platform playbook has laid the environment out
+    - name: Check that the platform has prepared the host
       ansible.builtin.assert:
         that:
-          - stack_laid_out.stat.isdir | default(false)
-          - stack_env.stat.exists
+          - stack_root_found.stat.isdir | default(false)
+          - stack_root_found.stat.writeable
         fail_msg: >-
-          {{ stack_dir ~ ('/.env' if stack_laid_out.stat.exists else '') }} is not there; the platform playbook
-          lays out an environment's directory and writes its .env before the environment's first deploy
+          {{ stack_root }} is not there, or not the deploy user's; the platform playbook prepares a host for stacks
         quiet: true
 
-    - name: Read the compose file
+    - name: Claim the port and write the route
+      when: stack_hostname | length > 0
+      ansible.builtin.script:
+        cmd: >-
+          route.sh {{ stack_root | quote }} {{ ingress_fragments_dir | quote }} {{ stack_project | quote }} {{ stack_hostname | quote }}
+          {{ stack_port_range | quote }} {{ 'check' if ansible_check_mode else '' }}
+      register: stack_route
+      changed_when: "'route=changed' in stack_route.stdout"
+      failed_when: false
+      check_mode: false
+
+    - name: Check that the route was claimed
+      when: stack_route is not skipped and stack_route.rc != 0
+      ansible.builtin.fail:
+        msg: "{{ (stack_route.stdout_lines + stack_route.stderr_lines) | first | default(stack_route.msg) }}"
+
+    - name: Lay out the environment's directory
+      ansible.builtin.file:
+        path: "{{ stack_dir }}"
+        state: directory
+        mode: "0750"
+
+    # COMPOSE_PROJECT_NAME and PLEXUS_LOOPBACK_PORT are two of the names
+    # PLATFORM_VARIABLES lists (packages/lib/src/environments.ts).
+    - name: Render .env and read the compose file
       ansible.builtin.set_fact:
         stack_text: "{{ lookup('ansible.builtin.file', stack_compose, rstrip=false) }}"
+        stack_env_text: >-
+          {{ lookup('ansible.builtin.template', 'dotenv.j2', template_vars={'variables': stack_env
+             | combine({'COMPOSE_PROJECT_NAME': stack_project})
+             | combine({'PLEXUS_LOOPBACK_PORT': stack_route.stdout | regex_findall('port=([0-9]+)') | first}
+                       if stack_route is not skipped else {})}) }}
 
-    - name: Look for the compose.yaml in place
-      ansible.builtin.stat:
-        path: "{{ stack_dir }}/compose.yaml"
-        checksum_algorithm: sha1
-      register: stack_present
-
-    # Nothing to pull or migrate where the file is the one in place: Compose
-    # re-creates nothing then, and the run reports no change.
-    - name: Compare the compose file with the one in place
+    # The lookup gives no string, but none, for an environment without secrets.
+    - name: Render .env.secret
       ansible.builtin.set_fact:
-        stack_changed: "{{ not stack_present.stat.exists or stack_present.stat.checksum != stack_text | hash('sha1') }}"
+        stack_secret_text: "{{ lookup('ansible.builtin.template', 'dotenv.j2', template_vars={'variables': stack_secrets}) or '' }}"
+      no_log: true
+
+    - name: Look for the files in place
+      ansible.builtin.stat:
+        path: "{{ stack_dir }}/{{ item }}"
+        checksum_algorithm: sha1
+      loop: "{{ stack_files }}"
+      register: stack_in_place
+
+    # .env.secret where the environment has secrets, or one is there already.
+    - name: Note the files that change
+      when: >-
+        (item.item != '.env.secret' or stack_secrets | length > 0 or item.stat.exists)
+        and (not item.stat.exists or item.stat.checksum != stack_new[item.item] | hash('sha1'))
+      vars:
+        stack_new: { .env: "{{ stack_env_text }}", .env.secret: "{{ stack_secret_text }}", compose.yaml: "{{ stack_text }}" }
+      ansible.builtin.set_fact:
+        stack_replaced: "{{ stack_replaced + [item.item] }}"
+      loop: "{{ stack_in_place.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Note which files were there
+      ansible.builtin.set_fact:
+        stack_existed: "{{ dict(stack_files | zip(stack_in_place.results | map(attribute='stat.exists'))) }}"
+        stack_changed: "{{ 'compose.yaml' in stack_replaced }}"
         stack_services: "{{ (stack_text | from_yaml).services | default({}, true) }}"
 
-    - name: Keep the compose.yaml in place as the previous copy
-      when: stack_changed and stack_present.stat.exists
+    - name: Keep each file that changes as its previous copy
+      when: stack_existed[item]
       ansible.builtin.copy:
-        src: "{{ stack_dir }}/compose.yaml"
-        dest: "{{ stack_dir }}/compose.yaml.prev"
+        src: "{{ stack_dir }}/{{ item }}"
+        dest: "{{ stack_dir }}/{{ item }}.prev"
         remote_src: true
+        mode: "{{ '0600' if item == '.env.secret' else '0640' }}"
+      loop: "{{ stack_replaced }}"
+      diff: false
+
+    - name: Note that a failure from here on is undone
+      ansible.builtin.set_fact:
+        stack_written: "{{ stack_replaced }}"
+
+    - name: Write .env
+      when: "'.env' in stack_replaced"
+      ansible.builtin.copy:
+        content: "{{ stack_env_text }}"
+        dest: "{{ stack_dir }}/.env"
         mode: "0640"
+
+    - name: Write .env.secret
+      when: "'.env.secret' in stack_replaced"
+      ansible.builtin.copy:
+        content: "{{ stack_secret_text }}"
+        dest: "{{ stack_dir }}/.env.secret"
+        mode: "0600"
+      no_log: true
+      diff: false
 
     - name: Write compose.yaml
       when: stack_changed
@@ -72,11 +126,7 @@
         dest: "{{ stack_dir }}/compose.yaml"
         mode: "0640"
 
-    - name: Note that a failure from here on is undone
-      ansible.builtin.set_fact:
-        stack_written: "{{ stack_changed }}"
-
-    # A dry run stops here: Compose would run against the file in place,
+    # A dry run stops here: Compose would run against the files in place,
     # which the dry run has not replaced.
     - name: Pull, migrate and bring the stack up
       when: not ansible_check_mode
@@ -126,8 +176,9 @@
     - name: Note that the environment is deployed
       ansible.builtin.set_fact:
         stack_outcome: >-
-          {{ ('would deploy' if stack_changed else 'unchanged') if ansible_check_mode
-             else ('deployed' if stack_changed or stack_up is changed or stack_down is changed else 'unchanged') }}
+          {{ ('would deploy' if stack_replaced or stack_route is changed else 'unchanged') if ansible_check_mode
+             else ('deployed' if stack_replaced or stack_route is changed or stack_up is changed or stack_down is changed
+                   else 'unchanged') }}
 
   rescue:
     - name: Note why the deploy failed
@@ -137,30 +188,42 @@
           {{- (' (rc ' ~ ansible_failed_result.rc ~ ')') if ansible_failed_result.rc is defined else '' }}:
           {{ (ansible_failed_result.msg | default('no message') | string).splitlines() | first | default('') }}
 
-    # Back to the previous compose.yaml, or, after a first deploy, to none:
-    # its containers and networks go, its volumes stay.
-    - name: Undo the write of compose.yaml
-      when: stack_written | default(false)
+    # Where compose.yaml was there before, back to the files it ran with: each
+    # file the run replaced from its previous copy, and one it created removed.
+    # After a first deploy, to no compose.yaml: its containers and networks go,
+    # its volumes stay, and .env and .env.secret stay with the port the route
+    # names. A dry run has written nothing to undo.
+    - name: Undo the writes
+      when: stack_written | default([]) | length > 0 and not ansible_check_mode
       block:
-        - name: Restore the previous compose.yaml
-          when: stack_present.stat.exists
+        - name: Restore the files the run replaced
+          when: stack_existed['compose.yaml'] and stack_existed[item]
           ansible.builtin.copy:
-            src: "{{ stack_dir }}/compose.yaml.prev"
-            dest: "{{ stack_dir }}/compose.yaml"
+            src: "{{ stack_dir }}/{{ item }}.prev"
+            dest: "{{ stack_dir }}/{{ item }}"
             remote_src: true
-            mode: "0640"
+            mode: "{{ '0600' if item == '.env.secret' else '0640' }}"
+          loop: "{{ stack_written }}"
+          diff: false
+
+        - name: Remove the files the run created
+          when: stack_existed['compose.yaml'] and not stack_existed[item]
+          ansible.builtin.file:
+            path: "{{ stack_dir }}/{{ item }}"
+            state: absent
+          loop: "{{ stack_written }}"
 
         - name: Bring the previous stack up
-          when: stack_present.stat.exists
+          when: stack_existed['compose.yaml']
           ansible.builtin.include_tasks: up.yml
 
         - name: Note that the environment is rolled back
-          when: stack_present.stat.exists
+          when: stack_existed['compose.yaml']
           ansible.builtin.set_fact:
             stack_outcome: "rolled back: {{ stack_outcome | regex_replace('^failed: ', '') }}"
 
         - name: Take down what the first deploy started
-          when: not stack_present.stat.exists
+          when: not stack_existed['compose.yaml']
           community.docker.docker_compose_v2:
             project_src: "{{ stack_dir }}"
             project_name: "{{ stack_project }}"
@@ -168,7 +231,7 @@
             remove_orphans: true
 
         - name: Remove the compose.yaml of the first deploy
-          when: not stack_present.stat.exists
+          when: not stack_existed['compose.yaml']
           ansible.builtin.file:
             path: "{{ stack_dir }}/compose.yaml"
             state: absent
@@ -180,8 +243,5 @@
               {{ stack_outcome }}; the undo failed too, at '{{ ansible_failed_task.name }}':
               {{ (ansible_failed_result.msg | default('no message') | string).splitlines() | first | default('') }}
 
-# The one line `plx deploy` reads (the playbook's header says its form).
-- name: Result
-  ansible.builtin.debug:
-    msg: "{{ stack_project | default('the stack') }}: {{ stack_outcome }}"
-  failed_when: stack_outcome not in ['deployed', 'unchanged', 'would deploy']
+- name: Say how the deploy ended
+  ansible.builtin.include_tasks: result.yml

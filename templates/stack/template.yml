@@ -1,5 +1,6 @@
 # One stack (PLX-Stack), rendered at stack/ in a repo with one stack and at stacks/<stack>/ in a repo with several:
-# its compose file and its marker. Its name is its directory's, or at stack/ the repo's, so no question asks it.
+# its compose file, its marker and the file of each environment the branches deploy today.
+# Its name is its directory's, or at stack/ the repo's, so no question asks it.
 name: stack
 
 # The enclosing repo's answer; whoever renders the stack passes it.
@@ -46,7 +47,11 @@ questions:
       ghcr.io/acme: lowercase letters, digits, ., _, - and :, in two or more parts parted by /{% endif %}
 
 policies:
-  # Both files are the stack's own from birth and never re-synced: the services of the compose file are the
-  # person's, the marker's body is the stack's prose, and its frontmatter is plx's.
+  # Every file is the stack's own from birth and never re-synced: the services of the compose file are the
+  # person's, the marker's body is the stack's prose, its frontmatter is plx's, and an environment's file holds the
+  # person's host, values and pointers. An update never adds an environment's file to a stack that was born without
+  # it: the files are birth-only.
   PLEXUS.md.jinja: born-once
   compose.yaml.jinja: born-once
+  production.yaml.jinja: birth-only
+  staging.yaml.jinja: birth-only

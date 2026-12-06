@@ -1,0 +1,8 @@
+{#- `variables` as a dotenv file Compose reads, as .env and .env.secret: a line
+    NAME="value" per name, in the order of the names. Inside the double quotes
+    a backslash, a double quote, a $ and the line breaks and tabs are escaped,
+    so that Compose reads every value back as written, from env_file and for
+    interpolation alike, and interpolates nothing inside one. -#}
+{% for name, value in variables | dictsort(true) %}
+{{ name }}="{{ value | string | replace('\\', '\\\\') | replace('"', '\\"') | replace('$', '\\$') | replace('\n', '\\n') | replace('\r', '\\r') | replace('\t', '\\t') }}"
+{% endfor %}

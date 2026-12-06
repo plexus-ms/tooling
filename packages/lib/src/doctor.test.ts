@@ -6,6 +6,7 @@ import { REGULAR, readTree, render, type Tree as Template } from '@plexus-ms/cli
 import { type Compose, type Mapping, parseCompose } from './compose.ts';
 import { Context } from './context.ts';
 import { type AppFacts, CHECKS, diagnose, examine, type Facts, type RepoFacts, type StackFacts } from './doctor.ts';
+import type { Environment } from './environments.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
 import type { MarkerConfig } from './marker.ts';
 import { unitsOf } from './model.ts';
@@ -13,6 +14,7 @@ import { overview } from './overview.ts';
 import type { MarkerSite } from './sites.ts';
 import { type Bundled, strayKeys } from './siteTemplates.ts';
 import { parseImage, type RepoStacks, type Stack, type StackProblem } from './stacks.ts';
+import { bundledIndex } from './standardIndex.ts';
 import { templatesRoot } from './templatesRoot.ts';
 import { type FakeExec, fakeIo, link, type Tree, UNREADABLE } from './testing/fakeIo.ts';
 import { UsageError } from './version.ts';
@@ -24,7 +26,7 @@ function namesChecked(text: string): string[] {
   const name = new RegExp(`\`(${REQUIREMENT_NAME})\``, 'g');
   return text
     .split('\n')
-    .filter((line) => line.startsWith('`plx doctor` checks'))
+    .filter((line) => line.startsWith('`plx doctor` checks') || line.startsWith('It checks'))
     .flatMap((line) => [...line.matchAll(name)].map((m) => m[1] ?? ''));
 }
 
@@ -79,6 +81,7 @@ const loaded = (over: Partial<Stack> = {}): Stack => ({
   dev: false,
   apps: [{ service: 'web', app: 'shop' }],
   pinned: [],
+  environments: [],
   ...over,
 });
 const stacksOf = (over: Partial<RepoStacks> = {}): RepoStacks => ({
@@ -156,6 +159,7 @@ const stack = (profile: string | undefined, over: Partial<StackFacts> = {}, devi
     repoApps: ['shop'],
     registries: ['ghcr.io/acme'],
     problems: [],
+    environments: [],
     packageJsons: { shop: { packageJson: { scripts: { seed: 'tsx seed.ts' } } } },
     ...over,
   };
@@ -200,6 +204,22 @@ const onStack =
   (profile: string, services: Compose['services'], over: Partial<StackFacts> = {}) =>
   (d?: string[]) =>
     stack(profile, { compose: { services }, ...over }, d);
+
+/** An environment file as the loader returns it. */
+const envFile = (name: string, over: Partial<Environment> = {}): Environment => ({
+  name,
+  file: `/r/stack/${name}.yaml`,
+  host: '192.0.2.1',
+  target: { address: '192.0.2.1' },
+  hostname: 'shop.example.com',
+  env: {},
+  secrets: {},
+  refused: { env: [], secrets: [] },
+  invalid: [],
+  unread: false,
+  problems: [],
+  ...over,
+});
 
 const problem = (code: StackProblem['code'], message: string): StackProblem => ({ code, message, stack: 'shop' });
 
@@ -270,13 +290,35 @@ const FAILING: Record<string, { unit: (deviations?: string[]) => Facts; problem:
     unit: onStack('stateless', { web: web({ env_file: ['.env', '.env.secret'] }) }),
     problem: /^service `web`: \.env\.secret is loaded, but not marked `required: false`$/,
   },
-  'PLX-Stack/NoCommittedValues': {
+  'PLX-Stack/NoCommittedSecrets': {
     unit: (deviations = []) =>
       repo({
         tracked: ['stack/.env.secret'],
         marker: { declaration: { deviations, body: reasoned(deviations) } },
       }),
     problem: /^the source repo tracks `stack\/\.env\.secret`$/,
+  },
+  'PLX-Stack/EnvironmentFile': {
+    unit: (d) =>
+      stack('stateless', { environments: [envFile('staging', { problems: ['staging.yaml: unknown key `port`'] })] }, d),
+    problem: /^staging\.yaml: unknown key `port`$/,
+  },
+  'PLX-Stack/EnvironmentParity': {
+    unit: (d) =>
+      stack('stateless', { environments: [envFile('production', { env: { A: 'x' } }), envFile('staging')] }, d),
+    problem: /^staging\.yaml lists no `A` under `env`, which production\.yaml does$/,
+  },
+  'PLX-Stack/EnvironmentCoverage': {
+    unit: (d) =>
+      stack(
+        'stateless',
+        {
+          compose: { ...STATELESS, document: { services: { web: { environment: { A: '${MODE}' } } } } },
+          environments: [envFile('staging')],
+        },
+        d,
+      ),
+    problem: /^compose\.yaml requires `MODE`, which staging\.yaml does not list under `env`$/,
   },
   'PLX-Stack/SinglePort': {
     unit: onStack('stateless', {
@@ -289,6 +331,12 @@ const FAILING: Record<string, { unit: (deviations?: string[]) => Facts; problem:
   'PLX-Stack/LoopbackPort': {
     unit: onStack('stateless', { web: web(), cache: { image: 'valkey:8', labels: tenant, ports: ['6379'] } }),
     problem: /^service `cache` publishes `6379` beyond 127\.0\.0\.1$/,
+  },
+  'PLX-Stack/HostnamePort': {
+    unit: (d) =>
+      stack('stateless', { environments: [envFile('production'), envFile('staging', { hostname: undefined })] }, d),
+    problem:
+      /^`hostname` is set in production\.yaml and left out of staging\.yaml; a stack's environment files all set it or none does$/,
   },
   'PLX-Stack/Healthcheck': {
     unit: onStack('stateless', { web: web({ healthcheck: { test: ['NONE'] } }) }),
@@ -362,6 +410,18 @@ test('a deviation that names no requirement fails, whether a reason is given or 
     [],
     'a requirement without a check',
   );
+});
+
+test('a deviation under the old name of a requirement that was renamed as it moved names the new name', () => {
+  const old = ['PLX-App', 'NoCommittedValues'].join('/');
+  for (const unit of [app({}, [old]), stack('stateless', {}, [old])])
+    assert.deepEqual(findings(unit), [
+      {
+        requirement: old,
+        problem:
+          'listed under `deviations`, but no requirement has this name: it moved to `PLX-Stack/NoCommittedSecrets`',
+      },
+    ]);
 });
 
 test('a deviation under the old name of a requirement that moved to PLX-Stack is unknown, and names the new one', () => {
@@ -468,10 +528,10 @@ test('a stack name that is no project name is a finding of the repo, of no requi
   assert.deepEqual(findings(repo({ stacks })), [{ problem: 'stacks/Up: `Up` is no Compose project name' }]);
 });
 
-test('PLX-Stack/NoCommittedValues: every tracked .env is a finding of the repo, and only a repo with a stack is bound', () => {
+test('PLX-Stack/NoCommittedSecrets: every tracked .env is a finding of the repo, and only a repo with a stack is bound', () => {
   const tracked = ['.env', 'apps/a/.env.secret', 'stack/.env', 'apps/bb/.env.example', 'docs/.envrc'];
   assert.deepEqual(
-    named(repo({ tracked }), 'PLX-Stack/NoCommittedValues').map((f) => f.problem),
+    named(repo({ tracked }), 'PLX-Stack/NoCommittedSecrets').map((f) => f.problem),
     [
       'the source repo tracks `.env`',
       'the source repo tracks `apps/a/.env.secret`',
@@ -485,7 +545,7 @@ test('PLX-Stack/NoCommittedValues: every tracked .env is a finding of the repo, 
     stacks: stacksOf({ stacks: [], problems: [{ code: 'no-repo-name', message: 'x' }] }),
   });
   assert.deepEqual(
-    named(unnamed, 'PLX-Stack/NoCommittedValues').map((f) => f.problem),
+    named(unnamed, 'PLX-Stack/NoCommittedSecrets').map((f) => f.problem),
     ['the source repo tracks `stack/.env`'],
     'a stack that cannot be named is a stack',
   );
@@ -1843,9 +1903,9 @@ test('PLX-Stack/AppInStack: of two apps, only the one no stack runs is reported'
   );
 });
 
-test('PLX-Stack/NoCommittedValues: a tracked .env is reported beside a repo name that is missing', async () => {
+test('PLX-Stack/NoCommittedSecrets: a tracked .env is reported beside a repo name that is missing', async () => {
   const { text } = await webReport((web) => (web['PLEXUS.md'] = MARKER), ['stack/.env']);
-  assert.deepEqual(text('.', 'PLX-Stack/NoCommittedValues'), ['the source repo tracks `stack/.env`']);
+  assert.deepEqual(text('.', 'PLX-Stack/NoCommittedSecrets'), ['the source repo tracks `stack/.env`']);
   assert.equal(text('.').includes(NO_NAME), true);
 });
 
@@ -2337,4 +2397,432 @@ test('a root marker that lists no templates is checked for keys where a nested m
   assert.deepEqual(findings(crossed([root, nestedApp('apps/a')], { templates: DEFAULTED })), [
     { problem: UNKNOWN_ROOT('stray') },
   ]);
+});
+
+// --- environment files ---------------------------------------------------------
+
+const FROM_ENV = `  web:
+    image: ghcr.io/acme/site:\${PLEXUS_TAG:?set}
+${SITE_SERVICES}    ports: ["127.0.0.1:\${PLEXUS_LOOPBACK_PORT:?set}:3000"]
+    healthcheck: { test: [CMD, "true"] }
+    environment:
+      MODE: \${MODE}
+      SENTRY: \${SENTRY_DSN:-}
+      REGION: \${REGION:-eu}
+      SHA: \${PLEXUS_COMMIT_SHA:-}
+      PROJECT: \${COMPOSE_PROJECT_NAME}
+      ESCAPED: $\${NOT_A_VARIABLE}
+`;
+const PRODUCTION =
+  'host: 192.0.2.1\nhostname: shop.example.com\nenv:\n  MODE: production\nsecrets:\n  API_TOKEN: op://acme/shop/token\n';
+const STAGING =
+  'host: 192.0.2.2\nhostname: staging.shop.example.com\nenv:\n  MODE: staging\nsecrets:\n  API_TOKEN: op://acme/shop-staging/token\n';
+
+/** What the stack's doctor unit finds that belongs to no requirement, over a stack with these files. */
+async function environmentFindings(files: Tree) {
+  const { of } = await webReport((web) => withStack(web, files));
+  return of('stack')
+    .filter((f) => ENVIRONMENT_REQUIREMENTS.includes(f.requirement ?? ''))
+    .map((f) => f.problem);
+}
+const ENVIRONMENT_REQUIREMENTS = [
+  'PLX-Stack/EnvironmentFile',
+  'PLX-Stack/EnvironmentParity',
+  'PLX-Stack/EnvironmentCoverage',
+  'PLX-Stack/HostnamePort',
+];
+const environmentFiles = (over: Tree = {}): Tree => ({
+  'compose.yaml': compose(FROM_ENV),
+  'production.yaml': PRODUCTION,
+  'staging.yaml': STAGING,
+  ...over,
+});
+
+test('a stack of two environments that list the same names, cover the compose file and agree on the port passes', async () => {
+  const { of } = await webReport((web) => withStack(web, environmentFiles()));
+  assert.deepEqual(of('stack'), []);
+});
+
+test('a stack without environment files is held to none of the environment checks', async () => {
+  assert.deepEqual(await environmentFindings({ 'compose.yaml': compose(FROM_ENV) }), []);
+});
+
+test('an environment file with an unknown key, no host, a secret that is no pointer or a name that is no word fails', async () => {
+  const cases: [string, string, RegExp][] = [
+    ['staging', `${STAGING}port: 1\n`, /staging\.yaml: unknown key `port`/],
+    ['staging', STAGING.replace('host: 192.0.2.2\n', ''), /staging\.yaml: has no `host`/],
+    [
+      'staging',
+      STAGING.replace('op://acme/shop-staging/token', 'plain'),
+      /staging\.yaml: `secrets` `API_TOKEN` is no `op:\/\/` pointer/,
+    ],
+    ['pre-prod', STAGING, /pre-prod\.yaml: `pre-prod` is no environment name; a name is one lowercase word/],
+    ['Staging', STAGING, /Staging\.yaml: `Staging` is no environment name/],
+  ];
+  for (const [name, text, problem] of cases) {
+    const files = environmentFiles(name === 'staging' ? { 'staging.yaml': text } : { [`${name}.yaml`]: text });
+    const found = (await environmentFindings(files)).filter((p) => problem.test(p));
+    assert.equal(found.length, 1, `${name}: ${text}`);
+  }
+});
+
+test('environment files that list different names under env or under secrets fail, naming the file and the name', async () => {
+  const env = await environmentFindings(
+    environmentFiles({ 'staging.yaml': STAGING.replace('  MODE: staging\n', '  MODE: staging\n  EXTRA: x\n') }),
+  );
+  assert.deepEqual(env, ['production.yaml lists no `EXTRA` under `env`, which staging.yaml does'].sort());
+  const secrets = await environmentFindings(
+    environmentFiles({ 'staging.yaml': `${STAGING}  OTHER: op://acme/shop/other\n` }),
+  );
+  assert.deepEqual(secrets, ['production.yaml lists no `OTHER` under `secrets`, which staging.yaml does'].sort());
+});
+
+test("a variable the compose file requires that an environment lists nowhere fails; the platform's variables and defaults are exempt", async () => {
+  const missing = await environmentFindings(
+    environmentFiles({
+      'production.yaml': PRODUCTION.replace('  MODE: production\n', ''),
+      'staging.yaml': STAGING.replace('  MODE: staging\n', ''),
+    }),
+  );
+  assert.deepEqual(missing.sort(), [
+    'compose.yaml requires `MODE`, which production.yaml does not list under `env`',
+    'compose.yaml requires `MODE`, which staging.yaml does not list under `env`',
+  ]);
+  const alone = await environmentFindings(
+    environmentFiles({
+      'compose.yaml': compose(FROM_ENV.replace('${MODE}', '${PLEXUS_TAG}')),
+      'production.yaml': PRODUCTION.replace('  MODE: production\n', ''),
+      'staging.yaml': STAGING.replace('  MODE: staging\n', ''),
+    }),
+  );
+  assert.deepEqual(alone, []);
+});
+
+test('a variable the compose file requires and an environment lists only under secrets is not covered: compose fills it from .env', async () => {
+  const swapped = environmentFiles({
+    'production.yaml':
+      'host: 192.0.2.1\nhostname: shop.example.com\nsecrets:\n  API_TOKEN: op://a/b/c\n  MODE: op://a/b/mode\n',
+    'staging.yaml': STAGING,
+  });
+  const found = await environmentFindings(swapped);
+  assert.ok(
+    found.includes(
+      'compose.yaml requires `MODE`, which production.yaml lists under `secrets` only; a secret is not interpolated: a service reads it from its environment, which `env_file` fills, so interpolate no secret',
+    ),
+    found.join('\n'),
+  );
+  assert.ok(!found.some((p) => p.includes('list it under `env`')), 'never to commit a secret as a plain value');
+});
+
+test('PLX-Stack/HostnamePort: the environment files of a stack all set hostname or all leave it out, said once', async () => {
+  const mixed = await environmentFindings(
+    environmentFiles({ 'staging.yaml': STAGING.replace('hostname: staging.shop.example.com\n', '') }),
+  );
+  assert.deepEqual(mixed, [
+    "`hostname` is set in production.yaml and left out of staging.yaml; a stack's environment files all set it or none does",
+  ]);
+  const none = await environmentFindings(
+    environmentFiles({ 'production.yaml': NO_HOSTNAME(PRODUCTION), 'staging.yaml': NO_HOSTNAME(STAGING) }),
+  );
+  assert.deepEqual(none, []);
+});
+
+/** The variables the compose file requires, as production.yaml is told, over the compose file `text`. */
+async function requiredBy(text: string): Promise<string[]> {
+  const found = await environmentFindings(environmentFiles({ 'compose.yaml': text }));
+  return found.flatMap((p) => /^compose\.yaml requires `(\w+)`, which production\.yaml/.exec(p)?.[1] ?? []).sort();
+}
+const ENV_ONLY = FROM_ENV.replace(/ {6}MODE: .*\n/, '');
+
+test('every value of the compose file is read for the variables it requires, as compose reads it: top-level volumes, networks, x- fields and lists, not keys', async () => {
+  const extra = `  extra:
+    image: postgres:16
+    command: ["run", "\${IN_LIST}"]
+    environment:
+      BARE: $BARE_VARIABLE
+    labels:
+      "\${IN_KEY}": value
+x-note: \${IN_X_FIELD}
+volumes:
+  data:
+    name: \${IN_VOLUME}
+networks:
+  back:
+    name: \${IN_NETWORK}
+`;
+  const needed = await requiredBy(compose(ENV_ONLY.replace(/ {4}environment:\n$/, '')) + extra);
+  assert.deepEqual(needed, ['BARE_VARIABLE', 'IN_LIST', 'IN_NETWORK', 'IN_VOLUME', 'IN_X_FIELD']);
+});
+
+test('a variable with a default or an alternative is not required, in any of the four forms; one with an error message is', async () => {
+  const extra = `  extra:
+    image: postgres:16
+    environment:
+      A: \${DEFAULT_DASH-x}
+      B: \${DEFAULT_COLON_DASH:-x}
+      C: \${ALT_PLUS+x}
+      D: \${ALT_COLON_PLUS:+x}
+      E: \${MESSAGE:?say}
+      F: \${MESSAGE_PLAIN?say}
+      G: \${PLAIN}
+`;
+  const needed = await requiredBy(compose(ENV_ONLY.replace(/ {4}environment:\n$/, '')) + extra);
+  assert.deepEqual(needed, ['MESSAGE', 'MESSAGE_PLAIN', 'PLAIN']);
+});
+
+test('one bad value in an environment file is one finding: no `lists no` line follows from it', async () => {
+  const cases: [string, string, string][] = [
+    ['an empty file', '', 'staging.yaml: is empty; it needs a `host`'],
+    ['no YAML', 'host: [\n', 'staging.yaml: not valid YAML: '],
+    ['no map', '- a\n', 'staging.yaml: is not a map of `host`, `hostname`, `env` and `secrets`'],
+    [
+      'an env value that is no string',
+      STAGING.replace('MODE: staging', 'MODE: 3'),
+      'staging.yaml: `env` `MODE` is not a string; quote it',
+    ],
+    [
+      'a null env value',
+      STAGING.replace('MODE: staging', 'MODE:'),
+      'staging.yaml: `env` `MODE` is not a string; quote it',
+    ],
+    [
+      'a secret that is no string',
+      STAGING.replace('op://acme/shop-staging/token', '3'),
+      'staging.yaml: `secrets` `API_TOKEN` is no `op://` pointer',
+    ],
+  ];
+  for (const [what, text, expected] of cases) {
+    const found = await environmentFindings(environmentFiles({ 'staging.yaml': text }));
+    assert.equal(found.length, 1, `${what}: ${found.join('\n')}`);
+    assert.ok(found[0]?.startsWith(expected), `${what}: ${found[0]}`);
+  }
+});
+
+test('a name under both env and secrets, and a name the platform supplies, are findings of the file', async () => {
+  const both = await environmentFindings(
+    environmentFiles({ 'staging.yaml': `${STAGING}  MODE: op://acme/shop/mode\n` }),
+  );
+  assert.ok(both.includes('staging.yaml: `MODE` is listed under both `env` and `secrets`'), both.join('\n'));
+  const platform = await environmentFindings(
+    environmentFiles({ 'staging.yaml': STAGING.replace('env:\n', 'env:\n  PLEXUS_TAG: x\n') }),
+  );
+  assert.ok(
+    platform.includes('staging.yaml: `PLEXUS_TAG` is supplied by the platform; remove it'),
+    platform.join('\n'),
+  );
+});
+
+test('a `<name>.yml` file in a stack directory is a finding of the stack', async () => {
+  const found = await environmentFindings(environmentFiles({ 'preview.yml': 'host: 192.0.2.3\n' }));
+  assert.deepEqual(found, ['preview.yml: name it preview.yaml']);
+});
+
+test('an environment that could not be read is left out of the comparisons with the others', async () => {
+  const found = await environmentFindings(environmentFiles({ 'staging.yaml': '' }));
+  assert.equal(found.length, 1, found.join('\n'));
+});
+
+/** The stack's findings over a compose file and environment files. */
+async function stackFindings(files: Tree) {
+  const { of } = await webReport((web) => withStack(web, files));
+  return of('stack');
+}
+const NO_PORT = FROM_ENV.replace(/ {4}ports: .*\n/, '');
+const NO_HOSTNAME = (text: string) => text.replace(/hostname: .*\n/, '');
+
+test('PLX-Stack/SinglePort: with environment files that all lack a hostname a stack binds no port and passes, once', async () => {
+  const found = await stackFindings(
+    environmentFiles({
+      'compose.yaml': compose(NO_PORT),
+      'production.yaml': NO_HOSTNAME(PRODUCTION),
+      'staging.yaml': NO_HOSTNAME(STAGING),
+    }),
+  );
+  assert.deepEqual(found, []);
+});
+
+test('PLX-Stack/SinglePort: without environment files a stack still binds exactly one port', async () => {
+  const found = await stackFindings({ 'compose.yaml': compose(NO_PORT) });
+  assert.deepEqual(
+    found.map((f) => [f.requirement, f.problem]),
+    [['PLX-Stack/SinglePort', 'no service binds `PLEXUS_LOOPBACK_PORT`: the stack serves no port']],
+  );
+});
+
+test('PLX-Stack/SinglePort: a stack whose environments have a hostname and binds no port fails once, by SinglePort alone', async () => {
+  const found = await stackFindings(environmentFiles({ 'compose.yaml': compose(NO_PORT) }));
+  assert.deepEqual(
+    found.map((f) => [f.requirement, f.problem]),
+    [
+      [
+        'PLX-Stack/SinglePort',
+        'no service binds `PLEXUS_LOOPBACK_PORT`, which the environments with a `hostname` need',
+      ],
+    ],
+  );
+});
+
+test('PLX-Stack/SinglePort: a stack whose environments have no hostname and binds the port fails once, by SinglePort alone', async () => {
+  const found = await stackFindings(
+    environmentFiles({ 'production.yaml': NO_HOSTNAME(PRODUCTION), 'staging.yaml': NO_HOSTNAME(STAGING) }),
+  );
+  assert.deepEqual(
+    found.map((f) => [f.requirement, f.problem]),
+    [
+      [
+        'PLX-Stack/SinglePort',
+        'service `web` binds `PLEXUS_LOOPBACK_PORT`, but no environment of the stack has a `hostname`',
+      ],
+    ],
+  );
+});
+
+test('PLX-Stack/SinglePort: with environment files a stack that binds two port mappings fails once, by SinglePort', async () => {
+  const twice = FROM_ENV.replace(/( {4}ports: )(.*)\n/, '$1[$2, "127.0.0.1:${PLEXUS_LOOPBACK_PORT:?set}:3001"]\n');
+  const found = await stackFindings(environmentFiles({ 'compose.yaml': compose(twice) }));
+  const single = found.filter((f) => f.requirement === 'PLX-Stack/SinglePort');
+  assert.equal(single.length, 1, found.map((f) => f.problem).join('\n'));
+  assert.equal(found.length, 1);
+});
+
+test('a name the platform supplies, or listed under both maps, is not also reported as missing from the other files', async () => {
+  const platform = await environmentFindings(
+    environmentFiles({ 'staging.yaml': STAGING.replace('env:\n', 'env:\n  PLEXUS_TAG: x\n') }),
+  );
+  assert.deepEqual(platform, ['staging.yaml: `PLEXUS_TAG` is supplied by the platform; remove it']);
+  const both = await environmentFindings(
+    environmentFiles({ 'staging.yaml': `${STAGING}  MODE: op://acme/shop/mode\n` }),
+  );
+  assert.deepEqual(both, ['staging.yaml: `MODE` is listed under both `env` and `secrets`']);
+});
+
+test('a malformed host is one finding of the file', async () => {
+  const found = await environmentFindings(
+    environmentFiles({ 'staging.yaml': STAGING.replace('192.0.2.2', 'ssh://192.0.2.2') }),
+  );
+  assert.equal(found.length, 1);
+  assert.match(found[0] ?? '', /^staging\.yaml: `host` is not `\[user@\]address\[:port\]`/);
+});
+
+test('the findings on environment files cite their requirements, and a deviation of the stack silences each', async () => {
+  const cases: [string, Tree, string][] = [
+    ['PLX-Stack/EnvironmentFile', environmentFiles({ 'staging.yaml': `${STAGING}port: 1\n` }), 'unknown key'],
+    ['PLX-Stack/EnvironmentFile', environmentFiles({ 'preview.yml': 'host: 192.0.2.3\n' }), 'name it preview.yaml'],
+    [
+      'PLX-Stack/EnvironmentFile',
+      environmentFiles({ 'staging.yaml': STAGING.replace('192.0.2.2', 'ssh://x') }),
+      '`host` is not',
+    ],
+    [
+      'PLX-Stack/EnvironmentParity',
+      environmentFiles({ 'staging.yaml': STAGING.replace('  MODE: staging\n', '') }),
+      'lists no `MODE`',
+    ],
+    [
+      'PLX-Stack/EnvironmentCoverage',
+      environmentFiles({
+        'staging.yaml': STAGING.replace('  MODE: staging\n', ''),
+        'production.yaml': PRODUCTION.replace('  MODE: production\n', ''),
+      }),
+      'requires `MODE`',
+    ],
+    [
+      'PLX-Stack/HostnamePort',
+      environmentFiles({ 'staging.yaml': NO_HOSTNAME(STAGING) }),
+      '`hostname` is set in production.yaml',
+    ],
+  ];
+  for (const [name, files, text] of cases) {
+    const { of } = await webReport((web) => withStack(web, files));
+    const found = of('stack').filter((f) => f.requirement === name);
+    assert.ok(
+      found.some((f) => f.problem.includes(text)),
+      `${name}: ${text}`,
+    );
+    const silenced = await webReport((web) => {
+      withStack(web, files);
+      (web.stack as Tree)['PLEXUS.md'] =
+        `---\nprofile: stateless\ndeviations: [${name}]\n---\n\n- \`${name}\`: because.\n`;
+    });
+    assert.deepEqual(
+      silenced.of('stack').filter((f) => f.requirement === name && !f.problem.startsWith('listed under')),
+      [],
+      name,
+    );
+  }
+});
+
+test('one fault, one finding: env that is no map, an empty hostname, and hostnames that differ', async () => {
+  const noMap = await environmentFindings(
+    environmentFiles({ 'staging.yaml': STAGING.replace(/env:\n {2}MODE: staging\n/, 'env: [a]\n') }),
+  );
+  assert.equal(noMap.length, 1, noMap.join('\n'));
+  assert.match(noMap[0] ?? '', /^staging\.yaml: `env` is not a map/);
+  const noSecretsMap = await environmentFindings(
+    environmentFiles({ 'staging.yaml': STAGING.replace(/secrets:\n.*\n/, 'secrets: x\n') }),
+  );
+  assert.equal(noSecretsMap.length, 1, noSecretsMap.join('\n'));
+  const empty = await stackFindings(
+    environmentFiles({ 'staging.yaml': STAGING.replace(/hostname: .*\n/, 'hostname: ""\n') }),
+  );
+  assert.deepEqual(
+    empty.map((f) => [f.requirement, f.problem]),
+    [['PLX-Stack/EnvironmentFile', 'staging.yaml: `hostname` is not a non-empty string']],
+  );
+  const mixed = await stackFindings(
+    environmentFiles({ 'compose.yaml': compose(NO_PORT), 'staging.yaml': NO_HOSTNAME(STAGING) }),
+  );
+  assert.deepEqual(
+    mixed.map((f) => f.requirement),
+    ['PLX-Stack/HostnamePort'],
+  );
+});
+
+test('a cyclic alias in compose.yaml is reported as a compose file that cannot be read, and doctor survives it', async () => {
+  const { of } = await webReport((web) =>
+    withStack(web, {
+      'compose.yaml': `x-a: &a\n  self: *a\nservices:\n  web:\n    image: ghcr.io/acme/site:\${PLEXUS_TAG:?set}\n    labels: *a\n`,
+    }),
+  );
+  const found = of('stack').filter((f) => f.requirement === 'PLX-Stack/Compose');
+  assert.equal(found.length, 1);
+  assert.match(found[0]?.problem ?? '', /aliases form a cycle/);
+});
+
+test('a deviation under a requirement the standard removed is told so, and the index no longer names it', () => {
+  // Joined at run time, as a removed name must not read as a citation of the compendium's.
+  const removed = [['PLX-Stack', 'PathPrefix'].join('/'), ['PLX-Ingress', 'PrefixInRecord'].join('/')];
+  for (const name of removed) {
+    assert.equal(bundledIndex().citable.includes(name), false, `${name} is in the index`);
+    // Also with an index that still names it, as an earlier version's does.
+    for (const index of [KNOWN, new Set([...KNOWN, name])])
+      assert.deepEqual(diagnose([stack('stateless', {}, [name])], index).units[0]?.findings, [
+        {
+          requirement: name,
+          problem:
+            'listed under `deviations`, but this requirement was removed from the standard: the deviation can go',
+        },
+      ]);
+  }
+});
+
+test('a deviation under a name released in an earlier version is told what it is now', () => {
+  // Joined at run time, as the old name must not read as a citation of the compendium's.
+  const old = ['PLX-Stack', 'NoCommittedValues'].join('/');
+  const stale = new Set([...KNOWN, old]);
+  const found = diagnose([stack('stateless', {}, [old])], stale).units[0]?.findings;
+  assert.deepEqual(found, [
+    {
+      requirement: old,
+      problem: 'listed under `deviations`, but no requirement has this name: it is now `PLX-Stack/NoCommittedSecrets`',
+    },
+  ]);
+  // The old name silences nothing: the check of the new name still runs.
+  const tracked = repo({
+    tracked: ['stack/.env'],
+    marker: { declaration: { deviations: [old], body: reasoned([old]) } },
+  });
+  assert.ok(
+    diagnose([tracked], stale).units[0]?.findings.some((f) => f.requirement === 'PLX-Stack/NoCommittedSecrets'),
+  );
 });

@@ -412,7 +412,7 @@ test('the check sets the root up again where what is on disk is no longer what t
 
 // --- the job deploy ----------------------------------------------------------------------
 
-/** The deploy key as the vault holds it: made up. */
+/** The deploy key as the repository secret holds it: made up. */
 const DEPLOY_KEY = '-----BEGIN OPENSSH PRIVATE KEY-----\nbmV3Ym9ybi1kZXBsb3kta2V5\n-----END OPENSSH PRIVATE KEY-----';
 
 /** The two stacks of third-party software, each on a host of its own: `broken` cannot pull its image. */
@@ -441,8 +441,8 @@ function stand(bin: string, name: string, script: string): void {
 }
 
 /**
- * The tools of a runner that a deploy reaches, as stand-ins on a PATH of their own. `op` answers the deploy key and
- * nothing else.
+ * The tools of a runner that a deploy reaches, as stand-ins on a PATH of their own. `op` answers its version and
+ * reads nothing: the deploy key is a repository secret, and the stacks of this repo have no secrets.
  */
 function runnerTools(root: string): string {
   const bin = join(root, 'bin');
@@ -453,7 +453,6 @@ function runnerTools(root: string): string {
     'op',
     `echo "op $*" >> "$LOGS/op"
 [ "$1" = --version ] && { echo 2.42.0; exit 0; }
-[ "$1 $2" = "read op://acme-ci/deploy-ssh/private key?ssh-format=openssh" ] && { printf '%s\\n' '${DEPLOY_KEY.replaceAll('\n', "' '")}'; exit 0; }
 echo "op: no item $2" >&2; exit 1`,
   );
   // setup starts the agent on a socket and feeds it the key; the stand-ins record both.
@@ -464,25 +463,35 @@ echo "op: no item $2" >&2; exit 1`,
 }
 
 /**
- * The stack playbook in a collection plexus.platform under `collections`, as the workflow installs it: on each host,
- * reached without ssh, it logs the host, the stack, the environment, whether it runs in check mode and the agent it was
- * handed, and ends as the playbook's task Result does: `deployed`, `would deploy` in check mode, and a failed pull for
- * the stack `broken`.
+ * The stack playbook in a collection plexus.platform under `collections`, as the workflow installs it: on the host its
+ * environment's file names, reached without ssh, it logs the host, the stack, the environment named by the file, whether
+ * it runs in check mode and the agent it was handed, and ends as the playbook's task Result does: `deployed`, `would
+ * deploy` in check mode, and a failed pull for the stack `broken`.
  */
 function standInCollection(collections: string): void {
   put(join(collections, 'ansible_collections', 'plexus', 'platform'), {
     'galaxy.yml': 'namespace: plexus\nname: platform\nversion: 0.0.0\nreadme: README.md\nauthors: [acme]\n',
-    'playbooks/stack.yml': `- name: The stack playbook, stood in for
-  hosts: all
+    'playbooks/stack.yml': `- name: Read the environment's file, as the playbook does
+  hosts: localhost
   connection: local
   gather_facts: false
+  tasks:
+    - name: Add the environment's host
+      ansible.builtin.add_host:
+        name: "{{ (lookup('ansible.builtin.file', stack_environment_file) | from_yaml).host }}"
+        groups: stack_host
+        ansible_connection: local
+- name: The stack playbook, stood in for
+  hosts: stack_host
+  gather_facts: false
   vars:
-    project: "{{ stack_name }}-{{ stack_environment }}"
+    environment_name: "{{ stack_environment_file | basename | regex_replace('[.]yaml$', '') }}"
+    project: "{{ stack_name }}-{{ environment_name }}"
     fails: "{{ stack_name == 'broken' and not ansible_check_mode }}"
   tasks:
     - name: Log the run
       ansible.builtin.set_fact:
-        logged: "{{ lookup('ansible.builtin.pipe', 'echo ' ~ ([inventory_hostname, stack_name, stack_environment, ansible_check_mode] | join(' ')) ~ ' $SSH_AUTH_SOCK >> $LOGS/ansible') }}"
+        logged: "{{ lookup('ansible.builtin.pipe', 'echo ' ~ ([inventory_hostname, stack_name, environment_name, ansible_check_mode] | join(' ')) ~ ' $SSH_AUTH_SOCK >> $LOGS/ansible') }}"
     # As the playbook's own: one debug, failed where the outcome is a failure.
     - name: Result
       ansible.builtin.debug:
@@ -521,7 +530,8 @@ test('the job deploy of a newborn operations repo deploys two stacks of third-pa
   for (const [stack, host] of Object.entries(STACKS))
     put(dir, {
       [`stacks/${stack}/compose.yaml`]: COMPOSE.replace('%STACK%', stack),
-      [`inventory/host_vars/${host}.yml`]: `plexus_deploy_target: ssh://deploy@${host}\nplexus_apps:\n  - name: ${stack}\n`,
+      [`stacks/${stack}/production.yaml`]: `host: ${host}\nhostname: ${stack}.example.com\n`,
+      [`stacks/${stack}/staging.yaml`]: `host: ${host}\nhostname: ${stack}.staging.example.com\n`,
     });
   await assertBuilt(dir);
   // The stacks are deployable as born and written: plx doctor finds nothing.
@@ -551,7 +561,8 @@ test('the job deploy of a newborn operations repo deploys two stacks of third-pa
   standInCollection(join(temp, 'collections'));
   /** The values of the expressions a step's environment holds here. */
   const expressions: Record<string, string> = {
-    '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}': 'a-service-account-token',
+    '${{ secrets.DEPLOY_SSH_KEY }}': DEPLOY_KEY,
+    '${{ secrets.DEPLOY_VAULT_TOKEN }}': 'a-vault-token',
     '${{ github.token }}': 'a-job-token',
     '${{ runner.temp }}': temp,
   };
@@ -578,13 +589,10 @@ test('the job deploy of a newborn operations repo deploys two stacks of third-pa
     jobEnv = { ...jobEnv, ...handedOn(files.GITHUB_ENV) };
   }
   // The deploy key is in the agent, the job is logged in to the registry, and the setup step asked the forge for
-  // nothing and read nothing else.
+  // nothing and read nothing from the vault.
   assert.match(readFileSync(join(logs, 'agent'), 'utf8'), /^ssh-agent -a .*ssh-agent\.sock$/m);
   assert.match(readFileSync(join(logs, 'agent'), 'utf8'), /^ssh-add - 3$/m);
-  assert.deepEqual(readFileSync(join(logs, 'op'), 'utf8').trim().split('\n'), [
-    'op --version',
-    'op read op://acme-ci/deploy-ssh/private key?ssh-format=openssh',
-  ]);
+  assert.deepEqual(readFileSync(join(logs, 'op'), 'utf8').trim().split('\n'), ['op --version']);
   assert.equal(existsSync(join(logs, 'curl')), false, 'the operations repo’s setup asks the forge for nothing');
   assert.deepEqual(handedOn(files.GITHUB_OUTPUT), {}, 'it mints no token for another repo');
   assert.match(jobEnv.SSH_AUTH_SOCK ?? '', /ssh-agent\.sock$/);
@@ -592,7 +600,7 @@ test('the job deploy of a newborn operations repo deploys two stacks of third-pa
 
   /** The verb step of the workflow, run as the forge runs it: its command, and its environment with the input `dry_run` given as `input`. */
   const verb = async (input: string) => {
-    const step = steps.find((s) => /\bdeploy --environment production --inventory inventory$/.test(s.run ?? ''));
+    const step = steps.find((s) => /\bplx deploy --environment production$/.test(s.run ?? ''));
     assert.ok(step?.run, 'the workflow has the verb step');
     const env = envOf(step, { '${{ inputs.dry_run }}': input });
     return tryRun('mise', ['exec', '--', ...step.run.split(' ')], dir, { ...jobEnv, ...env });
@@ -604,10 +612,7 @@ test('the job deploy of a newborn operations repo deploys two stacks of third-pa
   /** A run's line in the log: the host, the stack, production, check mode or not, and the agent setup handed on. */
   const expect = (stack: keyof typeof STACKS, check: string) =>
     `${STACKS[stack]} ${stack} production ${check} ${jobEnv.SSH_AUTH_SOCK}`;
-  const BLOCKS = [
-    'broken-production → ssh://deploy@broken.example.internal',
-    'good-production → ssh://deploy@good.example.internal',
-  ];
+  const BLOCKS = ['broken-production → broken.example.internal', 'good-production → good.example.internal'];
 
   // The dry run: the playbook's own, in check mode, for both stacks.
   const dry = await verb('true');

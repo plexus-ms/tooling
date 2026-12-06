@@ -52,7 +52,7 @@ questions:
 
   ci_overlay:
     type: str
-    help: "How a deploy of a third-party app reaches its host (§ 8 PLX-Delivery): none, as the inventory names it; netbird, over the tenant's overlay, which a job on the forge's runners joins for its length"
+    help: "How a deploy of a third-party app reaches its host (§ 8 PLX-Delivery): none, as the host of each environment file names it; netbird, over the tenant's overlay, which a job on the forge's runners joins for its length"
     choices:
       - none
       - netbird

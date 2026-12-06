@@ -7,8 +7,9 @@
 // has the repo's name, or several at `stacks/<name>/compose.yaml`, each named
 // after its directory. No compose file of a stack lives at the repo's root or
 // inside an app. A stack's directory may hold `compose.dev.yaml`, which is
-// reported (`dev`) and never read, and a `PLEXUS.md`, whose frontmatter is
-// returned as `marker`. An app is a directory under `apps/` that holds a
+// reported (`dev`) and never read, a `PLEXUS.md`, whose frontmatter is
+// returned as `marker`, and one `<name>.yaml` per environment, returned as
+// `environments` (environments.ts states the file's shape). An app is a directory under `apps/` that holds a
 // `Dockerfile`.
 //
 // The repo's name is the `repo` key (REPO_KEY) of its root `PLEXUS.md`, a non-empty
@@ -45,6 +46,8 @@
 //                         (lowercase letters, digits, `-` and `_`, starting
 //                         with a letter or digit)
 //   bad-compose           a `compose.yaml` that is not YAML compose can read
+//   bad-environment-file  a `<name>.yml` in a stack's directory, which is no
+//                         environment file; the problem says to name it `.yaml`
 //   unused-app            an app that no stack uses
 //   unknown-app           a service whose image carries the tag variable and
 //                         names no app, or whose pinned image is in a registry
@@ -54,9 +57,14 @@
 import { join, relative, resolve } from 'node:path';
 import { type Compose, parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
+import { type Environment, readEnvironments } from './environments.ts';
 import { MARKER_FILE, splitFrontmatter } from './marker.ts';
 import { APPS_DIR } from './model.ts';
 import { isDirectory } from './overview.ts';
+
+/** The names of a stack's compose files: the one the deploy reads, and the one a developer runs locally. */
+export const COMPOSE_FILE = 'compose.yaml';
+export const DEV_COMPOSE_FILE = 'compose.dev.yaml';
 
 /** The key of the root marker that names the repo; a key of the marker's own, no question of a template. */
 export const REPO_KEY = 'repo';
@@ -93,6 +101,8 @@ export interface Stack {
   apps: StackApp[];
   /** The services that run an image pinned literally, in the file's order. */
   pinned: StackPin[];
+  /** Its environments, by name: the `<name>.yaml` files of the directory (environments.ts). */
+  environments: Environment[];
 }
 
 /** What a repo's stacks are and what is wrong with how they are laid out. */
@@ -116,6 +126,7 @@ export type StackProblemCode =
   | 'no-compose'
   | 'bad-name'
   | 'bad-compose'
+  | 'bad-environment-file'
   | 'unused-app'
   | 'unknown-app';
 
@@ -203,9 +214,17 @@ async function stackAt(
   apps: string[],
   problems: StackProblem[],
 ): Promise<Read> {
-  const entries = new Set((await ctx.readDir(dir)).map((e) => e.name));
+  const listing = await ctx.readDir(dir);
+  const entries = new Set(listing.map((e) => e.name));
+  const files = listing.filter((e) => !e.directory).map((e) => e.name);
+  for (const file of files.filter((f) => f.endsWith('.yml')))
+    problems.push({
+      code: 'bad-environment-file',
+      message: `${file}: name it ${file.slice(0, -'.yml'.length)}.yaml`,
+      stack: name,
+    });
   const marker = entries.has(MARKER_FILE) ? await readMarker(ctx, join(dir, MARKER_FILE)) : undefined;
-  const file = join(dir, 'compose.yaml');
+  const file = join(dir, COMPOSE_FILE);
   const used: Pick<Stack, 'apps' | 'pinned'> = { apps: [], pinned: [] };
   let images: Image[] = [];
   const text = await ctx.readFile(file).catch(() => undefined);
@@ -225,9 +244,14 @@ async function stackAt(
     name,
     dir,
     compose: file,
-    dev: entries.has('compose.dev.yaml'),
+    dev: entries.has(DEV_COMPOSE_FILE),
     ...(marker === undefined ? {} : { marker }),
     ...used,
+    environments: await readEnvironments(
+      ctx,
+      dir,
+      files.filter((f) => f.endsWith('.yaml') && f !== COMPOSE_FILE && f !== DEV_COMPOSE_FILE),
+    ),
   };
   return { stack, images, hasCompose: text !== undefined };
 }

@@ -148,16 +148,13 @@ jobs:
         env:
           MISE_SYSTEM_SHIMS_DIR: ${{ runner.temp }}/mise-system-shims
         run: mise use -g node@{% endraw %}{{ node_version }}{% raw %} 'npm:@plexus-ms/cli[allow_low_downloads=true]@{% endraw %}{{ _plexus_version }}{% raw %}' 'npm:@plexus-ms/cli-ci[allow_low_downloads=true]@{% endraw %}{{ _plexus_version }}{% raw %}'
+      # Setup holds the deploy key, a repository secret, in an agent, and reads the vault of the CI only to join the overlay.
       - id: setup
         env:
-          GITHUB_TOKEN: ${{ github.token }}{% endraw %}{% if ci_service_account %}{% raw %}
+          GITHUB_TOKEN: ${{ github.token }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}{% endraw %}{% if ci_service_account and ci_overlay == 'netbird' %}{% raw %}
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}{% endraw %}{% endif %}
         run: plx-ci setup deploy --overlay {{ ci_overlay }}{% raw %}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ github.repository_owner }}/operations
-          token: ${{ steps.setup.outputs.operations-token }}
-          path: operations
       # Ansible, at the major the collection is tested with, and the collection plexus.platform at the Plexus version of
       # the plx above, which plx deploy runs the stack playbook of, with the community.docker its galaxy.yml names where
       # Ansible's own is older: installed outside the checkout as plx is, the collection where the verb's Ansible looks.
@@ -169,9 +166,12 @@ jobs:
         env:
           ANSIBLE_COLLECTIONS_PATH: ${{ runner.temp }}/collections
         run: ansible-galaxy collection install 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,{% endraw %}{{ _plexus_version }}{% raw %}'
+      # The stack playbook resolves the stacks' secrets with the read-only token of the tenant's vault, the repository
+      # secret DEPLOY_VAULT_TOKEN, which this step alone holds; the Connect server of a slot reads another vault.
       - env:
           ANSIBLE_COLLECTIONS_PATH: ${{ runner.temp }}/collections
-        run: plx deploy --inventory operations/inventory{% endraw %}
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.DEPLOY_VAULT_TOKEN }}
+        run: env -u OP_CONNECT_HOST -u OP_CONNECT_TOKEN plx deploy{% endraw %}
 {%- if ci_overlay == 'netbird' %}{% raw %}
       - if: ${{ always() && steps.setup.outputs.joined == 'true' }}
         run: sudo netbird down || true{% endraw %}
