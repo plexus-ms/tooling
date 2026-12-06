@@ -36,6 +36,9 @@ import { startRegistry } from './registry.ts';
 const RELEASED = '0.134.1';
 const FIRST = '0.135.0';
 const SECOND = '0.136.0';
+// The released version whose template stack renders no environment file, and the one after it, packed here.
+const STACKED = '0.138.0';
+const NEXT = '0.139.0';
 
 const WORKSPACE = join(import.meta.dirname, '..');
 const CLI = join(WORKSPACE, 'packages', 'cli');
@@ -93,11 +96,16 @@ before(async () => {
   mkdirSync(tarballs);
   // The released ones come from npm, the engine and the plx that bundles the templates it was born with.
   for (const name of ['cli-template', 'cli'])
-    execFileSync('npm', ['pack', `@plexus-ms/${name}@${RELEASED}`, '--registry', NPM, '--pack-destination', tarballs], {
-      cwd: here,
-      stdio: 'ignore',
-    });
-  for (const version of [FIRST, SECOND]) packAs(version, tarballs);
+    for (const released of [RELEASED, STACKED])
+      execFileSync(
+        'npm',
+        ['pack', `@plexus-ms/${name}@${released}`, '--registry', NPM, '--pack-destination', tarballs],
+        {
+          cwd: here,
+          stdio: 'ignore',
+        },
+      );
+  for (const version of [FIRST, SECOND, NEXT]) packAs(version, tarballs);
   const registry = await startRegistry(tarballs);
   stop = registry.stop;
   const npmrc = join(here, 'npmrc.update');
@@ -143,7 +151,7 @@ esac`,
     GIT_CONFIG_VALUE_1: 'false',
   };
   mkdirSync(env.HOME as string, { recursive: true });
-  for (const version of [RELEASED, FIRST, SECOND])
+  for (const version of [RELEASED, FIRST, SECOND, STACKED, NEXT])
     await sh(
       'npm',
       [
@@ -253,25 +261,25 @@ for (const kind of ['app', 'operations'] as const) {
   });
 }
 
-/** A stack of the released version in `repo`, at `stacks/docs`, with its files committed and pushed; the branch the repo is on. */
+/** A stack of version 0.138.0 in `repo`, at `stacks/docs`, with its files committed and pushed; the branch the repo is on. */
 async function addStack(repo: string): Promise<void> {
-  await sh('node', [plxOf(RELEASED), 'new', 'stacks/docs', 'stack', '-a', 'tenant=acme'], repo, env);
+  await sh('node', [plxOf(STACKED), 'new', 'stacks/docs', 'stack'], repo, env);
   await git(repo, 'add', '-A');
   await git(repo, 'commit', '-q', '-m', 'a stack of the released version');
   await sh('git', ['push', '-q', 'origin', 'main'], repo, env);
 }
 
-test(`operations: a stack of ${RELEASED} gets no environment file from the update, which touches none the person wrote`, async () => {
-  const repo = await repoAt(RELEASED, 'operations');
+test(`operations: a stack of ${STACKED} gets no environment file from the update, which touches none the person wrote`, async () => {
+  const repo = await repoAt(STACKED, 'operations');
   await addStack(repo);
   const written = 'host: deploy@own.example.com\nenv: {}\nsecrets: {}\n';
   writeFileSync(join(repo, 'stacks', 'docs', 'production.yaml'), written);
   await git(repo, 'add', '-A');
   await git(repo, 'commit', '-q', '-m', 'the production file, written by a person');
   await sh('git', ['push', '-q', 'origin', 'main'], repo, env);
-  const taken = await take(FIRST, repo, FIRST);
+  const taken = await take(NEXT, repo, NEXT);
   assert.ok(taken.ok, taken.output);
-  const files = execFileSync('git', ['ls-tree', '--name-only', `plexus/${FIRST}`, 'stacks/docs/'], {
+  const files = execFileSync('git', ['ls-tree', '--name-only', `plexus/${NEXT}`, 'stacks/docs/'], {
     cwd: originOf(repo),
     encoding: 'utf8',
   })
