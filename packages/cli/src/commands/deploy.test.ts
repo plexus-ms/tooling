@@ -72,6 +72,7 @@ exit 1
  * the Result's.
  */
 const ANSIBLE = `printf '%s\\n' "$*" >> "$FAKE/ansible.log"
+printf 'token=%s connect=%s\\n' "\${OP_SERVICE_ACCOUNT_TOKEN:-}" "\${OP_CONNECT_HOST:-}" >> "$FAKE/op-env.log"
 check= syntax= name= envfile= file= last=
 # An extra variable as Ansible reads it: a JSON object, else key=value words split on whitespace, which a word with no
 # \`=\` is no variable of.
@@ -661,29 +662,44 @@ test('a refusal gives the loader’s message as it wrote it: an op:// pointer st
   );
 });
 
-test('in CI an environment with secrets and no vault token is refused by naming the repository secret, before any host or registry is touched; a person at a checkout is not', async () => {
+test('in CI an environment with secrets and no vault token is refused by naming the token, before any host or registry is touched; a person at a checkout is not', async () => {
   const withSecrets = (f: Fixture) =>
     put(f.repo, environment('admin', 'staging', 'a.example.com', 'secrets: {TOKEN: op://acme/admin/token}\n'));
-  const ci = { GITHUB_ACTIONS: 'true', OP_SERVICE_ACCOUNT_TOKEN: '' };
+  const ci = { GITHUB_ACTIONS: 'true', OP_SERVICE_ACCOUNT_TOKEN: '', OP_CONNECT_HOST: '', OP_CONNECT_TOKEN: '' };
   const f = fixture();
   withSecrets(f);
   await assert.rejects(
     plx(staging(f), f.fake, ci),
     (e: unknown) =>
       e instanceof UsageError &&
-      e.message.includes('DEPLOY_VAULT_TOKEN') &&
+      e.message.includes('OP_SERVICE_ACCOUNT_TOKEN') &&
       e.message.includes('stacks/admin/staging.yaml'),
   );
   assert.equal(existsSync(join(f.fake, 'ansible.log')), false, 'no playbook ran');
   assert.equal(existsSync(join(f.fake, 'docker.log')), false, 'no registry was read');
-  // A token, a person's session (no CI), or no secrets at all: the run goes on.
+  // A token, a runner's Connect server, a person's session (no CI), or no secrets at all: the run goes on.
   await plx(staging(f), f.fake, { ...ci, OP_SERVICE_ACCOUNT_TOKEN: 'a-token' });
+  await plx(staging(f), f.fake, { ...ci, OP_CONNECT_HOST: 'http://localhost:8080', OP_CONNECT_TOKEN: 'a-token' });
   const person = fixture();
   withSecrets(person);
   await plx(staging(person), person.fake, { GITHUB_ACTIONS: '', OP_SERVICE_ACCOUNT_TOKEN: '' });
   const bare = fixture();
   await plx(staging(bare), bare.fake, ci);
   assert.equal(runs(bare.fake).length, 3);
+});
+
+test('the playbook reads the vault with one credential: the Connect server where a pair is present, the token otherwise', async () => {
+  const none = { OP_SERVICE_ACCOUNT_TOKEN: '', OP_CONNECT_HOST: '', OP_CONNECT_TOKEN: '' };
+  const connect = { OP_CONNECT_HOST: 'http://127.0.0.1:8080', OP_CONNECT_TOKEN: 'a-connect-token' };
+  const seen = async (env: Record<string, string>) => {
+    const f = fixture();
+    await plx(staging(f), f.fake, { ...none, ...env });
+    // The syntax check and the run each write one line: the run's, the last, is the one that matters.
+    return readFileSync(join(f.fake, 'op-env.log'), 'utf8').trim().split('\n').at(-1);
+  };
+  assert.equal(await seen({ ...connect, OP_SERVICE_ACCOUNT_TOKEN: 'a-token' }), 'token= connect=http://127.0.0.1:8080');
+  assert.equal(await seen({ OP_SERVICE_ACCOUNT_TOKEN: 'a-token' }), 'token=a-token connect=');
+  assert.equal(await seen(connect), 'token= connect=http://127.0.0.1:8080');
 });
 
 test('in the human mode plx deploy prints no result on stdout, and with --json the result', async () => {

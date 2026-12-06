@@ -165,11 +165,9 @@ test('an app repo’s three workflows each hold the job repo in full: checkout, 
   }
 });
 
-/** The repository secrets of a deploy: the key it reaches the hosts with, and the read-only token of the vault of the stacks' secrets. */
-const DEPLOY_KEY = '${{ secrets.DEPLOY_SSH_KEY }}';
-const DEPLOY_TOKEN = '${{ secrets.DEPLOY_VAULT_TOKEN }}';
-/** The verb in the job deploy: the Connect server of a slot reads another vault, so the verb's `op` never sees it. */
-const VERB = 'env -u OP_CONNECT_HOST -u OP_CONNECT_TOKEN plx deploy';
+/** The one secret of a deploy: the token of the CI vault's service account, which holds the deploy key. */
+const DEPLOY_TOKEN = '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}';
+const VERB = 'plx deploy';
 
 test('on_push deploys after the job repo, in a job of its own: checkout, mise, setup, Ansible, plx deploy, and no other repo is checked out', async () => {
   for (const answers of SHAPES) {
@@ -188,29 +186,40 @@ test('on_push deploys after the job repo, in a job of its own: checkout, mise, s
     for (const step of [plx, ansible, collection]) assert.equal(step?.['working-directory'], '${{ runner.temp }}');
     assert.deepEqual(
       [plx?.env, ansible?.env, collection?.env, verb?.env],
-      [SHIMS, SHIMS, COLLECTIONS, { ...COLLECTIONS, OP_SERVICE_ACCOUNT_TOKEN: DEPLOY_TOKEN }],
+      [
+        SHIMS,
+        SHIMS,
+        COLLECTIONS,
+        answers.ci_service_account ? { ...COLLECTIONS, OP_SERVICE_ACCOUNT_TOKEN: DEPLOY_TOKEN } : COLLECTIONS,
+      ],
     );
     assert.equal(deploy?.steps?.[3]?.id, 'setup');
-    // The deploy key is a repository secret handed to setup, which holds it in an agent.
-    assert.equal(deploy?.steps?.[3]?.env?.DEPLOY_SSH_KEY, DEPLOY_KEY);
     assert.equal((deploy?.steps ?? []).filter((s) => s.uses?.startsWith('actions/checkout')).length, 1);
     assert.doesNotMatch(JSON.stringify(deploy), /operations/);
   }
 });
 
-test('the vault of the stacks’ secrets is read with the deploy token, which only the step of plx deploy holds; setup holds the CI vault’s token only to join the overlay', async () => {
+test('the job deploy is handed the CI vault’s token and no other secret: to setup, which reads the deploy key, and to the verb', async () => {
   for (const ci_service_account of [true, false])
     for (const ci_overlay of ['none', 'netbird']) {
       const text = (await appRepo({ ci_service_account, ci_overlay })).on_push;
       const deploy = text.workflow.jobs.deploy;
-      const setup = deploy?.steps?.find((s) => s.id === 'setup');
-      const ci = ci_service_account && ci_overlay === 'netbird' ? '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}' : undefined;
-      assert.equal(setup?.env?.OP_SERVICE_ACCOUNT_TOKEN, ci, JSON.stringify({ ci_service_account, ci_overlay }));
+      const token = ci_service_account ? DEPLOY_TOKEN : undefined;
       for (const step of deploy?.steps ?? [])
-        if (step.id !== 'setup')
-          assert.equal(step.env?.OP_SERVICE_ACCOUNT_TOKEN, step.run === VERB ? DEPLOY_TOKEN : undefined, what(step));
-      // No job but the deploy holds either repository secret of the deploy.
-      assert.doesNotMatch(JSON.stringify(text.workflow.jobs.repo), /DEPLOY_/);
+        if (step.id === 'setup' || step.run === VERB)
+          assert.equal(
+            step.env?.OP_SERVICE_ACCOUNT_TOKEN,
+            token,
+            JSON.stringify({ ci_service_account, what: what(step) }),
+          );
+        else assert.equal(step.env?.OP_SERVICE_ACCOUNT_TOKEN, undefined, what(step));
+      // No secret of the job but the one token.
+      const secrets = new Set([...JSON.stringify(deploy).matchAll(/secrets\.(\w+)/g)].map((m) => m[1]));
+      assert.deepEqual(
+        [...secrets],
+        ci_service_account ? ['OP_SERVICE_ACCOUNT_TOKEN'] : [],
+        JSON.stringify({ ci_service_account }),
+      );
     }
 });
 
@@ -294,17 +303,11 @@ test('setup alone is handed the service account token where the repo answers ci_
           const token = step.env?.OP_SERVICE_ACCOUNT_TOKEN;
           if (step.id === 'setup' && job === handed[name].workflow.jobs.repo)
             assert.equal(token, '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}', name);
-          else if (step.run === VERB) assert.equal(token, DEPLOY_TOKEN, name);
+          else if (step.run === VERB || step.id === 'setup') assert.equal(token, DEPLOY_TOKEN, name);
           else assert.equal(token, undefined, `${name}: ${what(step)}`);
         }
     const unhanded = await appRepo({ ci_strategy, ci_service_account: false });
-    // The deploy token is the verb's own, and not the CI vault's.
-    for (const name of APP)
-      assert.doesNotMatch(
-        unhanded[name].text.replace(/^ *OP_SERVICE_ACCOUNT_TOKEN: .*DEPLOY_VAULT_TOKEN.*$/m, ''),
-        /service.account|OP_SERVICE/i,
-        name,
-      );
+    for (const name of APP) assert.doesNotMatch(unhanded[name].text, /service.account|OP_SERVICE/i, name);
   }
 });
 
@@ -599,8 +602,6 @@ test('a step of an app repo’s workflows is one command, and the only expressio
       '${{ github.token }}',
       '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}',
       '${{ steps.setup.outputs.server-actions-key }}',
-      DEPLOY_KEY,
-      DEPLOY_TOKEN,
       '${{ github.run_attempt }}',
       "${{ failure() && steps.e2e.conclusion == 'failure' }}",
       "${{ always() && steps.setup.outputs.joined == 'true' }}",

@@ -53,7 +53,7 @@ test('a Connect server’s address without its token is no Connect server', () =
 });
 
 test('a deploy job that joins the overlay with neither credential fails in one line that names both, and nothing is read', () => {
-  const job = runJob(['deploy', '--overlay', 'netbird'], { env: { ...DEPLOY_KEY, ...FORGE_RUNNER }, vault: VAULT });
+  const job = runJob(['deploy', '--overlay', 'netbird'], { env: FORGE_RUNNER, vault: DEPLOY_VAULT });
   assert.equal(job.status, 1, job.log);
   assert.deepEqual(credentialsOf(job.calls), []);
   assert.match(job.log, /OP_CONNECT_HOST and OP_CONNECT_TOKEN/);
@@ -134,25 +134,40 @@ const SSH_KEY = [
   'QyNTUxOQAAACDfakefakefakefakefakefakefakefakefakefakeAAAA',
   '-----END OPENSSH PRIVATE KEY-----',
 ].join('\n');
-/** The deploy key, a repository secret the workflow hands the step. */
-const DEPLOY_KEY = { DEPLOY_SSH_KEY: SSH_KEY };
+const DEPLOY_REF = 'op://acme-ci/deploy-ssh/private key?ssh-format=openssh';
+/** The vault of the CI holding the deploy key, and the token of its service account the workflow hands the step. */
+const DEPLOY_VAULT = { [DEPLOY_REF]: SSH_KEY };
+const DEPLOY_KEY = SERVICE_ACCOUNT;
 
 /** The vault's reads a job made. */
 const readsOf = (job: ReturnType<typeof runJob>) => job.calls.filter((c) => c.tool === 'op' && c.args[0] === 'read');
 
-test('a deploy job without the deploy key fails in one line that names it, and starts no agent', () => {
-  const job = runJob(['deploy'], {});
+test('a deploy job without a token fails in one line that names both ways to the vault, and starts no agent', () => {
+  const job = runJob(['deploy'], { vault: DEPLOY_VAULT });
   assert.equal(job.status, 1, job.log);
-  assert.match(job.log, /DEPLOY_SSH_KEY/);
+  assert.match(job.log, /OP_SERVICE_ACCOUNT_TOKEN/);
   assert.equal(job.log.trim().split('\n').length, 1, job.log);
+  assert.deepEqual(readsOf(job), []);
   assert.deepEqual(
     job.calls.filter((c) => c.tool === 'ssh-add' || c.tool === 'ssh-agent'),
     [],
   );
 });
 
-test('a deploy job’s SSH agent holds the deploy key it was handed, and the agent’s socket is a variable of the job', () => {
-  const job = runJob(['deploy'], { env: DEPLOY_KEY });
+test('a deploy job whose vault lacks the item deploy-ssh fails with a first line that names it, and starts no agent', () => {
+  const job = runJob(['deploy'], { env: DEPLOY_KEY, vault: {} });
+  assert.equal(job.status, 1, job.log);
+  // The first line names the item; `op`'s own error follows.
+  assert.equal(job.log.trim().split('\n').length, 2, job.log);
+  assert.match(job.log.split('\n')[0] ?? '', /op:\/\/acme-ci\/deploy-ssh\/private key/);
+  assert.deepEqual(
+    job.calls.filter((c) => c.tool === 'ssh-add' || c.tool === 'ssh-agent'),
+    [],
+  );
+});
+
+test('a deploy job’s SSH agent holds the deploy key it read from the vault, and the agent’s socket is a variable of the job', () => {
+  const job = runJob(['deploy'], { env: DEPLOY_KEY, vault: DEPLOY_VAULT });
   assert.equal(job.status, 0, job.log);
   const socket = join(job.temp, 'ssh-agent.sock');
   assert.deepEqual(job.env, { DOCKER_CONFIG: join(job.temp, 'docker'), SSH_AUTH_SOCK: socket });
@@ -162,20 +177,29 @@ test('a deploy job’s SSH agent holds the deploy key it was handed, and the age
   for (const line of SSH_KEY.split('\n')) assert.ok(masksFirst(job.log).includes(`::add-mask::${line}`), line);
 });
 
-test('a deploy job reads nothing from the vault, mints no token for a second repo and hands nothing on as an output', () => {
-  const job = runJob(['deploy'], { env: { ...DEPLOY_KEY, ...CONNECT, ...SERVICE_ACCOUNT }, vault: VAULT });
+test('a deploy job reads the deploy key and nothing else from the vault, mints no token and hands nothing on as an output', () => {
+  const job = runJob(['deploy'], { env: DEPLOY_KEY, vault: DEPLOY_VAULT });
   assert.equal(job.status, 0, job.log);
-  assert.deepEqual(readsOf(job), []);
+  assert.deepEqual(
+    readsOf(job).map((c) => c.args[1]),
+    [DEPLOY_REF],
+  );
   assert.deepEqual(
     job.calls.filter((c) => c.tool === 'curl'),
     [],
   );
   assert.deepEqual(job.output, {});
-  assert.doesNotMatch(job.log, /vault|token of the tenant/);
+});
+
+test('a deploy job on a slot reads the deploy key through the Connect server alone', () => {
+  const job = runJob(['deploy'], { env: { ...CONNECT, ...SERVICE_ACCOUNT }, vault: DEPLOY_VAULT });
+  assert.equal(job.status, 0, job.log);
+  assert.deepEqual(credentialsOf(job.calls), [['OP_CONNECT_HOST', 'OP_CONNECT_TOKEN']]);
+  assert.equal(job.calls.find((c) => c.tool === 'ssh-add')?.input, `${SSH_KEY}\n`);
 });
 
 test('a deploy job is logged in to the forge’s image registry with its own token, which plx deploy reads the digests with', () => {
-  const job = runJob(['deploy'], { env: DEPLOY_KEY });
+  const job = runJob(['deploy'], { env: DEPLOY_KEY, vault: DEPLOY_VAULT });
   assert.equal(job.status, 0, job.log);
   assert.equal(job.env.DOCKER_CONFIG, join(job.temp, 'docker'));
   const config = join(job.temp, 'docker', 'config.json');
@@ -189,13 +213,13 @@ test('a deploy job is logged in to the forge’s image registry with its own tok
 });
 
 test('a key pasted into a one-line field gets its lines back before the agent reads it', () => {
-  const job = runJob(['deploy'], { env: { DEPLOY_SSH_KEY: SSH_KEY.replaceAll('\n', ' ') } });
+  const job = runJob(['deploy'], { env: DEPLOY_KEY, vault: { [DEPLOY_REF]: SSH_KEY.replaceAll('\n', ' ') } });
   assert.equal(job.status, 0, job.log);
   assert.equal(job.calls.find((c) => c.tool === 'ssh-add')?.input, `${SSH_KEY}\n`);
 });
 
 test('with -v, a key pasted into a one-line field shows no line that was not masked before it', () => {
-  const job = runJob(['-v', 'deploy'], { env: { DEPLOY_SSH_KEY: SSH_KEY.replaceAll('\n', ' ') } });
+  const job = runJob(['-v', 'deploy'], { env: DEPLOY_KEY, vault: { [DEPLOY_REF]: SSH_KEY.replaceAll('\n', ' ') } });
   assert.equal(job.status, 0, job.log);
   const lines = job.log.split('\n');
   for (const keyLine of SSH_KEY.split('\n')) {
@@ -210,13 +234,13 @@ test('with -v, a key pasted into a one-line field shows no line that was not mas
 });
 
 test('under --dry-run a deploy job masks the deploy key, and starts and writes nothing', () => {
-  const job = runJob(['--dry-run', 'deploy'], { env: DEPLOY_KEY });
+  const job = runJob(['--dry-run', 'deploy'], { env: DEPLOY_KEY, vault: DEPLOY_VAULT });
   assert.equal(job.status, 0, job.log);
   assert.ok(SSH_KEY.split('\n').every((line) => masksFirst(job.log).includes(`::add-mask::${line}`)));
   assert.deepEqual(
     job.calls.map((c) => c.tool),
-    ['op'],
-    'the probe for op, and nothing else',
+    ['op', 'op'],
+    'the probe for op, and the read of the deploy key, and nothing else',
   );
   assert.deepEqual([job.output, job.env], [{}, {}]);
 });
@@ -264,7 +288,7 @@ test('on a slot a job joins nothing and reads no cache token: the slot is on the
   ]) {
     const job = runJob(args, {
       env: { ...CONNECT, ...SLOT, ...CACHE_HOST, ...DEPLOY_KEY },
-      vault: { ...VAULT, ...OVERLAY_VAULT },
+      vault: { ...VAULT, ...OVERLAY_VAULT, ...DEPLOY_VAULT },
     });
     assert.equal(job.status, 0, job.log);
     assert.ok(!job.calls.some((c) => c.tool === 'netbird' || c.tool === 'sudo'), args[0]);
@@ -290,7 +314,7 @@ test('on a forge runner, a repo job joins nothing where the repo names no cache 
 test('on a forge runner, a deploy job on netbird joins the overlay and waits for its network map', () => {
   const job = runJob(['deploy', '--overlay', 'netbird'], {
     env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER, ...DEPLOY_KEY },
-    vault: OVERLAY_VAULT,
+    vault: { ...OVERLAY_VAULT, ...DEPLOY_VAULT },
   });
   assert.equal(job.status, 0, job.log);
   assert.equal(job.output.joined, 'true');
@@ -313,7 +337,7 @@ test('a repo job whose join fails goes on without the remote cache, and says so 
 test('a deploy job whose join fails fails', () => {
   const job = runJob(['deploy', '--overlay', 'netbird'], {
     env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER, ...DEPLOY_KEY },
-    vault: OVERLAY_VAULT,
+    vault: { ...OVERLAY_VAULT, ...DEPLOY_VAULT },
     netbirdFails: true,
   });
   assert.equal(job.status, 1, job.log);
@@ -323,7 +347,7 @@ test('a deploy job whose join fails fails', () => {
 test('a deploy job waits for the network map, never for the cache host its repo names: the cache host is the repo job’s', () => {
   const job = runJob(['deploy', '--overlay', 'netbird'], {
     env: { ...SERVICE_ACCOUNT, ...FORGE_RUNNER, ...CACHE_HOST, ...DEPLOY_KEY },
-    vault: OVERLAY_VAULT,
+    vault: { ...OVERLAY_VAULT, ...DEPLOY_VAULT },
   });
   assert.equal(job.status, 0, job.log);
   assert.equal(job.output.joined, 'true');
@@ -435,6 +459,7 @@ test('a trusted server named without its token is asked nothing and handed no lo
 test('a deploy job, and a repo job under --dry-run, ask no cache server', () => {
   const deploy = runJob(['deploy'], {
     env: { ...CONNECT, ...SLOT, ...SLOT_CACHES, ...DEPLOY_KEY },
+    vault: DEPLOY_VAULT,
     cacheStatus: 200,
   });
   assert.equal(deploy.status, 0, deploy.log);
@@ -509,7 +534,7 @@ for (const workflow of ['deploy', 'on_push', 'anything']) {
     for (const event of ['push', 'workflow_dispatch']) {
       const run = runJob(['deploy'], {
         env: { ...CONNECT, ...DEPLOY_KEY, ...RUN(workflow, 'env/production', event) },
-        vault: VAULT,
+        vault: DEPLOY_VAULT,
         marker: DECLARES,
       });
       assert.equal(run.status, 0, run.log);

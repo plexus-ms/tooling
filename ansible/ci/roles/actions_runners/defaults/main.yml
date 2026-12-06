@@ -202,7 +202,9 @@ actions_runners_metadata_addresses: [169.254.169.254, "fe80::a9fe:a9fe"]
 # Connect server's credentials serve several hosts at once is untried. With
 # it every slot of both kinds holds a token that reads whatever the Connect
 # server's vault holds: a repo slot, which runs a repo's own code, then reads
-# the deploy key too, which the CI vault holds for the delivery jobs.
+# the deploy key and the runtime secrets of the stacks too, which the CI vault
+# holds for the delivery jobs; a deploy on a slot resolves its pointers
+# through the server, so the CI vault is the vault they name.
 actions_runners_connect: false
 actions_runners_connect_credentials: ""
 actions_runners_connect_token: ""

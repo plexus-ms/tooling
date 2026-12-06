@@ -8,6 +8,7 @@ import { runJob } from '../testing/job.ts';
 
 const FORGE_RUNNER = { RUNNER_ENVIRONMENT: 'github-hosted' };
 const CACHE_HOST = { PLX_TURBO_CACHE_HOST: 'cache.acme.internal' };
+const DEPLOY_VAULT = { 'op://acme-ci/deploy-ssh/private key?ssh-format=openssh': 'k' };
 const VAULT = { 'op://acme-ci/repo_web/server-actions-key': 'a-key' };
 /** A pull request from a fork: a forge runner, the repo's cache host, the overlay, and no secret. */
 const ON_PUSH = { GITHUB_WORKFLOW: 'on_push', GITHUB_REF_NAME: 'env/staging', GITHUB_EVENT_NAME: 'push' };
@@ -58,18 +59,26 @@ test('a repo job of the workflow on_commit or on_pr reads nothing where it has n
   assert.deepEqual(job.output, {});
 });
 
-test('a deploy job with no deploy key fails, since it cannot deploy, and needs no token for the vault', () => {
-  const job = runJob(['deploy'], { env: { ...FORGE_RUNNER, ...ON_PUSH }, vault: VAULT, marker: MARKER });
+test('a deploy job with no token fails, since the deploy key is in the vault, and installs and reads nothing', () => {
+  const job = runJob(['deploy'], {
+    env: { ...FORGE_RUNNER, ...ON_PUSH },
+    vault: DEPLOY_VAULT,
+    marker: MARKER,
+    noOp: true,
+  });
   assert.equal(job.status, 1, job.log);
-  assert.match(job.log, /DEPLOY_SSH_KEY/);
+  assert.match(job.log, /OP_SERVICE_ACCOUNT_TOKEN/);
   assert.ok(!SAYS.test(job.log), 'it does not go on as a job that deploys nothing');
+  assert.deepEqual(
+    job.calls.filter((c) => c.tool === 'op' || c.tool === 'curl' || c.tool === 'ssh-add'),
+    [],
+  );
   const keyed = runJob(['deploy'], {
-    env: { ...FORGE_RUNNER, ...ON_PUSH, DEPLOY_SSH_KEY: 'k' },
-    vault: VAULT,
+    env: { ...FORGE_RUNNER, ...ON_PUSH, OP_SERVICE_ACCOUNT_TOKEN: 'ops_x' },
+    vault: DEPLOY_VAULT,
     marker: MARKER,
   });
   assert.equal(keyed.status, 0, keyed.log);
-  assert.ok(!SAYS.test(keyed.log), 'a deploy job reads no vault, so has no token to miss');
 });
 
 test('a job with a token reads as before and says nothing of the kind', () => {

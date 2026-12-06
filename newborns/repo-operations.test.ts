@@ -425,7 +425,7 @@ test('the check sets the root up again where what is on disk is no longer what t
 
 // --- the job deploy ----------------------------------------------------------------------
 
-/** The deploy key as the repository secret holds it: made up. */
+/** The deploy key as the vault of the CI holds it: made up. */
 const DEPLOY_KEY = '-----BEGIN OPENSSH PRIVATE KEY-----\nbmV3Ym9ybi1kZXBsb3kta2V5\n-----END OPENSSH PRIVATE KEY-----';
 
 /** The two stacks of third-party software, each on a host of its own: `broken` cannot pull its image. */
@@ -455,7 +455,7 @@ function stand(bin: string, name: string, script: string): void {
 
 /**
  * The tools of a runner that a deploy reaches, as stand-ins on a PATH of their own. `op` answers its version and
- * reads nothing: the deploy key is a repository secret, and the stacks of this repo have no secrets.
+ * reads the deploy key, the one item of the vault of the CI a deploy reads: the stacks of this repo have no secrets.
  */
 function runnerTools(root: string): string {
   const bin = join(root, 'bin');
@@ -466,7 +466,8 @@ function runnerTools(root: string): string {
     'op',
     `echo "op $*" >> "$LOGS/op"
 [ "$1" = --version ] && { echo 2.42.0; exit 0; }
-echo "op: no item $2" >&2; exit 1`,
+[ "$1 $2" = "read op://acme-ci/deploy-ssh/private key?ssh-format=openssh" ] && { printf '%s\\n' "$DEPLOY_KEY"; exit 0; }
+echo "op: no item $*" >&2; exit 1`,
   );
   // setup starts the agent on a socket and feeds it the key; the stand-ins record both.
   stand(bin, 'ssh-agent', 'echo "ssh-agent $*" >> "$LOGS/agent"');
@@ -570,6 +571,7 @@ test('the job deploy of a newborn operations repo deploys two stacks of third-pa
     RUNNER_ENVIRONMENT: 'self-hosted',
     LOGS: logs,
     PATH: `${bin}:${process.env.PATH}`,
+    DEPLOY_KEY,
     ...files,
   };
   const workflow = parse(readFileSync(join(dir, '.github', 'workflows', 'deploy.yml'), 'utf8'));
@@ -577,8 +579,7 @@ test('the job deploy of a newborn operations repo deploys two stacks of third-pa
   standInCollection(join(temp, 'collections'));
   /** The values of the expressions a step's environment holds here. */
   const expressions: Record<string, string> = {
-    '${{ secrets.DEPLOY_SSH_KEY }}': DEPLOY_KEY,
-    '${{ secrets.DEPLOY_VAULT_TOKEN }}': 'a-vault-token',
+    '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}': 'a-service-account-token',
     '${{ github.token }}': 'a-job-token',
     '${{ runner.temp }}': temp,
   };
@@ -604,11 +605,14 @@ test('the job deploy of a newborn operations repo deploys two stacks of third-pa
     assert.ok(ran.ok, ran.output);
     jobEnv = { ...jobEnv, ...handedOn(files.GITHUB_ENV) };
   }
-  // The deploy key is in the agent, the job is logged in to the registry, and the setup step asked the forge for
-  // nothing and read nothing from the vault.
+  // The deploy key is in the agent, read from the vault of the CI, the job is logged in to the registry, and the setup
+  // step asked the forge for nothing and read nothing else from the vault.
   assert.match(readFileSync(join(logs, 'agent'), 'utf8'), /^ssh-agent -a .*ssh-agent\.sock$/m);
   assert.match(readFileSync(join(logs, 'agent'), 'utf8'), /^ssh-add - 3$/m);
-  assert.deepEqual(readFileSync(join(logs, 'op'), 'utf8').trim().split('\n'), ['op --version']);
+  assert.deepEqual(readFileSync(join(logs, 'op'), 'utf8').trim().split('\n'), [
+    'op --version',
+    'op read op://acme-ci/deploy-ssh/private key?ssh-format=openssh',
+  ]);
   assert.equal(existsSync(join(logs, 'curl')), false, 'the operations repo’s setup asks the forge for nothing');
   assert.deepEqual(handedOn(files.GITHUB_OUTPUT), {}, 'it mints no token for another repo');
   assert.match(jobEnv.SSH_AUTH_SOCK ?? '', /ssh-agent\.sock$/);

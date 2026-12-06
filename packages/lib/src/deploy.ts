@@ -85,9 +85,13 @@
 // file); SSH access to each file's host as the user it names, else the default user the stack playbook's header names, whose host key
 // is taken on first contact (accept-new) into the known_hosts of whoever runs
 // it; and, where an environment has secrets, `op` on the PATH, signed in or
-// with OP_SERVICE_ACCOUNT_TOKEN, which the playbook reads them with. A person
-// runs the same verb from a checkout with their own session of the vault.
-// In CI (GITHUB_ACTIONS), a run whose files list secrets and that has no OP_SERVICE_ACCOUNT_TOKEN is refused before any host is reached, naming the repository secret DEPLOY_VAULT_TOKEN.
+// with OP_SERVICE_ACCOUNT_TOKEN, or the runner's Connect server (OP_CONNECT_HOST
+// and OP_CONNECT_TOKEN), which the playbook reads them with; where both are
+// present the playbook is started with the Connect server alone, as plx-ci setup
+// reads the vault (vaultCredential.ts). A person runs the same verb from a
+// checkout with their own session of the vault.
+// In CI (GITHUB_ACTIONS), a run whose files list secrets and that has neither is
+// refused before any host is reached, naming OP_SERVICE_ACCOUNT_TOKEN.
 //
 // Every process the verb starts runs in a process group of its own, with a
 // limit: two minutes for a read (a digest, the syntax check), an hour for a
@@ -121,6 +125,7 @@ import { type Environment, TAGGED_IMAGE, unprovidedFindings } from './environmen
 import { detailOf, ExecError, onInterrupt, render, TimeoutError } from './io.ts';
 import { APPS_DIR } from './model.ts';
 import { isFile, loadStacks, type Stack, type StackProblem } from './stacks.ts';
+import { vaultAccess, withOneCredential } from './vaultCredential.ts';
 import { UsageError } from './version.ts';
 
 export interface DeployOptions {
@@ -358,19 +363,20 @@ function refuseTemplated(paths: string[]): void {
 }
 
 /**
- * In CI, where the playbook resolves pointers with the repository's secret
- * `DEPLOY_VAULT_TOKEN` as OP_SERVICE_ACCOUNT_TOKEN, a run with pointers and
- * no token is refused here, naming the secret, since op's own error does not.
+ * In CI, where the playbook resolves pointers with the job's
+ * OP_SERVICE_ACCOUNT_TOKEN, or the Connect server of a runner host's slot, a
+ * run with pointers and neither is refused here, naming the token, since op's
+ * own error does not.
  * A person at a checkout has a session of their own, and is not asked.
  */
 function refuseMissingToken(root: string, named: { stack: Stack; file: Environment | undefined }[]): void {
-  if (process.env.GITHUB_ACTIONS !== 'true' || process.env.OP_SERVICE_ACCOUNT_TOKEN) return;
+  if (process.env.GITHUB_ACTIONS !== 'true' || vaultAccess()) return;
   const files = named.flatMap(({ stack, file }) =>
     file && Object.keys(file.secrets).length > 0 ? [`${relative(root, stack.dir)}/${file.name}.yaml`] : [],
   );
   if (files.length > 0)
     throw new UsageError(
-      `${files.join(', ')} list secrets, and the job has no token to read them with: the repository secret DEPLOY_VAULT_TOKEN is missing or empty; no host was reached`,
+      `${files.join(', ')} list secrets, and the job has no token to read them with: the step was handed no OP_SERVICE_ACCOUNT_TOKEN, and the runner carries no Connect server (OP_CONNECT_HOST and OP_CONNECT_TOKEN); no host was reached`,
     );
 }
 
@@ -545,7 +551,7 @@ async function runStack(
     // group of its own, which a signal to plx stops with it (io.ts).
     output = await ctx.io.exec('/bin/sh', ['-c', 'exec "$0" "$@" 2>&1', 'ansible-playbook', ...args], {
       cwd: scratch,
-      env: { ...process.env, ...ANSIBLE_ENV },
+      env: { ...withOneCredential(process.env), ...ANSIBLE_ENV },
       timeout: RUN_LIMIT,
     });
   } catch (error) {
