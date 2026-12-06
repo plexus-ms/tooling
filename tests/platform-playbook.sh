@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# The platform playbook (plexus.platform.playbook) against hosts that are
+# containers of this machine's Docker daemon: Debian with systemd, sudo, and
+# Caddy's binary and unit as its package installs them, reached by Ansible's
+# docker connection. It runs the platform layer's roles (--tags platform) but
+# caddy, whose apt repository would need the network on every run, and reads
+# users, directories, sudo rules, the proxy's routes as curl on the host gets
+# them, and the files of a deployment. A host's `docker` is a stand-in that
+# records its arguments, so that a run that starts or re-creates nothing can be
+# seen to: the hosts have no Docker daemon of their own.
+#
+# Run by `mise test` (its task test-ansible), beside the stack playbook's
+# test. It needs a Docker daemon that lets a container run systemd (the
+# capability SYS_ADMIN, AppArmor unconfined, a cgroup namespace of its own),
+# and the network once for debian:13, caddy:2 and Debian's packages; where
+# either is missing, it says so and passes. Every container and image it
+# creates is named plxplatform-<pid>…, publishes no port, and is removed when
+# it ends, whether a case failed or not.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if ! docker info >/dev/null 2>&1; then
+  echo "platform-playbook: no Docker daemon reachable; skipped"
+  exit 0
+fi
+
+run=plxplatform-$$
+work=$(mktemp -d)
+
+cleanup() {
+  docker ps -a --format '{{.Names}}' | grep "^$run" | xargs -r docker rm -f -v >/dev/null || true
+  docker image rm "$run:host" >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+fail() {
+  echo "✗ $case: $*" >&2
+  [ ! -f "$work/out" ] || sed 's/^/    /' "$work/out" >&2
+  exit 1
+}
+
+# The host's image: what a Debian host has when the platform layer's roles run
+# on it, the proxy included, and the stand-in for docker.
+mkdir "$work/image"
+cat >"$work/image/Dockerfile" <<'EOF'
+FROM caddy:2 AS caddy
+FROM debian:13
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+      systemd systemd-sysv python3 sudo curl >/dev/null && rm -rf /var/lib/apt/lists/*
+COPY --from=caddy /usr/bin/caddy /usr/bin/caddy
+COPY caddy.service /etc/systemd/system/caddy.service
+COPY docker /usr/local/bin/docker
+RUN useradd --system --home-dir /var/lib/caddy --create-home --shell /usr/sbin/nologin caddy \
+ && mkdir /etc/caddy && printf ':80 {\n\trespond "the package default"\n}\n' >/etc/caddy/Caddyfile \
+ && systemctl enable caddy
+CMD ["sh", "-c", "mount -o remount,rw /sys/fs/cgroup && exec /sbin/init"]
+EOF
+# The unit of Caddy's Debian package, without its sandboxing.
+cat >"$work/image/caddy.service" <<'EOF'
+[Unit]
+Description=Caddy
+After=network.target
+[Service]
+Type=notify
+User=caddy
+Group=caddy
+ExecStart=/usr/bin/caddy run --environ --config /etc/caddy/Caddyfile
+ExecReload=/usr/bin/caddy reload --config /etc/caddy/Caddyfile --force
+TimeoutStopSec=5s
+[Install]
+WantedBy=multi-user.target
+EOF
+cat >"$work/image/docker" <<'EOF'
+#!/bin/sh
+echo "$*" >>/var/log/docker-calls
+EOF
+chmod +x "$work/image/docker"
+if ! docker build -q -t "$run:host" "$work/image" >"$work/build" 2>&1; then
+  echo "platform-playbook: the host's image could not be built (debian:13, caddy:2 or Debian's packages not to be had); skipped"
+  sed 's/^/    /' "$work/build"
+  exit 0
+fi
+
+# host <name>: a host started from the image, booted, with its inventory at
+# $work/<name>.yml; the name is the container's, $run-<name>.
+host() {
+  docker run -d --name "$run-$1" --hostname "$1" --cgroupns=private --cap-add SYS_ADMIN \
+    --security-opt apparmor=unconfined --tmpfs /run --tmpfs /run/lock -e container=docker "$run:host" >/dev/null
+  if ! timeout 60 docker exec "$run-$1" systemctl is-system-running --wait >/dev/null 2>&1 &&
+    ! docker exec "$run-$1" systemctl is-active -q caddy 2>/dev/null; then
+    echo "platform-playbook: systemd does not boot in a container on this Docker daemon; skipped"
+    exit 0
+  fi
+  cat >"$work/$1.yml" <<EOF
+platform:
+  hosts:
+    $1:
+      ansible_connection: community.docker.docker
+      ansible_host: $run-$1
+      ansible_python_interpreter: /usr/bin/python3
+      plexus_deploy_user: plexus
+EOF
+}
+
+# play <name> [arguments]: one run of the platform layer on the host; its exit
+# code in $status, its output in $work/out.
+play() {
+  status=0
+  timeout 600 ansible-playbook -i "$work/$1.yml" --tags platform --skip-tags caddy "${@:2}" \
+    plexus.platform.playbook </dev/null >"$work/out" 2>&1 || status=$?
+}
+
+# on <name> <command…>: a command on the host as root; as <user> <name> <command…>: as that user.
+on() { docker exec "$run-$1" "${@:2}"; }
+as() { docker exec -u "$1" "$run-$2" "${@:3}"; }
+# get <name> <hostname> <path>: the status and body of a request the proxy serves on the host.
+get() { on "$1" curl -s -m 5 -w ' %{http_code}' -H "Host: $2" "http://127.0.0.1$3" || true; }
+# backend <name> <port> <body>: a service on 127.0.0.1:<port> of the host that answers every path with <body>.
+backend() {
+  on "$1" sh -c "mkdir -p /srv/$2 && printf %s '$3' >/srv/$2/index.html && cp /srv/$2/index.html /srv/$2/healthz"
+  on "$1" systemd-run -q --unit "backend-$2" python3 -m http.server -b 127.0.0.1 -d "/srv/$2" "$2"
+  for _ in $(seq 50); do on "$1" curl -s -o /dev/null "http://127.0.0.1:$2/" && return; sleep 0.1; done
+}
+# snapshot <name> <path…>: every file below the paths with owner, mode, size, time and content.
+snapshot() {
+  on "$1" sh -c 'find "$@" -exec stat -c "%n %U:%G %a %s %Y" {} + | sort; find "$@" -type f -exec sha256sum {} + | sort' - "${@:2}"
+}
+
+case='a host that carries deployments of an earlier version'
+host migrated
+# As the earlier platform playbook left it: the deployment's directory with its
+# files, the routes rendered from the records into apps.caddy, the root
+# configuration importing them, and the deployment answering on its port.
+on migrated useradd --create-home --shell /bin/bash plexus
+on migrated sh -c 'mkdir -p /opt/stacks/shop-production && cd /opt/stacks/shop-production &&
+  printf "COMPOSE_PROJECT_NAME=shop-production\nPLEXUS_LOOPBACK_PORT=3001\nSHOP_URL=https://shop.example.com\n" >.env &&
+  printf "DB_PASSWORD=secret\n" >.env.secret &&
+  printf "services:\n  web:\n    image: ghcr.io/acme/shop@sha256:%064d\n" 2 >compose.yaml &&
+  printf "services:\n  web:\n    image: ghcr.io/acme/shop@sha256:%064d\n" 1 >compose.yaml.prev &&
+  chown -R plexus:plexus . && chmod 0750 . && chmod 0640 .env compose.yaml compose.yaml.prev && chmod 0600 .env.secret'
+cat >"$work/apps.caddy" <<'EOF'
+# Managed by Ansible (plexus.platform.ingress) — one route per app record on this host.
+http://shop.example.com {
+	encode zstd gzip
+	# shop (production)
+
+	handle {
+		respond /healthz 403
+		reverse_proxy 127.0.0.1:3001
+	}
+}
+EOF
+docker cp -q "$work/apps.caddy" "$run-migrated:/etc/caddy/apps.caddy"
+on migrated sh -c 'printf "# Managed by Ansible (plexus.platform.ingress).\nimport apps.caddy\n" >/etc/caddy/Caddyfile && systemctl restart caddy'
+backend migrated 3001 'shop production'
+[ "$(get migrated shop.example.com /)" = 'shop production 200' ] || fail "the fixture's route does not answer"
+# The group's variables as the operations template renders them, and the
+# records the earlier version read, with a value that differs from the .env in
+# place and a secret: a run that still read them would rewrite both.
+cat >>"$work/migrated.yml" <<'EOF'
+      plexus_deploy_root: /opt/stacks
+      plexus_up: true
+      plexus_ghcr_user: ""
+      plexus_ghcr_token: ""
+      plexus_apps:
+        - name: shop
+          environment: production
+          host: shop.example.com
+          loopback_port: 3001
+          env: { SHOP_URL: https://www.example.com }
+          secrets: { DB_PASSWORD: op://acme/shop/db }
+EOF
+before=$(snapshot migrated /opt/stacks/shop-production /etc/caddy/apps.caddy)
+play migrated
+[ "$status" = 0 ] || fail "exit code $status"
+grep -q 'plexus_apps is no longer read' "$work/out" || fail "no message that plexus_apps is no longer read"
+[ "$(snapshot migrated /opt/stacks/shop-production /etc/caddy/apps.caddy)" = "$before" ] || fail "a deployment's file or apps.caddy changed"
+[ -z "$(on migrated cat /var/log/docker-calls 2>/dev/null)" ] || fail "docker was run: $(on migrated cat /var/log/docker-calls)"
+[ "$(get migrated shop.example.com /)" = 'shop production 200' ] || fail "the deployment's route no longer answers"
+on migrated systemctl reload caddy || fail "the proxy does not reload"
+[ "$(get migrated shop.example.com /)" = 'shop production 200' ] || fail "the deployment's route no longer answers after a reload"
+echo "✓ $case"
