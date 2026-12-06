@@ -24,6 +24,7 @@ ansible = { version = "latest", uvx = true } # syntax check of the roles
 "pipx:ansible-lint" = { version = "latest", uvx = true } # the roles' static check
 actionlint = "1.7.12" # the workflows' static check: expressions, inputs and outputs, shellcheck over run blocks
 shellcheck = "0.11.0" # what actionlint runs over the workflows' run blocks
+crane = "0.22.1" # what plx-ci image makes a version's image with, in the registry; its test runs it against one
 
 [settings]
 # Not a version source: no package.json here sets devEngines.runtime, and node
