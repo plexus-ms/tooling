@@ -1,4 +1,4 @@
-// plx-ci setup <repo|deploy|changeset|update>: prepare a job of a repo's
+// plx-ci setup <repo|deploy|changeset|update|promote>: prepare a job of a repo's
 // workflows in one step, before every step that needs what it prepares, so
 // that each later step is one command. What it does depends on what the job
 // is for:
@@ -21,20 +21,25 @@
 //              owes, and pushes it to the bot's branch.
 //   update     the job that takes a version (plx update): pushes a branch
 //              that may change a workflow file, and opens its pull request.
+//   promote    the job that promotes an environment (plx promote):
+//              fast-forwards the environment's branch, which may bring a
+//              changed workflow file onto it, as the App, so that the push
+//              starts the pipeline there.
 //
-// changeset and update can run before the checkout, which they make with the
-// token this step hands them. Every kind also depends on where it runs: a
+// changeset, update and promote can run before the checkout, which they make
+// with the token this step hands them. Every kind also depends on where it runs: a
 // forge runner (RUNNER_ENVIRONMENT github-hosted) or a slot of the tenant's
 // runner host, which is on the overlay already and whose repo slots carry
 // their host's cache servers. In order:
 //
-//   1. Refuse, before anything is read, a run of the workflow on_push (the
-//      forge's GITHUB_WORKFLOW) of an app repo, a repo job publishing images or
-//      a deploy job, on a branch that deploys nowhere, or on a tag, as a run
-//      started by hand can be: the command fails in one line naming the branch
-//      and the branches that deploy. A package repo's on_push, started by hand
-//      on any branch for snapshot versions, is not refused.
-//   2. changeset and update: take the tenant's GitHub App from the forge where
+//   1. Refuse, before anything is read, a deploy job in any workflow (the
+//      forge's GITHUB_WORKFLOW), and a repo job publishing images in the
+//      workflow on_push of an app repo, on a branch that deploys nowhere, or
+//      on a tag, as a run started by hand can be: the command fails in one
+//      line naming the branch and the branches that deploy. A package repo's
+//      on_push, started by hand on any branch for snapshot versions, is not
+//      refused.
+//   2. changeset, update and promote: take the tenant's GitHub App from the forge where
 //      the step has both the variable GH_CLIENT_ID and the secret
 //      GH_PRIVATE_KEY in its environment, masking the key, and then read
 //      nothing from the vault.
@@ -55,7 +60,7 @@
 //      runner itself names cache servers and tokens, as a slot of a runner
 //      host does. A repo job publishing images in the workflow on_push, whose
 //      images carry the repo's one key, a deploy job that joins the overlay,
-//      and a changeset or update job without the App on the forge fail there,
+//      and a changeset, update or promote job without the App on the forge fail there,
 //      in one line that names the credentials missing; the last names both
 //      ways to the App.
 //   4. Read from the vault `<owner>-ci` what the job needs, every read through
@@ -76,7 +81,8 @@
 //                   without it fails for in one line, as nothing can be
 //                   deployed
 //        changeset  without the App on the forge: github-app/client-id and
-//        update     github-app/private-key
+//        update,    github-app/private-key
+//        promote
 //      A key pasted into a one-line field, of the vault or of the repository
 //      secret, gets its lines back, and each of them is masked as it is
 //      restored.
@@ -92,6 +98,7 @@
 //        changeset  the job's own repo, contents write
 //        update     the job's own repo, contents, pull requests and workflows
 //                   write
+//        promote    the job's own repo, contents and workflows write
 //      Each call waits 10 s for a connection and 30 s for its answer. Where
 //      GitHub refuses the App (401), finds it not installed on the repo
 //      (404), or does not answer, the job fails in one line naming the App's
@@ -130,8 +137,9 @@
 //  10. Hand later steps what they need. As outputs of the step:
 //        repo       server-actions-key, publishing images, for the build and
 //                   publish steps alone
-//        changeset  app-token, for the checkout that pushes and, in update,
-//        update     for gh (GH_TOKEN)
+//        changeset, app-token, for the checkout that pushes and, in update,
+//        update,    for gh (GH_TOKEN)
+//        promote
 //        repo and   joined=true, where the job joined the overlay
 //        deploy
 //      As variables of the job (GITHUB_ENV): DOCKER_CONFIG; with an npmrc,
@@ -153,6 +161,7 @@
 //   plx-ci setup repo --publishes github
 //   plx-ci setup deploy --overlay netbird
 //   plx-ci setup changeset
+//   plx-ci setup promote
 //   plx-ci setup update --private-packages
 
 import { UsageError } from '@plexus-ms/lib';
