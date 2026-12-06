@@ -27,7 +27,7 @@
 //   gh        `--version` answers
 //   mise      `install` succeeds; `bin-paths <tool>@<version>` answers a directory under HOME
 //   ssh-agent, ssh-add, gpg, tee, apt-get    succeed
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   closeSync,
@@ -211,6 +211,8 @@ export interface Job {
   calls: Call[];
   /** The job's RUNNER_TEMP. */
   temp: string;
+  /** The commits of each branch of `origin`, oldest first; none where the job had no origin. */
+  commits: Record<string, string[]>;
 }
 
 /** The `name=value` lines of a file the forge gives a step, or none where the step wrote nothing. */
@@ -232,7 +234,13 @@ function handed(path: string): Record<string, string> {
 export function runJob(
   args: string[],
   options: {
-    env?: Record<string, string>;
+    /** The job's variables, or a function of the commits of `origin` where a variable is one of them. */
+    env?: Record<string, string> | ((commits: Record<string, string[]>) => Record<string, string>);
+    /**
+     * A bare remote the checkout's `origin` is, with a branch for each key and as many commits on it as its value
+     * (`main` first, the others from its head); the checkout holds no commit of its own.
+     */
+    origin?: Record<string, number>;
     vault?: Record<string, string>;
     netbirdFails?: boolean;
     /** The runner has no vault CLI of its own: the one on its PATH is not found. */
@@ -275,6 +283,7 @@ export function runJob(
       ['node', 'mkdir', 'chmod'].map((t) => join(d, t)),
     ))
       if (existsSync(tool) && !existsSync(join(bin, basename(tool)))) symlinkSync(tool, join(bin, basename(tool)));
+  const commits = options.origin ? originOf(dir, checkout, options.origin) : {};
   const vault = join(dir, 'vault.json');
   writeFileSync(vault, JSON.stringify(options.vault ?? {}));
   const logPath = join(dir, 'log');
@@ -314,7 +323,7 @@ export function runJob(
       ...(options.apiStatus ? { FAKE_API_STATUS: String(options.apiStatus) } : {}),
       ...(options.apiHangs ? { FAKE_API_HANGS: '1' } : {}),
       ...(options.cacheStatus ? { FAKE_CACHE_STATUS: String(options.cacheStatus) } : {}),
-      ...options.env,
+      ...(typeof options.env === 'function' ? options.env(commits) : options.env),
     },
   });
   closeSync(fd);
@@ -332,5 +341,35 @@ export function runJob(
     path: existsSync(join(dir, 'path')) ? readFileSync(join(dir, 'path'), 'utf8').split('\n').filter(Boolean) : [],
     calls,
     temp,
+    commits,
   };
+}
+
+/** A bare remote with `branches` (each with its number of commits), which `checkout` is made a clone's worth of: git init, origin set. */
+function originOf(dir: string, checkout: string, branches: Record<string, number>): Record<string, string[]> {
+  const origin = join(dir, 'origin.git');
+  const work = join(dir, 'work');
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.org', ...args], {
+      cwd,
+      stdio: 'pipe',
+      env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+    })
+      .toString()
+      .trim();
+  mkdirSync(work);
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+  git(work, 'init', '-q', '-b', 'main');
+  git(work, 'remote', 'add', 'origin', origin);
+  git(work, 'commit', '-q', '--allow-empty', '-m', 'root');
+  const commits: Record<string, string[]> = {};
+  for (const [branch, count] of Object.entries(branches)) {
+    git(work, 'checkout', '-q', '-B', branch, 'main');
+    for (let i = 0; i < count; i++) git(work, 'commit', '-q', '--allow-empty', '-m', `${branch} ${i}`);
+    git(work, 'push', '-q', 'origin', branch);
+    commits[branch] = git(work, 'rev-list', '--reverse', branch).split('\n');
+  }
+  git(checkout, 'init', '-q', '-b', 'main');
+  git(checkout, 'remote', 'add', 'origin', origin);
+  return commits;
 }
