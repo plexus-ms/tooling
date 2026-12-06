@@ -72,7 +72,7 @@ exit 1
  * the Result's.
  */
 const ANSIBLE = `printf '%s\\n' "$*" >> "$FAKE/ansible.log"
-check= syntax= name= environment= file= last=
+check= syntax= name= envfile= file= last=
 for a in "$@"; do
   case "$a" in
     --syntax-check) syntax=1 ;;
@@ -80,7 +80,7 @@ for a in "$@"; do
   esac
   case "$last$a" in
     -estack_name=*) name=\${a#stack_name=} ;;
-    -estack_environment=*) environment=\${a#stack_environment=} ;;
+    -estack_environment_file=*) envfile=\${a#stack_environment_file=} ;;
     -estack_compose_file=*) file=\${a#stack_compose_file=} ;;
   esac
   last=$a
@@ -95,8 +95,10 @@ if [ -n "$syntax" ]; then
   echo "playbook: plexus.platform.stack"
   exit 0
 fi
+environment=$(basename "$envfile" .yaml)
 project=$name-$environment
 cat "$file" > "$FAKE/$project.yaml"
+cat "$envfile" > "$FAKE/$project.environment.yaml"
 echo "PLAY [Deploy one environment of a stack] ****"
 echo "TASK [plexus.platform.stack : Check the variables] ($project) ****"
 : > "$FAKE/running.$name"
@@ -170,19 +172,20 @@ const stack = (name: string, compose: string) => ({
   [`stacks/${name}/PLEXUS.md`]: '---\nprofile: stateless\n---\n',
   [`stacks/${name}/compose.yaml`]: compose,
 });
-const record = (target: string | undefined, ...stacks: string[]) =>
-  `${target ? `plexus_deploy_target: ${target}\n` : ''}plexus_apps:\n${stacks.map((s) => `  - name: ${s}\n    environment: staging\n`).join('')}`;
+/** The file of an environment of a stack, in its directory: the host it deploys to, as the file says it. */
+const environment = (stackName: string, name: string, host: string, more = '') => ({
+  [`stacks/${stackName}/${name}.yaml`]: `host: ${host}\n${more}`,
+});
 
 interface Fixture {
   root: string;
   repo: string;
-  inv: string;
   fake: string;
 }
 
 /**
- * A checkout with the apps shop and admin and the stacks shop, admin and docs, which has no app; an inventory with
- * records in staging for all three, shop and admin on one host, docs on another reached on its own port.
+ * A checkout with the apps shop and admin and the stacks shop, admin and docs, which has no app; a file for staging
+ * in each, shop and admin on one host, docs on another as a user of its own and on its own port.
  */
 function fixture(): Fixture {
   const root = mkdtempSync(join(scratch, 'case-'));
@@ -194,13 +197,11 @@ function fixture(): Fixture {
     ...stack('shop', SHOP_COMPOSE),
     ...stack('admin', ADMIN_COMPOSE),
     ...stack('docs', DOCS_COMPOSE),
+    ...environment('shop', 'staging', 'a.example.com'),
+    ...environment('admin', 'staging', 'a.example.com'),
+    ...environment('docs', 'staging', 'deploy@b.example.com:2222'),
   });
-  const inv = join(root, 'inv');
-  put(inv, {
-    'host_vars/a.yml': record('ssh://deploy@a.example.com', 'shop', 'admin'),
-    'host_vars/b.yml': record('ssh://deploy@b.example.com:2222', 'docs'),
-  });
-  return { root, repo, inv, fake: fakes(root) };
+  return { root, repo, fake: fakes(root) };
 }
 
 /** What the last `plx` wrote, whether it ended or threw. */
@@ -236,19 +237,8 @@ async function plx(args: string[], fake: string, env: Record<string, string> = {
   return wrote.err;
 }
 
-/** `plx deploy` for staging in the fixture's checkout with its inventory, with more arguments. */
-const staging = (f: Fixture, ...more: string[]) => [
-  'deploy',
-  '-e',
-  'staging',
-  '--inventory',
-  f.inv,
-  '--commit',
-  SHA,
-  '-C',
-  f.repo,
-  ...more,
-];
+/** `plx deploy` for staging in the fixture's checkout, with more arguments. */
+const staging = (f: Fixture, ...more: string[]) => ['deploy', '-e', 'staging', '--commit', SHA, '-C', f.repo, ...more];
 
 /** The calls of the stack playbook that deployed, one line each, without the check that it is installed. */
 const runs = (fake: string): string[] =>
@@ -289,27 +279,28 @@ test('plx deploy renders each stack with every app image pinned by the digest it
   ]);
 });
 
-test('plx deploy runs the stack playbook once per stack against the host of its record, all stacks at once, and ends with one line per stack', async () => {
+test('plx deploy runs the stack playbook once per stack with the environment file of the stack, all stacks at once, and ends with one line per stack', async () => {
   const f = fixture();
   writeFileSync(join(f.fake, 'together'), 'shop\nadmin\ndocs\n');
   const err = await plx(staging(f), f.fake);
   const calls = runs(f.fake);
   assert.equal(calls.length, 3, calls.join('\n'));
   const call = (name: string) => calls.find((c) => c.includes(`stack_name=${name} `)) ?? '';
-  assert.match(
-    call('shop'),
-    /^-i a\.example\.com, -u deploy .*-e stack_name=shop -e stack_environment=staging -e stack_compose_file=\S+ plexus\.platform\.stack$/,
+  // The host, its user and its port are the file's, which the playbook reads: no inventory, no user, no environment name.
+  assert.equal(
+    call('shop').replace(/stack_compose_file=\S+/, 'stack_compose_file=<file>'),
+    `--ssh-common-args -o StrictHostKeyChecking=accept-new -e stack_name=shop -e stack_environment_file=${join(f.repo, 'stacks/shop/staging.yaml')} -e stack_compose_file=<file> plexus.platform.stack`,
   );
-  assert.match(call('docs'), /^-i b\.example\.com, -u deploy -e ansible_port=2222 /);
+  for (const call of calls) assert.doesNotMatch(call, /(^| )-[iu] |stack_environment=|ansible_port/);
   assert.doesNotMatch(err, /ran alone/, 'every stack ran while the others did');
   // Each run's output is one block under a line naming the stack, its environment and the host, never interleaved.
   const projects = {
     'shop-staging': 'a.example.com',
     'admin-staging': 'a.example.com',
-    'docs-staging': 'b.example.com:2222',
+    'docs-staging': 'deploy@b.example.com:2222',
   };
   for (const [project, host] of Object.entries(projects)) {
-    const block = err.split(`── ${project} → ssh://deploy@${host} ──\n`)[1]?.split(/^── /m)[0] ?? '';
+    const block = err.split(`── ${project} → ${host} ──\n`)[1]?.split(/^── /m)[0] ?? '';
     assert.match(block, new RegExp(`\\(${project}\\) \\*+\\nok: \\[host\\] \\(${project}\\)`), err);
     for (const other of Object.keys(projects).filter((p) => p !== project))
       assert.doesNotMatch(block, new RegExp(`\\(${other}\\)`), err);
@@ -318,10 +309,9 @@ test('plx deploy runs the stack playbook once per stack against the host of its 
   assert.equal(process.exitCode, undefined);
 });
 
-test('plx deploy says what each stack came to: unchanged, rolled back, a run that ended early, no record, no target; one failure fails the run and stops no other', async () => {
+test('plx deploy says what each stack came to: unchanged, rolled back, a run that ended early, no file for the environment; one failure fails the run and stops no other', async () => {
   const f = fixture();
-  put(f.repo, { ...stack('blog', DOCS_COMPOSE), ...stack('wiki', DOCS_COMPOSE) });
-  put(f.inv, { 'group_vars/platform.yml': record(undefined, 'wiki') });
+  put(f.repo, stack('blog', DOCS_COMPOSE));
   writeFileSync(join(f.fake, 'outcome.admin'), 'unchanged\n');
   writeFileSync(
     join(f.fake, 'outcome.shop'),
@@ -334,12 +324,11 @@ test('plx deploy says what each stack came to: unchanged, rolled back, a run tha
   const err = await plx(staging(f), f.fake);
   assert.deepEqual(summary(err), [
     '✓ admin-staging: unchanged',
-    '- blog-staging: no record in staging; not deployed',
+    '- blog-staging: no staging.yaml; not deployed',
     '✗ docs-staging: failed: ansible-playbook exited 4: fatal: [b.example.com]: UNREACHABLE! ssh: connect to host b.example.com port 2222: Connection refused',
     "✗ shop-staging: rolled back: 'Bring the stack up and wait for health' failed (rc 1): General error: container shop-staging-web-1 is unhealthy",
-    `✗ wiki-staging: its record in ${join(f.inv, 'group_vars/platform.yml')} names no plexus_deploy_target`,
   ]);
-  assert.equal(runs(f.fake).length, 3, 'blog and wiki were deployed nowhere');
+  assert.equal(runs(f.fake).length, 3, 'blog was deployed nowhere');
   assert.equal(process.exitCode, 1);
 });
 
@@ -358,16 +347,17 @@ test('a repo whose stacks have zero apps deploys the same way: no image is resol
     'PLEXUS.md': '---\ntemplates: [repo-operations]\n---\n',
     ...stack('docs', DOCS_COMPOSE),
     ...stack('wiki', DOCS_COMPOSE),
-    'inventory/host_vars/b.yml': record('ssh://deploy@b.example.com', 'docs', 'wiki'),
+    ...environment('docs', 'staging', 'b.example.com'),
+    ...environment('wiki', 'staging', 'b.example.com'),
   });
-  const err = await plx(['deploy', '-e', 'staging', '--inventory', join(ops, 'inventory'), '-C', ops], f.fake);
+  const err = await plx(['deploy', '-e', 'staging', '-C', ops], f.fake);
   assert.deepEqual(summary(err), ['✓ docs-staging: deployed', '✓ wiki-staging: deployed']);
   assert.equal(existsSync(join(f.fake, 'docker.log')), false);
 });
 
 test('without --environment the environment follows the branch; where it follows none, the verb says so', async () => {
   const f = fixture();
-  const args = ['deploy', '--inventory', f.inv, '--commit', SHA, '-C', f.repo];
+  const args = ['deploy', '--commit', SHA, '-C', f.repo];
   await assert.rejects(
     plx(args, f.fake, { GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF_NAME: '3/merge' }),
     UsageError,
@@ -378,34 +368,27 @@ test('without --environment the environment follows the branch; where it follows
   assert.equal(summary(err).length, 3);
 });
 
-test('plx deploy needs the inventory the records are read from, and says what to pass in the same words in every repo', async () => {
+/** `plx` as its own process, which ends as a command line does: its exit code and what it wrote to stderr. */
+function plxProcess(args: string[]): { status: number | null; stderr: string } {
+  const bin = fileURLToPath(new URL('../bin.ts', import.meta.url));
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const name of ['GITHUB_EVENT_NAME', 'GITHUB_REF_NAME', 'PLX_DRY_RUN', 'NODE_TEST_CONTEXT']) delete env[name];
+  const { status, stderr } = spawnSync(process.execPath, [bin, ...args], { env, encoding: 'utf8' });
+  return { status, stderr };
+}
+
+test('plx deploy has no --inventory: a deploy reads only its own repo, and the flag is an unknown option', () => {
   const f = fixture();
-  const refusal = (e: unknown) =>
-    e instanceof UsageError &&
-    e.message.includes('--inventory <the operations repo’s checkout>/inventory') &&
-    e.message.includes('--inventory inventory');
-  let first = '';
-  await assert.rejects(plx(['deploy', '-e', 'staging', '-C', f.repo], f.fake), (e: unknown) => {
-    first = (e as Error).message;
-    return refusal(e);
-  });
-  const ops = join(f.root, 'operations');
-  put(ops, { 'PLEXUS.md': '---\ntemplates: [repo-operations]\n---\n', ...stack('docs', DOCS_COMPOSE) });
-  await assert.rejects(
-    plx(['deploy', '-e', 'staging', '-C', ops], f.fake),
-    (e: unknown) => refusal(e) && (e as Error).message === first,
-  );
-  await assert.rejects(
-    plx(['deploy', '-e', 'staging', '--inventory', join(f.root, 'nowhere'), '-C', f.repo], f.fake),
-    (e: unknown) => e instanceof UsageError && /no inventory directory/.test(e.message),
-  );
+  const { status, stderr } = plxProcess(['deploy', '-e', 'staging', '--inventory', join(f.root, 'inv'), '-C', f.repo]);
+  assert.equal(status, 2);
+  assert.match(stderr, /unknown option '--inventory'/);
   assert.deepEqual(runs(f.fake), []);
 });
 
 test('a --commit that is not a full hash is one usage error naming it, before any stack is deployed', async () => {
   const f = fixture();
   await assert.rejects(
-    plx(['deploy', '-e', 'staging', '--inventory', f.inv, '--commit', 'abc1234', '-C', f.repo], f.fake),
+    plx(['deploy', '-e', 'staging', '--commit', 'abc1234', '-C', f.repo], f.fake),
     (e: unknown) => e instanceof UsageError && /--commit.*full/.test(e.message),
   );
   assert.deepEqual(runs(f.fake), []);
@@ -457,7 +440,7 @@ test('a checkout without a stack is refused, for there is nothing to deploy; a c
   const f = fixture();
   const bare = join(f.root, 'bare');
   put(bare, { 'PLEXUS.md': '---\nrepo: shop\n---\n' });
-  const args = ['deploy', '-e', 'staging', '--inventory', f.inv, '-C', bare];
+  const args = ['deploy', '-e', 'staging', '-C', bare];
   await assert.rejects(
     plx(args, f.fake),
     (e: unknown) => e instanceof Error && /has no stack to deploy/.test(e.message) && !/apps\//.test(e.message),
@@ -479,7 +462,7 @@ test('a checkout without a stack is refused, for there is nothing to deploy; a c
   assert.deepEqual(runs(f.fake), []);
 });
 
-test('where no stack has a record in the environment, each is named, and the run fails, for nothing was deployed; it needs no Ansible', async () => {
+test('where no stack has a file for the environment, each is named, and the run fails, for nothing was deployed; it needs no Ansible', async () => {
   const f = fixture();
   const noAnsible = fakes(join(f.root, 'no-ansible'), ['docker']);
   const err = await plx(
@@ -489,23 +472,42 @@ test('where no stack has a record in the environment, each is named, and the run
     true,
   );
   assert.deepEqual(err.trimEnd().split('\n').slice(-4), [
-    '- admin-production: no record in production; not deployed',
-    '- docs-production: no record in production; not deployed',
-    '- shop-production: no record in production; not deployed',
-    '✗ no stack has a record in production: nothing was deployed',
+    '- admin-production: no production.yaml; not deployed',
+    '- docs-production: no production.yaml; not deployed',
+    '- shop-production: no production.yaml; not deployed',
+    '✗ no stack has a production.yaml: nothing was deployed',
   ]);
   assert.equal(process.exitCode, 1);
-  // One stack with a record: the others are skipped, and no failure.
-  put(f.inv, { 'host_vars/a.yml': record('ssh://deploy@a.example.com', 'shop') });
-  put(f.inv, { 'host_vars/b.yml': 'plexus_apps: []\n' });
+  // One stack with a file: the others are skipped, and no failure.
+  for (const name of ['admin', 'docs']) rmSync(join(f.repo, 'stacks', name, 'staging.yaml'));
   process.exitCode = undefined;
   const one = await plx(staging(f), f.fake);
   assert.deepEqual(summary(one), [
-    '- admin-staging: no record in staging; not deployed',
-    '- docs-staging: no record in staging; not deployed',
+    '- admin-staging: no staging.yaml; not deployed',
+    '- docs-staging: no staging.yaml; not deployed',
     '✓ shop-staging: deployed',
   ]);
   assert.equal(process.exitCode, undefined);
+});
+
+test('an environment file with a problem refuses the run before any host is reached, naming every problem; another environment’s file is not read', async () => {
+  const f = fixture();
+  put(f.repo, {
+    ...environment('admin', 'staging', '-oProxyCommand=x'),
+    ...environment('docs', 'staging', 'b.example.com', 'env: {PORT: 3000}\n'),
+    ...environment('docs', 'production', '-oProxyCommand=y'),
+  });
+  await assert.rejects(
+    plx(staging(f), f.fake),
+    (e: unknown) =>
+      e instanceof UsageError &&
+      e.message.includes('stacks/admin/staging.yaml') &&
+      e.message.includes('stacks/docs/staging.yaml') &&
+      !e.message.includes('production.yaml') &&
+      /no stack was deployed/.test(e.message),
+  );
+  assert.equal(existsSync(join(f.fake, 'ansible.log')), false, 'no playbook ran');
+  assert.equal(existsSync(join(f.fake, 'docker.log')), false, 'no registry was read');
 });
 
 test('in the human mode plx deploy prints no result on stdout, and with --json the result', async () => {
@@ -531,9 +533,9 @@ test('a commit that YAML would read as a number goes in quoted, for PLEXUS_TAG a
       `services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      RELEASE: \${PLEXUS_TAG}\n      COMMIT: \${PLEXUS_COMMIT_SHA:-}\n`,
     ),
     ...stack('wiki', DOCS_COMPOSE),
-    'inventory/host_vars/b.yml': record('ssh://deploy@b.example.com', 'docs'),
+    ...environment('docs', 'staging', 'b.example.com'),
   });
-  await plx(['deploy', '-e', 'staging', '--inventory', join(ops, 'inventory'), '--commit', numeric, '-C', ops], f.fake);
+  await plx(['deploy', '-e', 'staging', '--commit', numeric, '-C', ops], f.fake);
   assert.equal(
     readFileSync(join(f.fake, 'docs-staging.yaml'), 'utf8'),
     `services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      RELEASE: "${numeric}"\n      COMMIT: "${numeric}"\n`,
@@ -614,8 +616,9 @@ test('a repo whose stack/ its root marker does not name is refused, naming the k
     'apps/shop/Dockerfile': 'FROM scratch\n',
     'stack/PLEXUS.md': '---\nprofile: stateless\n---\n',
     'stack/compose.yaml': SHOP_COMPOSE,
+    'stack/staging.yaml': 'host: a.example.com\n',
   });
-  const args = ['deploy', '-e', 'staging', '--inventory', f.inv, '--commit', SHA, '-C', one];
+  const args = ['deploy', '-e', 'staging', '--commit', SHA, '-C', one];
   await assert.rejects(
     plx(args, f.fake),
     (e: unknown) =>
@@ -643,15 +646,16 @@ test('a repo whose stacks the loader finds a problem with is refused with every 
   assert.equal(existsSync(join(f.fake, 'ansible.log')), false);
 });
 
-/** A repo of the stacks docs and wiki, which have no app, and its inventory. */
+/** A repo of the stacks docs and wiki, which have no app, each with a file for staging. */
 function operations(f: Fixture): string[] {
   const ops = join(f.root, 'operations');
   put(ops, {
     ...stack('docs', DOCS_COMPOSE),
     ...stack('wiki', DOCS_COMPOSE),
-    'inventory/host_vars/b.yml': record('ssh://deploy@b.example.com', 'docs', 'wiki'),
+    ...environment('docs', 'staging', 'b.example.com'),
+    ...environment('wiki', 'staging', 'b.example.com'),
   });
-  return ['deploy', '-e', 'staging', '--inventory', join(ops, 'inventory'), '-C', ops];
+  return ['deploy', '-e', 'staging', '-C', ops];
 }
 
 test('without ansible-playbook on the PATH the run is refused, saying what to install', async () => {
@@ -936,14 +940,9 @@ test('against this machine’s Docker daemon: deployed, unchanged, one service r
 `,
       [`stacks/${run}-docs/compose.yaml`]: `services:\n  web:\n    image: ${docs}\n    init: true\n    command: ["sleep", "3600"]\n`,
     });
-    const inv = join(root, 'inventory');
-    put(inv, {
-      'host_vars/localhost.yml': `plexus_deploy_target: ssh://localhost\nplexus_apps:\n${['shop', 'docs'].map((s) => `  - name: ${run}-${s}\n    environment: staging\n`).join('')}`,
-    });
-    // Each environment's directory and .env, as the platform playbook lays them out.
+    // Each stack's file for staging: the host it deploys to, here this machine, and a scratch directory as the root.
+    for (const s of ['shop', 'docs']) put(repo, { [`stacks/${run}-${s}/staging.yaml`]: 'host: localhost\n' });
     const stacks = join(root, 'stacks');
-    for (const s of ['shop', 'docs'])
-      put(stacks, { [`${run}-${s}-staging/.env`]: `COMPOSE_PROJECT_NAME=${run}-${s}-staging\n` });
     // The collection of this checkout, alone where Ansible looks; community.docker is the one the ansible package brings.
     const collections = join(root, 'collections');
     mkdirSync(join(collections, 'ansible_collections', 'plexus'), { recursive: true });
@@ -957,7 +956,7 @@ test('against this machine’s Docker daemon: deployed, unchanged, one service r
       plx(
         [
           ...global,
-          ...['deploy', '-e', 'staging', '--inventory', inv, '--commit', commit(n), '-C', repo, '--'],
+          ...['deploy', '-e', 'staging', '--commit', commit(n), '-C', repo, '--'],
           ...['-c', 'local', '-e', 'ansible_python_interpreter=auto_silent', '-e', `stack_root=${stacks}`],
           ...['-e', 'stack_wait_timeout=30'],
         ],
