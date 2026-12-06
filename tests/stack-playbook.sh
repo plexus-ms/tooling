@@ -633,13 +633,17 @@ status=0
 timeout 600 ansible-playbook -i "$work/host.yml" --tags platform --skip-tags caddy plexus.platform.playbook </dev/null >"$work/out" 2>&1 || status=$?
 [ "$status" = 0 ] || fail "the platform playbook: exit code $status"
 # Beyond what the platform playbook does: this daemon's socket for the deploy
-# user, in place of a daemon of the host's own, and the proxy on 127.0.0.1 and
-# the run's ports, with certificates from its own CA.
+# user, in place of a daemon of the host's own; the proxy on 127.0.0.1 and the
+# run's ports, with certificates from its own CA; and a route of an earlier
+# version, in /etc/caddy/apps.caddy as a host in migration has it, which the
+# root imports as the ingress role writes it where the file is there.
 gid=$(stat -c %g /var/run/docker.sock)
 on sh -c "ln -s /docker.sock /run/docker.sock && { getent group $gid >/dev/null || groupadd -g $gid docker; } &&
   usermod -aG \$(getent group $gid | cut -d: -f1) plexus"
 on sh -c "printf '{\n\thttp_port $http\n\thttps_port $https\n\tdefault_bind 127.0.0.1\n\tlocal_certs\n\tskip_install_trust\n}\n' |
-  cat - /etc/caddy/Caddyfile >/etc/caddy/Caddyfile.run && mv /etc/caddy/Caddyfile.run /etc/caddy/Caddyfile && systemctl reload caddy" ||
+  cat - /etc/caddy/Caddyfile >/etc/caddy/Caddyfile.run && mv /etc/caddy/Caddyfile.run /etc/caddy/Caddyfile" &&
+  printf 'legacy.example.com {\n\trespond "legacy"\n}\n' | docker exec -i "$host" sh -c 'cat >/etc/caddy/apps.caddy' &&
+  on sed -i 's|^import /etc/caddy/stacks/|import /etc/caddy/apps*.caddy\n&|' /etc/caddy/Caddyfile && on systemctl reload caddy ||
   fail "the proxy does not take the run's ports"
 echo "✓ $case"
 
@@ -761,12 +765,50 @@ deploy_on "$run-docs" qa -e stack_port_range="$first-$first"
 on test ! -e "/etc/caddy/stacks/$run-docs-qa.caddy" || fail "a fragment was written"
 echo "✓ $case"
 
+case='a port of the range that something on the host listens on'
+docker run -d --rm --name "$run-listener" --network host busybox:1.37 httpd -f -p "127.0.0.1:$((first + 3))" >/dev/null
+for _ in $(seq 50); do curl -s -o /dev/null -m 1 "http://127.0.0.1:$((first + 3))/" && break; sleep 0.2; done
+site "$run-docs" listened 'hostname: listened.docs.example.com' 'env:' '  GREETING: docs listened'
+deploy_on "$run-docs" listened
+docker rm -f "$run-listener" >/dev/null
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-docs-listened: deployed" ] || fail "last line: $line"
+[ "$(port_of "$run-docs-listened")" = "$((first + 4))" ] || fail "the port is $(port_of "$run-docs-listened"), not $((first + 4))"
+[ "$(get listened.docs.example.com /)" = 'docs listened 200' ] || fail "the route: $(get listened.docs.example.com /)"
+echo "✓ $case"
+
+case='a hostname the routes of an earlier version serve'
+# The new environment's: refused by the proxy, its fragment gone and nothing
+# else written; an environment's fragment that changes to it: put back as it was.
+site "$run-docs" older 'hostname: legacy.example.com' 'env:' '  GREETING: docs older'
+deploy_on "$run-docs" older
+[ "$status" != 0 ] || fail "a new environment: exit code 0"
+[[ $line == "$run-docs-older: failed: "*"the proxy refused to reload with the route of legacy.example.com, which is as it was: caddy validate says "*legacy.example.com* ]] ||
+  fail "a new environment: last line: $line"
+on test ! -e "/etc/caddy/stacks/$run-docs-older.caddy" || fail "a new environment: the refused fragment is still there"
+on test ! -e "/opt/stacks/$run-docs-older" || fail "a new environment: the directory was laid out"
+[ "$(get legacy.example.com /)" = 'legacy 200' ] || fail "the earlier version's route: $(get legacy.example.com /)"
+fragment_before=$(on cat "/etc/caddy/stacks/$run-shop-staging.caddy") env_before=$(on cat "/opt/stacks/$run-shop-staging/.env")
+site "$run-shop" staging 'hostname: legacy.example.com' 'env:' '  GREETING: shop staging'
+deploy_on "$run-shop" staging
+[ "$status" != 0 ] || fail "a changed fragment: exit code 0"
+[[ $line == "$run-shop-staging: failed: "*"the proxy refused to reload with the route of legacy.example.com, which is as it was: caddy validate says "*legacy.example.com* ]] ||
+  fail "a changed fragment: last line: $line"
+[ "$(on cat "/etc/caddy/stacks/$run-shop-staging.caddy")" = "$fragment_before" ] || fail "a changed fragment: it was not put back"
+[ "$(on cat "/opt/stacks/$run-shop-staging/.env")" = "$env_before" ] || fail "a changed fragment: .env changed"
+[ "$(get staging.shop.example.com /)" = 'shop staging 200' ] || fail "a changed fragment: the route: $(get staging.shop.example.com /)"
+site "$run-shop" staging 'hostname: staging.shop.example.com' 'env:' '  GREETING: shop staging'
+echo "✓ $case"
+
 case='a route the proxy refuses'
+# A fragment that does not parse, written by hand; Caddy names the file where
+# the parse fails, which can be the one after it.
 printf 'broken.example.com {\n' | docker exec -i -u plexus "$host" sh -c "cat >/etc/caddy/stacks/$run-broken.caddy"
 site "$run-docs" preview 'hostname: preview.docs.example.com' 'env:' '  GREETING: docs preview'
 deploy_on "$run-docs" preview
 [ "$status" != 0 ] || fail "exit code 0"
-[[ $line == "$run-docs-preview: failed: "*"the proxy refused the route of preview.docs.example.com"* ]] || fail "last line: $line"
+[[ $line == "$run-docs-preview: failed: "*"the proxy refused to reload with the route of preview.docs.example.com, which is as it was: caddy validate says adapting config"* ]] ||
+  fail "last line: $line"
 on test ! -e "/etc/caddy/stacks/$run-docs-preview.caddy" || fail "the refused fragment is still there"
 as_deploy rm "/etc/caddy/stacks/$run-broken.caddy"
 as_deploy sudo -n /usr/bin/systemctl reload caddy || fail "the proxy does not reload once the broken fragment is gone"
