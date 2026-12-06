@@ -307,8 +307,12 @@ test('no workflow of a package repo names plexus-ms/tooling or the Plexus versio
   }
 });
 
-/** A mise.toml without its task publish, which in an app repo makes every app's image since. */
-const withoutPublish = (text: string) => text.replace(/^\[tasks\.publish\]\n[\s\S]*?(?=^\[)/m, '');
+/**
+ * A mise.toml without its task publish, which in an app repo makes every app's image since, and without the pin of
+ * crane, with which that step makes the image of a version since.
+ */
+const withoutPublish = (text: string) =>
+  text.replace(/^\[tasks\.publish\]\n[\s\S]*?(?=^\[)/m, '').replace(/^# What plx-ci image makes .*\ncrane = .*\n/m, '');
 
 /** An on_push.yml without the comment on its publish step's server-actions key, which says since why it is there. */
 const uncommented = (text: string) =>
