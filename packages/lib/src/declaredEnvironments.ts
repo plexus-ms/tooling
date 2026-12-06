@@ -25,6 +25,14 @@
 // `readDeclaredEnvironments` reads the root marker's frontmatter; a repo
 // without a marker, or a marker without `environments` (or with an empty one),
 // declares nothing, and a marker that cannot be read is one problem.
+//
+// A template reads the declaration as plx computes it, never the raw answer:
+// `templateAnswers` gives every render the answer `declared_environments`, a
+// list of each environment's `name`, `branch`, `source` and `auto_promote`, in
+// the order written, and empty where the declaration is invalid, so that no
+// template spells a branch and a repo whose declaration is invalid renders no
+// branch at all. It is computed for every render and never written into a
+// marker; a value given for it is replaced.
 import { join } from 'node:path';
 import { isMapping } from './compose.ts';
 import type { Context } from './context.ts';
@@ -66,6 +74,24 @@ export const environmentBranch = (name: string): string => `env/${name}`;
 /** The environment a branch deploys, or undefined where the branch is none's. */
 export const environmentOfBranch = (environments: readonly DeclaredEnvironment[], ref: string): string | undefined =>
   environments.find((e) => e.branch === ref)?.name;
+
+/** The answer a render is given the declaration under (`templateAnswers`). */
+export const DECLARED_ENVIRONMENTS_KEY = 'declared_environments';
+
+/** The answers a render is given: `answers` with the declaration of their `environments`, as the header says. */
+export function templateAnswers<T extends Record<string, unknown>>(answers: T): T & Record<string, unknown> {
+  const declared = declareEnvironments(answers[ENVIRONMENTS_KEY]);
+  const environments =
+    declared.problems.length > 0
+      ? []
+      : declared.environments.map(({ name, branch, source, autoPromote }) => ({
+          name,
+          branch,
+          source,
+          auto_promote: autoPromote,
+        }));
+  return { ...answers, [DECLARED_ENVIRONMENTS_KEY]: environments };
+}
 
 /** The branches of a valid declaration for a refusal, joined by `joiner`. */
 export const describeBranches = (declared: DeclaredEnvironments, joiner: 'and' | 'or'): string =>

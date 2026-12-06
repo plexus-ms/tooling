@@ -2,22 +2,25 @@
 // and handed to the engine. Not shipped (excluded in tsconfig).
 import { join } from 'node:path';
 import { type Answers, type RenderResult, readTree, render, type Tree } from '@plexus-ms/cli-template';
-import { templateAnswers } from '../declaredEnvironments.ts';
+import { DECLARED_ENVIRONMENTS_KEY, templateAnswers } from '../declaredEnvironments.ts';
 import { templatesRoot } from '../templatesRoot.ts';
 import { VARIABLES_FILE, variablesText } from '../templateVersion.ts';
 import { CURRENT } from './before.ts';
 
 /**
  * The templates `trees`, rendered together with `answers` as plx gives them (`templateAnswers`), each carrying a
- * variables file of the Plexus `version`, by default the one this workspace's packages are.
+ * variables file of the Plexus `version`, by default the one this workspace's packages are. The declaration plx
+ * computes is no answer of the person's, so it is not among the unused, as plx reports none of it.
  */
-export const renderAt = (trees: readonly Tree[], answers: Answers, version = CURRENT): RenderResult =>
-  render(
+export function renderAt(trees: readonly Tree[], answers: Answers, version = CURRENT): RenderResult {
+  const result = render(
     trees.map((tree) =>
       new Map(tree).set(VARIABLES_FILE, { bytes: Buffer.from(variablesText(version)), mode: 0o100644 }),
     ),
     templateAnswers(answers),
   );
+  return { ...result, unused: result.unused.filter((key) => key !== DECLARED_ENVIRONMENTS_KEY) };
+}
 
 /** The bundled templates `names`, rendered together with `answers`, at the Plexus `version` their variables file names. */
 export async function renderBundled(

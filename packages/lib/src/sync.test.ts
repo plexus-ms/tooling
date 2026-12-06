@@ -59,9 +59,10 @@ test("planSync renders a side by that side's own render, the root first and its 
     { dir: 'apps/x', old: crate, new: crate },
     { dir: '.', old: basket, new: basket },
   ]);
+  // Every render is given the declaration of the environments, computed, here of none.
   assert.deepEqual(given, [
-    { names: ['basket'], answers: { fruit: 'apple' } },
-    { names: ['crate'], answers: { fruit: 'apple', count: 3 } },
+    { names: ['basket'], answers: { fruit: 'apple', declared_environments: [] } },
+    { names: ['crate'], answers: { fruit: 'apple', count: 3, declared_environments: [] } },
   ]);
   await plan.perform();
   assert.equal(text(repo, 'list.txt'), '3 apples\nfresh\n');
