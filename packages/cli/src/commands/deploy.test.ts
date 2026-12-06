@@ -741,7 +741,7 @@ for (const [how, name, value] of [
         (e: unknown) =>
           e instanceof Error &&
           e.message.includes(`${stackName}: compose.yaml interpolates \`${name}\``) &&
-          e.message.includes('provided by the platform or not at all') &&
+          e.message.includes('can interpolate only the names under `PLEXUS_` that the platform provides to it') &&
           e.message.includes("from its container's own environment") &&
           /no stack was deployed/.test(e.message),
       );
@@ -766,7 +766,7 @@ for (const [how, name, value] of [
       (e: unknown) =>
         e instanceof Error &&
         e.message.includes(
-          `${name}: compose.yaml interpolates \`PLEXUS_TAG\` outside the \`image\` of a service: the commit of a deploy reaches no container`,
+          `${name}: compose.yaml interpolates \`PLEXUS_TAG\` anywhere but at the end of a service's \`image\`, with nothing after it and no default: the commit of a deploy reaches no container`,
         ) &&
         e.message.includes("from its container's own environment") &&
         /no stack was deployed/.test(e.message),
@@ -782,9 +782,24 @@ test('PLEXUS_TAG in the image of a service that runs no app refuses the run as w
     plx(staging(f), f.fake),
     (e: unknown) =>
       e instanceof Error &&
-      e.message.includes('docs: compose.yaml interpolates `PLEXUS_TAG` outside the `image` of a service'),
+      e.message.includes(
+        "docs: compose.yaml interpolates `PLEXUS_TAG` anywhere but at the end of a service's `image`, with nothing after it and no default",
+      ),
   );
   assert.equal(existsSync(join(f.fake, 'docker.log')), false, 'no registry was read');
+});
+
+test('a stack without the environment file is not read for what it interpolates: the stacks with it are deployed', async () => {
+  const f = fixture();
+  put(f.repo, {
+    ...stack(
+      'wiki',
+      'services:\n  web:\n    image: docker.io/acme/wiki:1\n    environment:\n      COMMIT: ${PLEXUS_COMMIT_SHA}\n',
+    ),
+  });
+  const err = await plx(staging(f), f.fake);
+  assert.match(err, /- wiki-staging: no staging\.yaml; not deployed/);
+  assert.match(err, /✓ shop-staging: deployed/);
 });
 
 test('an escaped $${PLEXUS_COMMIT_SHA} is no interpolation: the run goes on and the rendered file keeps it as written', async () => {
@@ -815,7 +830,9 @@ for (const [how, compose] of [
       plx(staging(f), f.fake),
       (e: unknown) =>
         e instanceof Error &&
-        e.message.includes('shop: compose.yaml interpolates `PLEXUS_TAG` outside the `image` of a service') &&
+        e.message.includes(
+          "shop: compose.yaml interpolates `PLEXUS_TAG` anywhere but at the end of a service's `image`, with nothing after it and no default",
+        ) &&
         /no stack was deployed/.test(e.message),
     );
     assert.equal(existsSync(join(f.fake, 'ansible.log')), false, 'no playbook ran');
