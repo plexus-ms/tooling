@@ -127,3 +127,17 @@ test('the variable the skip hands on is the one plx reads, and plx promote with 
   assert.equal(promoteStep(head).status, 0);
   assert.match(stagingOf(head), /^[0-9a-f]{40}\trefs\/heads\/env\/staging$/);
 });
+
+test('a followed commit that is not a full SHA is refused in one line, exit 2, and promotes nothing', () => {
+  for (const followed of [
+    (c: Record<string, string[]>) => (c.main?.at(-1) ?? '').slice(0, 7),
+    () => 'main',
+    () => ' ',
+  ]) {
+    const run = job(['promote', 'staging'], { main: 2 }, followed);
+    assert.equal(run.status, 2, run.log);
+    assert.match(run.log, /FOLLOWED_COMMIT is .* a full commit SHA of 40 hexadecimal characters/);
+    assert.equal(shown(run.log).length, 1, run.log);
+    assert.deepEqual([run.output, run.env], [{}, {}]);
+  }
+});
