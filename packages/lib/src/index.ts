@@ -76,7 +76,7 @@ export {
   type UnitReport,
 } from './doctor.ts';
 export { body, describe, type Plan, run, type Step, write } from './effects.ts';
-export { envFlag } from './envFlag.ts';
+export { DRY_RUN_VARIABLE, envFlag } from './envFlag.ts';
 export {
   type Environment,
   PLATFORM_VARIABLES,

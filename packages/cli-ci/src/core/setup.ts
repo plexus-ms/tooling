@@ -4,6 +4,7 @@ import { appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   type Context,
+  DRY_RUN_VARIABLE,
   declarationRefusal,
   describeBranches,
   detailOf,
@@ -196,7 +197,7 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
   const outputs: Record<string, string> = {};
   // `plx promote` runs as a dry run where the followed commit is not the source's head: it fetches, says what it would
   // push and pushes nothing, and the job ends green. The variable is plx's own (--dry-run).
-  const variables: Record<string, string> = promotes ? {} : { PLX_DRY_RUN: 'true' };
+  const variables: Record<string, string> = promotes ? {} : { [DRY_RUN_VARIABLE]: 'true' };
   /** Directories later steps put first on their PATH. */
   const paths: string[] = [];
   const plan: Plan = [];
