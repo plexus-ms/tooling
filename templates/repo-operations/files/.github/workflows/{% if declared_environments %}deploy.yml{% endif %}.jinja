@@ -1,12 +1,12 @@
 {% raw %}name: deploy
 
 # Generated from templates/repo-operations of @plexus-ms/cli: edit the template, never this file.
-# On a push to main that changes a stack, or started by hand, where it can be run dry: the job deploy deploys every stack of the repo, each of third-party software, into production.
+# On a push to the branch of an environment the repo declares, and on no other, or started by hand on one, where it can be run dry: the job deploy deploys every stack of the repo, each of third-party software, to the environment of the branch.
 
 on:
+  # No paths filter: a branch created at a known commit pushes no files and would start nothing.
   push:
-    branches: [main]
-    paths: ['stack/**', 'stacks/**']
+    branches: [{% endraw %}{{ declared_environments | map(attribute='branch') | join(', ') }}{% raw %}]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -20,9 +20,10 @@ permissions:
 jobs:
   deploy:
     runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-delivery' }}
-    # One deploy of production at a time, the newest push waiting; a deploy that runs is never cancelled.
+    # One deploy of an environment at a time, the newest push to its branch waiting; a deploy that runs is never
+    # cancelled.
     concurrency:
-      group: deploy-production
+      group: deploy-${{ github.ref }}
       cancel-in-progress: false
     # The job holds the deploy key and runs nothing of the repo's code: mise ignores every config file of the
     # checkout, and installs plx and what it runs on from the versions named here.
@@ -67,7 +68,7 @@ jobs:
           ANSIBLE_COLLECTIONS_PATH: ${{ runner.temp }}/collections
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.DEPLOY_VAULT_TOKEN }}
           PLX_DRY_RUN: ${{ inputs.dry_run }}
-        run: env -u OP_CONNECT_HOST -u OP_CONNECT_TOKEN plx deploy --environment production{% endraw %}
+        run: env -u OP_CONNECT_HOST -u OP_CONNECT_TOKEN plx deploy{% endraw %}
 {%- if ci_overlay == 'netbird' %}{% raw %}
       - if: ${{ always() && steps.setup.outputs.joined == 'true' }}
         run: sudo netbird down || true{% endraw %}

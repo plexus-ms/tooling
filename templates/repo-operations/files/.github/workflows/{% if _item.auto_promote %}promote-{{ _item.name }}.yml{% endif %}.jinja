@@ -1,0 +1,40 @@
+{% raw %}name: promote-{% endraw %}{{ _item.name }}{% raw %}
+
+# Generated from templates/repo-operations of @plexus-ms/cli: edit the template, never this file.
+# After a green run of the workflow that runs on {% endraw %}{{ _item.source }}{% raw %}, the branch {% endraw %}{{ _item.name }}{% raw %} promotes from: plx promote fast-forwards {% endraw %}{{ _item.branch }}{% raw %} to the head of {% endraw %}{{ _item.source }}{% raw %}, and changes nothing where that is no fast-forward. It pushes as the tenant's GitHub App, so that deploy runs there.
+
+on:
+  workflow_run:
+    workflows: [on_commit, deploy]
+    types: [completed]
+    branches: [{% endraw %}{{ _item.source }}{% raw %}]
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-repo' }}
+    # One promotion at a time, never cancelled: each moves the branch to the head it finds.
+    concurrency:
+      group: promote-{% endraw %}{{ _item.name }}{% raw %}
+      cancel-in-progress: false
+    steps:
+      # The first checkout brings the mise.toml that pins plx and plx-ci. Setup mints the App's token, and the second
+      # checkout persists it with the whole history, which plx promote tells a fast-forward by.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: ${{ runner.environment == 'github-hosted' }}
+      - id: setup
+        env:
+          GH_CLIENT_ID: ${{ vars.GH_CLIENT_ID }}
+          GH_PRIVATE_KEY: ${{ secrets.GH_PRIVATE_KEY }}{% endraw %}{% if ci_service_account %}{% raw %}
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}{% endraw %}{% endif %}{% raw %}
+        run: plx-ci setup promote
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ steps.setup.outputs.app-token }}
+      - run: plx -y promote {% endraw %}{{ _item.name }}

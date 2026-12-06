@@ -1,8 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
-    "For an operations repo (PLX-Tenancy), extended after the shared preset: a merge to main under apps/ deploys a third-party image to production, and the only check before it is the playbooks' syntax.",
-    "The weekly group therefore waits for a human, who reads the release notes before production runs the new versions; a security fix still merges on green CI."
+    "For an operations repo (PLX-Tenancy), extended after the shared preset: a merge to main of a third-party image reaches every environment that promotes itself from main without a person, and the only check before it is the playbooks' syntax.",
+    "The weekly group therefore waits for a human, who reads the release notes before an environment runs the new versions; a security fix still merges on green CI."
   ],
   "packageRules": [
     {

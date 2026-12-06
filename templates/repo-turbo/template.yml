@@ -119,6 +119,14 @@ questions:
       'abcdefghijklmnopqrstuvwxyz0123456789.-' %}x{% endif %}{% endfor %}{% endset %}{% if bad %}A host name or IPv4
       address, as in ci-cache.example.internal, or empty{% endif %}{% endif %}
 
+# The environments the root marker declares, as plx computes them for every render: one promotion workflow for each
+# that promotes itself, and the branches the workflows run on.
+reads:
+  declared_environments:
+
+each:
+  ".github/workflows/{% if _item.auto_promote %}promote-{{ _item.name }}.yml{% endif %}.jinja": declared_environments
+
 policies:
   # The marker is born once: its body is the repo's own prose, which an update would conflict with, and
   # its frontmatter is plx's.
