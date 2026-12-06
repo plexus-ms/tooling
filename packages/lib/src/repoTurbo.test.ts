@@ -176,9 +176,10 @@ test('a new repo is born with git, mise and the two exact toolchain pins', async
   );
 });
 
-test('the repo pins no Python or uv, which nothing in it needs', async () => {
-  const mise = textOf(await render(), 'mise.toml');
-  assert.deepEqual(toolsOf(mise), ['node', 'hk', '"npm:@plexus-ms/cli"', '"npm:@plexus-ms/cli-ci"']);
+test('the repo pins no Python or uv, which nothing in it needs; an app repo pins crane, which its image step runs', async () => {
+  const pins = ['node', 'hk', '"npm:@plexus-ms/cli"', '"npm:@plexus-ms/cli-ci"'];
+  assert.deepEqual(toolsOf(textOf(await render(), 'mise.toml')), [...pins, 'crane']);
+  assert.deepEqual(toolsOf(textOf(await render({ publishes_packages: true }), 'mise.toml')), pins);
 });
 
 test('the marker says the version is its own, and the pin follows it', async () => {
