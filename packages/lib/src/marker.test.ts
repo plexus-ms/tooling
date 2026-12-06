@@ -4,8 +4,8 @@ import { parseMarker, reasonGiven } from './marker.ts';
 import { shortRemote } from './model.ts';
 
 test('parseMarker reads the profile and the deviations and keeps the prose', () => {
-  const d = parseMarker('---\nprofile: stateful\ndeviations: [PLX-App/Stateful/Seed]\n---\n\n- Free-form prose.\n');
-  assert.deepEqual(d, { profile: 'stateful', deviations: ['PLX-App/Stateful/Seed'], body: '\n- Free-form prose.\n' });
+  const d = parseMarker('---\nprofile: stateful\ndeviations: [PLX-Stack/Stateful/Seed]\n---\n\n- Free-form prose.\n');
+  assert.deepEqual(d, { profile: 'stateful', deviations: ['PLX-Stack/Stateful/Seed'], body: '\n- Free-form prose.\n' });
   assert.deepEqual(parseMarker('---\n{}\n---'), { deviations: [], body: '' });
   assert.deepEqual(parseMarker('---\n---\n\n- A repo.\n'), { deviations: [], body: '\n- A repo.\n' }, 'empty');
 });
@@ -37,7 +37,7 @@ test('parseMarker rejects what is not a marker', () => {
 });
 
 test('reasonGiven wants a bullet that names the deviation and says why', () => {
-  const name = 'PLX-App/Stateful/MigrateService';
+  const name = 'PLX-Stack/Stateful/MigrateService';
   assert.equal(reasonGiven(`- \`${name}\`: the image migrates on startup.\n`, name), true);
   assert.equal(reasonGiven(`Prose naming ${name} outside a bullet.\n`, name), false);
   assert.equal(reasonGiven(`- \`${name}\`:\n`, name), false, 'a bullet with the name alone gives no reason');
@@ -46,7 +46,7 @@ test('reasonGiven wants a bullet that names the deviation and says why', () => {
 });
 
 test('reasonGiven reads list items of every marker, with the lines that continue them', () => {
-  const name = 'PLX-App/Healthcheck';
+  const name = 'PLX-Stack/Healthcheck';
   for (const body of [
     `+ \`${name}\`: the image checks itself.`,
     `1. \`${name}\`: the image checks itself.`,
@@ -60,7 +60,7 @@ test('reasonGiven reads list items of every marker, with the lines that continue
 });
 
 test('reasonGiven wants the name to open the item, whole, outside fenced code', () => {
-  const name = 'PLX-App/Healthcheck';
+  const name = 'PLX-Stack/Healthcheck';
   for (const body of [
     `- \`PLX-App/Dockerfile\`: unlike ${name}, the file is the image's.`,
     `- [${name}](https://example.org/app.md)`,

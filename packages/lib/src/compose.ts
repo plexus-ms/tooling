@@ -146,7 +146,7 @@ export const truthy = (value: unknown): boolean =>
   value === true || (typeof value === 'string' && ['true', 'yes', 'y', 'on'].includes(value.toLowerCase()));
 
 /**
- * Whether the healthcheck can ever report healthy (`PLX-App/Healthcheck`):
+ * Whether the healthcheck can ever report healthy (`PLX-Stack/Healthcheck`):
  * a `test` of its own, a non-empty string or a non-empty list whose first
  * word is not NONE, and not disabled. The deploy waits on it, so anything
  * else cannot be deployed; one that inherits the image's test does not count.

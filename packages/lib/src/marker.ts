@@ -40,7 +40,7 @@ import { isPlexusVersion } from './version.ts';
 export interface Declaration {
   /** An app's profile as the marker states it (`stateless` or `stateful` when valid); absent when unset. */
   profile?: string;
-  /** The names of the requirements the unit does not meet, e.g. `PLX-App/Stateful/MigrateService`. */
+  /** The names of the requirements the unit does not meet, e.g. `PLX-Stack/Stateful/MigrateService`. */
   deviations: string[];
   /** The prose after the frontmatter: what the unit is, and a reason for each deviation. */
   body: string;
@@ -412,7 +412,7 @@ const lineStart = (text: string, at: number): number => text.lastIndexOf('\n', a
  * that opens with the requirement's name, in backticks or bare, optionally
  * followed by a colon, and says something besides, on its first line or the
  * lines that continue it, as in
- * `` - `PLX-App/Stateful/MigrateService`: the image migrates on startup. ``
+ * `` - `PLX-Stack/Stateful/MigrateService`: the image migrates on startup. ``
  * A longer name (`<name>-x`, `<name>/Sub`) is not the name; a name mentioned
  * further into an item, or inside fenced code, gives no reason for it.
  */

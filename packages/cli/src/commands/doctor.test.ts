@@ -14,7 +14,7 @@ test('renderReport prints a failing check as one line: name, unit, what is wrong
         path: 'web/apps/shop',
         kind: 'app',
         profile: 'stateful',
-        deviations: ['PLX-App/Stateful/Seed'],
+        deviations: ['PLX-Stack/Stateful/Seed'],
         findings: [],
       },
       {
@@ -30,7 +30,7 @@ test('renderReport prints a failing check as one line: name, unit, what is wrong
     renderReport(report, style(false), true),
     [
       '✓ web',
-      '✓ web/apps/shop [app, stateful, deviates: PLX-App/Stateful/Seed]',
+      '✓ web/apps/shop [app, stateful, deviates: PLX-Stack/Stateful/Seed]',
       '✗ PLX-Repo/Verbs ops: no root mise task `build`',
       '✗ 1 of 3 units fails a check',
     ].join('\n'),
