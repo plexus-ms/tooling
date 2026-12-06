@@ -15,11 +15,13 @@
 //      remote has (0.0.0 where there is none): a tag made here and not pushed
 //      does not count. Where `origin/main` holds no commit since that tag,
 //      there is nothing to release, unless the tag sits on the head and GitHub
-//      has no release for it (`gh release view`), as after a `gh` that failed
-//      in step 6: the run says the tag has no release yet and, after the same
-//      question, creates that release with the notes the first run wrote (the
-//      commits since the newest of the other tags), whatever the step, and
-//      tags nothing
+//      has no release for it (`gh release view`, whose answer "release not
+//      found" is the one that counts: any other failure stops the run, with
+//      gh's words), as after a `gh` that failed in step 6: the run says that
+//      the tag has no release yet, that it exists on the remote and was not
+//      made by this run, and that the step is not used, and after the same
+//      question creates that release with the notes the first run wrote (the
+//      commits since the newest of the other tags) and tags nothing
 //   4. compute the next version, a step of that version (`minor` by default;
 //      the first release of a repo without tags is 0.1.0 whichever the step),
 //      and refuse where its tag exists already
@@ -30,8 +32,8 @@
 //      normal release (not a draft, no immutability asked for) whose notes
 //      list the subjects of the commits since the previous tag, each a code
 //      span, and for the first release only say that it is the first; where
-//      gh fails, the tag stays and the error names the command that finishes
-//      the release
+//      gh fails, the tag stays and the error says that the tag is pushed and
+//      the release is not, and to run `plx release` again
 //
 // It moves no branch and touches no file, wherever the checkout stands and
 // however dirty it is: only `origin/main` is read, never the checked-out
@@ -44,7 +46,7 @@ import { commitVersion } from './commitVersion.ts';
 import type { Context } from './context.ts';
 import { DEFAULT_BRANCH } from './declaredEnvironments.ts';
 import { run } from './effects.ts';
-import { detailOf } from './io.ts';
+import { detailOf, ExecError } from './io.ts';
 import { fetchRefs, REMOTE, remoteRefs } from './remote.ts';
 import { preflightForge } from './version.ts';
 
@@ -55,6 +57,8 @@ export type ReleaseStep = (typeof RELEASE_STEPS)[number];
 /** The first version of a repo without one, whichever the step. */
 const FIRST = '0.1.0';
 const NONE = '0.0.0';
+/** What `gh release view` says, on its standard error, of a tag that has no release (gh's own `release not found`). */
+const NOT_FOUND = /release not found/;
 /** How many subjects the narration lists before it counts the rest. */
 const SHOWN = 20;
 
@@ -69,6 +73,8 @@ export interface Released {
   commits: number;
   /** The release's page, as gh printed it: null where none was created. */
   url: string | null;
+  /** True where the run only created the release of a tag an earlier run pushed. */
+  finished: boolean;
 }
 
 /** The version after `version` by `step`, for numbers of any length. */
@@ -115,7 +121,10 @@ export async function release(ctx: Context, dir: string, step: ReleaseStep): Pro
     const tagged = await read(['rev-parse', `refs/tags/${previous}^{commit}`]);
     const released = await ctx.read('gh', ['release', 'view', previous], { cwd: root }).then(
       () => true,
-      () => false,
+      (error: unknown) => {
+        if (error instanceof ExecError && NOT_FOUND.test(error.stderr)) return false;
+        throw new Error(`gh release view ${previous} failed: ${detailOf(error)}; nothing was created`);
+      },
     );
     if (tagged !== commit || released)
       throw new Error(`nothing to release: ${main} is at ${previous} already, with no commit since`);
@@ -137,13 +146,13 @@ export async function release(ctx: Context, dir: string, step: ReleaseStep): Pro
     throw new Error('aborted; nothing was pushed');
   await ctx.apply([run('git', ['push', '--no-verify', REMOTE, `${commit}:refs/tags/${version}`], { cwd: root })]);
   const url = await createRelease(ctx, root, version, notes);
-  return { version, previous, commit, commits, url };
+  return { version, previous, commit, commits, url, finished: false };
 }
 
 /** The result line of a release. */
 export function renderReleased(r: Released): string {
   const n = `${r.commits} ${r.commits === 1 ? 'commit' : 'commits'}`;
-  return `✓ ${r.version} tagged on ${r.commit.slice(0, 7)} (${n}${r.previous === null ? '' : ` since ${r.previous}`})${r.url === null ? '' : `: ${r.url}`}`;
+  return `✓ ${r.version} ${r.finished ? 'released' : 'tagged'} on ${r.commit.slice(0, 7)} (${n}${r.previous === null ? '' : ` since ${r.previous}`})${r.url === null ? '' : `: ${r.url}`}`;
 }
 
 /** The commits of `commit` since the version `previous` (all of them, none listed, where there is none). */
@@ -188,9 +197,12 @@ async function finishRelease(
   const last = await commitVersion(ctx, root, `${REMOTE}/${DEFAULT_BRANCH}`, others);
   const previous = last === NONE ? null : last;
   const { commits, subjects } = await since(ctx, root, previous, commit);
-  ctx.say(`the tag ${version} has no release yet: create it, with the commits since ${previous ?? 'the start'}`);
+  ctx.say(
+    `the tag ${version} has no release yet; the tag exists on the remote and was not made by this run, which only creates its release: the step is not used and nothing is tagged`,
+  );
+  ctx.say(`the release lists the commits since ${previous ?? 'the start'}`);
   listed(ctx, subjects);
   if (!(await ctx.confirm(`create the release of ${version}?`))) throw new Error('aborted; nothing was created');
   const url = await createRelease(ctx, root, version, releaseNotes(previous, subjects));
-  return { version, previous, commit, commits, url };
+  return { version, previous, commit, commits, url, finished: true };
 }
