@@ -129,3 +129,12 @@ test('a shallow clone, which cannot see what is reachable, is refused, told to f
     /shallow.*whole history.*without its tags answers 0\.0\.0/s,
   );
 });
+
+test('given the tags to count, a tag that is not among them is ignored, though reachable and higher', async () => {
+  const { root, commits } = repo(3);
+  git(root, 'tag', '1.0.0', commits[0] as string);
+  git(root, 'tag', '5.0.0', commits[1] as string);
+  assert.equal(await commitVersion(ctx, root, 'HEAD', new Set(['1.0.0'])), '1.0.0');
+  assert.equal(await commitVersion(ctx, root, 'HEAD', new Set()), '0.0.0');
+  assert.equal(await commitVersion(ctx, root), '5.0.0', 'every tag without the option');
+});
