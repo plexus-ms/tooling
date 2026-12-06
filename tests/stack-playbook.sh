@@ -533,3 +533,202 @@ if ansible-galaxy collection install --no-deps -p "$work/lowest" "community.dock
 else
   echo "stack-playbook: community.docker $lowest could not be fetched from Galaxy; $case skipped"
 fi
+
+# The second part, on a host the platform playbook prepared (the header).
+. tests/host-image.sh
+skip() { echo "stack-playbook: $*; the cases with a hostname skipped"; exit 0; }
+[ -S /var/run/docker.sock ] || skip "this daemon's socket is not /var/run/docker.sock"
+host_image "$run:host" || { sed 's/^/    /' "$work/build"; skip "the host's image could not be built"; }
+# free: a port of this machine that nothing listens on, as the kernel hands one out.
+free() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+admin=$(free) http=$(free) https=$(free) legacy=$(free)
+# The environments' ports: ten in a row that nothing listens on, below the kernel's.
+for _ in $(seq 50); do
+  first=$((21000 + RANDOM % 9000))
+  [ -n "$(ss -Hltn "sport >= :$first and sport <= :$((first + 9))")" ] || break
+done
+range=$first-$((first + 9))
+
+host=$run-host
+mkdir -p "$work/caddy.service.d"
+printf '[Service]\nEnvironment=CADDY_ADMIN=127.0.0.1:%s\n' "$admin" >"$work/caddy.service.d/admin.conf"
+docker create --name "$host" --network host --cgroupns=private --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+  --tmpfs /run --tmpfs /run/lock -e container=docker -v /var/run/docker.sock:/docker.sock "$run:host" >/dev/null
+docker cp -q "$work/caddy.service.d" "$host:/etc/systemd/system/"
+docker start "$host" >/dev/null
+if ! timeout 60 docker exec "$host" systemctl is-system-running --wait >/dev/null 2>&1 &&
+  ! docker exec "$host" systemctl is-active -q caddy 2>/dev/null; then
+  skip "systemd does not boot in a container on this Docker daemon"
+fi
+cat >"$work/host.yml" <<YAML
+platform:
+  hosts:
+    $host:
+      ansible_connection: community.docker.docker
+      ansible_python_interpreter: /usr/bin/python3
+YAML
+
+# on <command…>: a command on the prepared host as root; as_deploy <command…>: as the deploy user.
+on() { docker exec "$host" "$@"; }
+as_deploy() { docker exec -u plexus "$host" "$@"; }
+# get <hostname> <path>: the body and status of a request the prepared host's proxy serves.
+get() { curl -sk -m 5 -w ' %{http_code}' --resolve "$1:$https:127.0.0.1" "https://$1:$https$2" || true; }
+# The port an environment's .env holds; how often the proxy was reloaded.
+port_of() { on sed -n 's/^PLEXUS_LOOPBACK_PORT="\{0,1\}\([0-9]*\)"\{0,1\}$/\1/p' "/opt/stacks/$1/.env"; }
+reloads() { on journalctl -q --no-pager -u caddy | grep -c Reloading || true; }
+# Every file of the environments and the routes, with its size and time.
+files() { on sh -c 'find /opt/stacks /etc/caddy/stacks -exec stat -c "%n %s %y" {} + | sort'; }
+
+case='a host the platform playbook prepares'
+status=0
+timeout 600 ansible-playbook -i "$work/host.yml" --tags platform --skip-tags caddy plexus.platform.playbook </dev/null >"$work/out" 2>&1 || status=$?
+[ "$status" = 0 ] || fail "the platform playbook: exit code $status"
+# Beyond what the platform playbook does: this daemon's socket for the deploy
+# user, in place of a daemon of the host's own, and the proxy on 127.0.0.1 and
+# the run's ports, with certificates from its own CA.
+gid=$(stat -c %g /var/run/docker.sock)
+on sh -c "ln -s /docker.sock /run/docker.sock && { getent group $gid >/dev/null || groupadd -g $gid docker; } &&
+  usermod -aG \$(getent group $gid | cut -d: -f1) plexus"
+on sh -c "printf '{\n\thttp_port $http\n\thttps_port $https\n\tdefault_bind 127.0.0.1\n\tlocal_certs\n\tskip_install_trust\n}\n' |
+  cat - /etc/caddy/Caddyfile >/etc/caddy/Caddyfile.run && mv /etc/caddy/Caddyfile.run /etc/caddy/Caddyfile && systemctl reload caddy" ||
+  fail "the proxy does not take the run's ports"
+echo "✓ $case"
+
+# The stack on the prepared host: web serves GREETING on / and turns healthy
+# where /healthz answers and HEALTH is not bad.
+cat >"$work/site.yaml" <<YAML
+services:
+  web:
+    image: $web_v1
+    init: true
+    command: ["sh", "-c", "mkdir -p /www && printf %s \"\$\$GREETING\" >/www/index.html && echo ok >/www/healthz && exec httpd -f -p 3000 -h /www"]
+    env_file:
+      - path: .env
+      - path: .env.secret
+        required: false
+    ports: ["127.0.0.1:\${PLEXUS_LOOPBACK_PORT:?set by the deploy}:3000"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/healthz >/dev/null && ! printenv HEALTH | grep -qx bad"]
+      interval: 1s
+      retries: 3
+YAML
+# site <stack> <environment> [<line>…]: the environment's file, its host the prepared host.
+site() { mkdir -p "$work/host/$1"; { echo "host: $host"; printf '%s\n' "${@:3}"; } >"$work/host/$1/$2.yaml"; }
+# play_on <output> <stack> <environment> [arguments]: one run against the
+# prepared host; deploy_on <stack> <environment> [arguments]: the same, with
+# $status and $line as deploy sets them.
+play_on() {
+  ansible-playbook -i "$work/host.yml" -e stack_name="$2" -e stack_environment_file="$work/host/$2/$3.yaml" \
+    -e stack_compose_file="$work/site.yaml" -e stack_port_range="$range" "${@:4}" plexus.platform.stack </dev/null >"$1" 2>&1
+}
+deploy_on() {
+  status=0
+  play_on "$work/out" "$@" || status=$?
+  line=$(sed -n 's/^ *"msg": "\(.*\)"$/\1/p' "$work/out" | tail -1)
+}
+
+case='a first deploy that takes a port and writes the route'
+site "$run-shop" staging 'hostname: staging.shop.example.com' 'env:' '  GREETING: shop staging'
+deploy_on "$run-shop" staging
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-shop-staging: deployed" ] || fail "last line: $line"
+[ "$(on stat -c '%U %a' "/opt/stacks/$run-shop-staging")" = 'plexus 750' ] || fail "the directory is not the deploy user's, 0750"
+[ "$(port_of "$run-shop-staging")" = "$first" ] || fail "the port is $(port_of "$run-shop-staging"), not $first"
+[ "$(on cat "/etc/caddy/stacks/$run-shop-staging.caddy")" = "$(printf 'staging.shop.example.com {\n\timport stack %s\n}' "$first")" ] ||
+  fail "the fragment: $(on cat "/etc/caddy/stacks/$run-shop-staging.caddy")"
+[ "$(get staging.shop.example.com /)" = 'shop staging 200' ] || fail "the route: $(get staging.shop.example.com /)"
+[ "$(get staging.shop.example.com /healthz)" = ' 403' ] || fail "/healthz from outside: $(get staging.shop.example.com /healthz)"
+echo "✓ $case"
+
+case='a run in which nothing changed reloads nothing'
+before=$(files) reloaded=$(reloads)
+web_id=$(docker ps -q --filter "label=com.docker.compose.project=$run-shop-staging")
+deploy_on "$run-shop" staging
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-shop-staging: unchanged" ] || fail "last line: $line"
+! grep -q 'changed=[1-9]' "$work/out" || fail "a task reported a change"
+[ "$(files)" = "$before" ] || fail "a file changed"
+[ "$(reloads)" = "$reloaded" ] || fail "the proxy was reloaded"
+[ "$(docker ps -q --filter "label=com.docker.compose.project=$run-shop-staging")" = "$web_id" ] || fail "web was re-created"
+echo "✓ $case"
+
+case='two first deploys started at once end with different ports'
+site "$run-shop" production 'hostname: shop.example.com' 'env:' '  GREETING: shop production'
+site "$run-docs" production 'hostname: docs.example.com' 'env:' '  GREETING: docs production'
+play_on "$work/out-shop" "$run-shop" production &
+shop=$!
+play_on "$work/out-docs" "$run-docs" production &
+docs=$!
+shop_status=0 docs_status=0
+wait "$shop" || shop_status=$?
+wait "$docs" || docs_status=$?
+cat "$work/out-shop" "$work/out-docs" >"$work/out"
+[ "$shop_status $docs_status" = '0 0' ] || fail "exit codes $shop_status and $docs_status"
+ports="$(port_of "$run-shop-production") $(port_of "$run-docs-production")"
+[ "$ports" = "$((first + 1)) $((first + 2))" ] || [ "$ports" = "$((first + 2)) $((first + 1))" ] || fail "the ports are $ports"
+[ "$(get shop.example.com /)" = 'shop production 200' ] || fail "shop's route: $(get shop.example.com /)"
+[ "$(get docs.example.com /)" = 'docs production 200' ] || fail "docs' route: $(get docs.example.com /)"
+echo "✓ $case"
+
+case='a hostname that another environment serves'
+site "$run-shop" preview 'hostname: Staging.Shop.example.com' 'env:' '  GREETING: shop preview'
+deploy_on "$run-shop" preview
+[ "$status" != 0 ] || fail "exit code 0"
+[[ $line == "$run-shop-preview: failed: "*"staging.shop.example.com is the hostname of $run-shop-staging on this host"* ]] ||
+  fail "last line: $line"
+on test ! -e "/etc/caddy/stacks/$run-shop-preview.caddy" || fail "a fragment was written"
+on test ! -e "/opt/stacks/$run-shop-preview" || fail "the directory was laid out"
+[ "$(get staging.shop.example.com /)" = 'shop staging 200' ] || fail "the route of staging: $(get staging.shop.example.com /)"
+echo "✓ $case"
+
+case='a changed value that breaks the healthcheck, its route kept'
+env_before=$(on cat "/opt/stacks/$run-shop-staging/.env")
+fragment_before=$(on cat "/etc/caddy/stacks/$run-shop-staging.caddy")
+site "$run-shop" staging 'hostname: staging.shop.example.com' 'env:' '  GREETING: shop staging, changed' '  HEALTH: bad'
+deploy_on "$run-shop" staging
+[ "$status" != 0 ] || fail "exit code 0"
+[[ $line == "$run-shop-staging: rolled back: "*unhealthy* ]] || fail "last line: $line"
+[ "$(on cat "/opt/stacks/$run-shop-staging/.env")" = "$env_before" ] || fail ".env is not the one before"
+[ "$(on cat "/etc/caddy/stacks/$run-shop-staging.caddy")" = "$fragment_before" ] || fail "the fragment changed"
+[ "$(get staging.shop.example.com /)" = 'shop staging 200' ] || fail "the route: $(get staging.shop.example.com /)"
+echo "✓ $case"
+
+case='a port that a directory holds is kept, outside the range too'
+as_deploy sh -c "mkdir /opt/stacks/$run-docs-legacy &&
+  printf 'COMPOSE_PROJECT_NAME=$run-docs-legacy\nPLEXUS_LOOPBACK_PORT=$legacy\n' >/opt/stacks/$run-docs-legacy/.env"
+site "$run-docs" legacy 'hostname: legacy.docs.example.com' 'env:' '  GREETING: docs legacy'
+deploy_on "$run-docs" legacy
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-docs-legacy: deployed" ] || fail "last line: $line"
+[ "$(port_of "$run-docs-legacy")" = "$legacy" ] || fail "the port is $(port_of "$run-docs-legacy"), not $legacy"
+[ "$(get legacy.docs.example.com /)" = 'docs legacy 200' ] || fail "the route: $(get legacy.docs.example.com /)"
+echo "✓ $case"
+
+case='no free port'
+site "$run-docs" qa 'hostname: qa.docs.example.com' 'env:' '  GREETING: docs qa'
+deploy_on "$run-docs" qa -e stack_port_range="$first-$first"
+[ "$status" != 0 ] || fail "exit code 0"
+[[ $line == "$run-docs-qa: failed: "*"no port from $first to $first is free"* ]] || fail "last line: $line"
+on test ! -e "/etc/caddy/stacks/$run-docs-qa.caddy" || fail "a fragment was written"
+echo "✓ $case"
+
+case='a route the proxy refuses'
+printf 'broken.example.com {\n' | docker exec -i -u plexus "$host" sh -c "cat >/etc/caddy/stacks/$run-broken.caddy"
+site "$run-docs" preview 'hostname: preview.docs.example.com' 'env:' '  GREETING: docs preview'
+deploy_on "$run-docs" preview
+[ "$status" != 0 ] || fail "exit code 0"
+[[ $line == "$run-docs-preview: failed: "*"the proxy refused the route of preview.docs.example.com"* ]] || fail "last line: $line"
+on test ! -e "/etc/caddy/stacks/$run-docs-preview.caddy" || fail "the refused fragment is still there"
+as_deploy rm "/etc/caddy/stacks/$run-broken.caddy"
+as_deploy sudo -n /usr/bin/systemctl reload caddy || fail "the proxy does not reload once the broken fragment is gone"
+echo "✓ $case"
+
+case='a dry run of a new environment with a hostname'
+site "$run-docs" beta 'hostname: beta.docs.example.com' 'env:' '  GREETING: docs beta'
+before=$(files) reloaded=$(reloads)
+deploy_on "$run-docs" beta --check --diff
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-docs-beta: would deploy" ] || fail "last line: $line"
+[ "$(files)" = "$before" ] || fail "a file changed"
+[ "$(reloads)" = "$reloaded" ] || fail "the proxy was reloaded"
+echo "✓ $case"
