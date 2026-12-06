@@ -11,18 +11,21 @@
 # Variables, documented in the role's defaults: stack_name,
 # stack_environment_file and stack_compose_file, given on every run; the
 # environment is named after its file (staging.yaml is staging). Further
-# stack_root (/opt/stacks) and stack_wait_timeout (60 seconds). It takes no
-# inventory: the one host is the file's `host`, [user@]address[:port], reached
-# as the user it names, else as plexus_deploy_user (the role deploy_user's
-# default, plexus), on the port it names, else 22. Arguments of
-# ansible-playbook for the connection, such as --ssh-common-args or
-# --private-key, apply to it.
+# stack_root (/opt/stacks), stack_port_range (20000-20999) and
+# stack_wait_timeout (60 seconds). It takes no inventory: the one host is the
+# file's `host`, [user@]address[:port], reached as the user it names, else as
+# plexus_deploy_user (the role deploy_user's default, plexus), on the port it
+# names, else 22. Arguments of ansible-playbook for the connection, such as
+# --ssh-common-args or --private-key, apply to it.
 #
 # What it expects where it runs: the vault's CLI, op, with a session or a
 # token, where the environment has secrets. On the host, as the platform
 # playbook prepares it (PLX-Stack/PreparedHost): the deploy user, owner of
-# /opt/stacks; Docker with its compose plugin, which that user may run (the
-# docker group); and Python. It uses no privilege escalation.
+# /opt/stacks; where the environment has a hostname, the directory of route
+# fragments the deploy user writes and the sudo rule by which it reloads the
+# proxy (both as the header of the ingress role's tasks names them); Docker
+# with its compose plugin, which that user may run (the docker group); and
+# Python. It uses no privilege escalation but that rule.
 #
 # In order, where it runs:
 #   1. Checks its variables, and reads the environment's file and checks that
@@ -33,22 +36,32 @@
 #      and adds the host the file names.
 # On the host, into /opt/stacks/<stack>-<environment>, the compose project of
 # that name:
-#   3. Creates the directory where it is missing, mode 0750.
-#   4. Renders .env from `env`, with COMPOSE_PROJECT_NAME; .env.secret, mode
+#   3. Where the environment has a hostname, under the lock /opt/stacks/.lock,
+#      which a second run waits for (up to 300 seconds): refuses the hostname
+#      where another environment's route fragment serves it; takes the
+#      environment's loopback port, the one its .env holds, else the lowest of
+#      stack_port_range that neither another directory's .env nor another
+#      fragment names, so that it is kept for good; writes the fragment
+#      <stack>-<environment>.caddy where its text changes, and reloads the
+#      proxy then. Where the proxy refuses the reload, it puts the fragment
+#      back as it was and fails. (The role's files/route.sh.)
+#   4. Creates the directory where it is missing, mode 0750.
+#   5. Renders .env from `env`, with COMPOSE_PROJECT_NAME and, where the
+#      environment has a hostname, PLEXUS_LOOPBACK_PORT; .env.secret, mode
 #      0600, from the secrets' values, where the environment has secrets or
 #      the directory holds one already; each value double-quoted and escaped
 #      (templates/dotenv.j2), so that Compose reads it back as written.
 #      Compares them, and the compose file, with the files in place: a file
 #      that changes is kept as <file>.prev, all of them before the first is
 #      written, and then written, .env, .env.secret, compose.yaml.
-#   5. Pulls the images, where compose.yaml changed, so that an image that
+#   6. Pulls the images, where compose.yaml changed, so that an image that
 #      cannot be had fails the deploy before migrate runs, and a tag that moved
 #      since the last deploy is fetched, which run and up, pulling only what is
 #      missing, would not do.
-#   6. Runs the service `migrate` once, where compose.yaml changed and has
+#   7. Runs the service `migrate` once, where compose.yaml changed and has
 #      one, and removes its container; where it fails, the line says its exit
 #      code and the last line it wrote.
-#   7. Brings up every service Compose starts by itself, `migrate` excepted, with
+#   8. Brings up every service Compose starts by itself, `migrate` excepted, with
 #      --no-deps, so that a service that depends on migrate's completion does
 #      not run it again, and --remove-orphans, so that a service the file no
 #      longer has goes. Then waits for every service that declares a
@@ -62,28 +75,30 @@
 #      `migrate` alone or of none, it starts nothing and takes down whatever
 #      the project still runs; a take-down of something it ran counts as
 #      deployed, as a start does.
-# A failure after the first write of 4 restores the files that run replaced,
-# each from its .prev, removes a file it created, and runs 7 again. Where
-# compose.yaml was not there before, a first deploy, it removes the stack's
-# containers and networks and the compose.yaml instead; the volumes, .env and
-# .env.secret stay. Where no file changed, a failure undoes nothing; so a run
-# after a rollback, with the same files, deploys them again and fails the same
-# way. A run in which nothing changed changes no file and re-creates no
+# A failure after the first write of 5 restores the files that run replaced,
+# each from its .prev, removes a file it created, and runs 8 again; the route
+# is not rolled back, since it joins the hostname to a port that does not
+# change. Where compose.yaml was not there before, a first deploy, it removes
+# the stack's containers and networks and the compose.yaml instead; the
+# volumes stay, and .env and .env.secret stay with the port the route names.
+# Where no file changed, a failure undoes nothing; so a run after a rollback,
+# with the same files, deploys them again and fails the same way. A run in
+# which nothing changed changes no file, reloads nothing and re-creates no
 # container.
 #
 # Nothing locks an environment as a whole: two runs for the same environment
 # at the same time are not supported, and can both fail, one undoing what the
 # other made. What keeps them apart is the pipeline's own order, one deploy job
-# per branch at a time.
+# per branch at a time. The lock of 3 keeps two environments from one port.
 #
 # No secret's value appears in the run's output, with -v or --diff either:
 # every task that holds one prints nothing of it.
 #
 # The last task, Result, prints one line as its `msg`:
-#   <stack>-<environment>: deployed               a file changed, or a container was started or
-#                                                 taken down; healthy
+#   <stack>-<environment>: deployed               a file or the route changed, or a container was
+#                                                 started or taken down; healthy
 #   <stack>-<environment>: unchanged              nothing changed, and healthy
-#   <stack>-<environment>: would deploy           under --check, where a file would change
+#   <stack>-<environment>: would deploy           under --check, where a file or the route would change
 #   <stack>-<environment>: rolled back: <why>     the previous files are up and healthy again
 #   <stack>-<environment>: failed: <why>          nothing was rolled back, or the undo failed too
 # <why> names the step that failed and the first line of its error, as in
@@ -92,10 +107,10 @@
 # variables fails, the line begins `the stack:`. The task, and with it the
 # run, fails unless the line says deployed, unchanged or would deploy.
 #
-# --check, with --diff, runs 1 to 4 and shows whether .env, .env.secret and
-# compose.yaml would change, and how, but for .env.secret. It writes nothing,
-# and pulls, migrates and starts nothing, so it says nothing about the images,
-# migrate or health.
+# --check, with --diff, runs 1 to 5 and shows whether .env, .env.secret,
+# compose.yaml and the route would change, and how, but for .env.secret. It
+# writes nothing, takes no lock, and pulls, migrates and starts nothing, so it
+# says nothing about the images, migrate or health.
 - name: Read the environment
   hosts: localhost
   connection: local
@@ -111,5 +126,7 @@
 - name: Deploy one environment of a stack
   hosts: stack_host
   gather_facts: false
+  vars_files:
+    - ../roles/ingress/defaults/main.yml # ingress_fragments_dir
   roles:
     - { role: plexus.platform.stack }

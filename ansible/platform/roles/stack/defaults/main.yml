@@ -14,6 +14,10 @@
 # (PLX-Stack/HostDirectory; the role deploy_user gives the deploy user the same path).
 stack_root: /opt/stacks
 
+# The ports an environment's loopback port is taken from, <first>-<last>: the
+# lowest that no other environment on the host holds, taken once and kept.
+stack_port_range: 20000-20999
+
 # How long, in seconds, the deploy waits for every service that declares a
 # healthcheck to turn healthy: the whole wait, which a healthcheck's
 # start_period does not extend.

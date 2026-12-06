@@ -1,5 +1,5 @@
 ---
-# Steps 3 to 7 of the playbook's header, on the environment's host as the
+# Steps 3 to 8 of the playbook's header, on the environment's host as the
 # deploy user; tasks/environment.yml has read the environment before.
 - name: Deploy, and roll back what a failure after the first write leaves
   block:
@@ -24,20 +24,38 @@
           {{ stack_root }} is not there, or not the deploy user's; the platform playbook prepares a host for stacks
         quiet: true
 
+    - name: Claim the port and write the route
+      when: stack_hostname | length > 0
+      ansible.builtin.script:
+        cmd: >-
+          route.sh {{ stack_root | quote }} {{ ingress_fragments_dir | quote }} {{ stack_project }} {{ stack_hostname }}
+          {{ stack_port_range | quote }} {{ 'check' if ansible_check_mode else '' }}
+      register: stack_route
+      changed_when: "'route=changed' in stack_route.stdout"
+      failed_when: false
+      check_mode: false
+
+    - name: Check that the route was claimed
+      when: stack_route is not skipped and stack_route.rc != 0
+      ansible.builtin.fail:
+        msg: "{{ (stack_route.stdout_lines + stack_route.stderr_lines) | first | default(stack_route.msg) }}"
+
     - name: Lay out the environment's directory
       ansible.builtin.file:
         path: "{{ stack_dir }}"
         state: directory
         mode: "0750"
 
-    # COMPOSE_PROJECT_NAME is one of the names PLATFORM_VARIABLES lists
-    # (packages/lib/src/environments.ts).
+    # COMPOSE_PROJECT_NAME and PLEXUS_LOOPBACK_PORT are two of the names
+    # PLATFORM_VARIABLES lists (packages/lib/src/environments.ts).
     - name: Render .env and read the compose file
       ansible.builtin.set_fact:
         stack_text: "{{ lookup('ansible.builtin.file', stack_compose, rstrip=false) }}"
         stack_env_text: >-
-          {{ lookup('ansible.builtin.template', 'dotenv.j2',
-                    template_vars={'variables': stack_env | combine({'COMPOSE_PROJECT_NAME': stack_project})}) }}
+          {{ lookup('ansible.builtin.template', 'dotenv.j2', template_vars={'variables': stack_env
+             | combine({'COMPOSE_PROJECT_NAME': stack_project})
+             | combine({'PLEXUS_LOOPBACK_PORT': stack_route.stdout | regex_findall('port=([0-9]+)') | first}
+                       if stack_route is not skipped else {})}) }}
 
     - name: Render .env.secret
       ansible.builtin.set_fact:
@@ -157,8 +175,9 @@
     - name: Note that the environment is deployed
       ansible.builtin.set_fact:
         stack_outcome: >-
-          {{ ('would deploy' if stack_replaced else 'unchanged') if ansible_check_mode
-             else ('deployed' if stack_replaced or stack_up is changed or stack_down is changed else 'unchanged') }}
+          {{ ('would deploy' if stack_replaced or stack_route is changed else 'unchanged') if ansible_check_mode
+             else ('deployed' if stack_replaced or stack_route is changed or stack_up is changed or stack_down is changed
+                   else 'unchanged') }}
 
   rescue:
     - name: Note why the deploy failed
@@ -171,7 +190,8 @@
     # Where compose.yaml was there before, back to the files it ran with: each
     # file the run replaced from its previous copy, and one it created removed.
     # After a first deploy, to no compose.yaml: its containers and networks go,
-    # its volumes stay, and so do .env and .env.secret.
+    # its volumes stay, and .env and .env.secret stay with the port the route
+    # names.
     - name: Undo the writes
       when: stack_written | default([]) | length > 0
       block:
