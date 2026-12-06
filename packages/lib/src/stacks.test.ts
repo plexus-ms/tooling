@@ -490,3 +490,9 @@ test('an empty environment file lacks its host and nothing else', async () => {
   assert.equal(environment?.host, undefined);
   assert.equal(environment?.problems.length, 1);
 });
+
+test('a secret that is no pointer is still listed under its name, so that only its own problem is reported', async () => {
+  const [environment] = await environmentsOf({ 'staging.yaml': 'host: 192.0.2.1\nsecrets:\n  TOKEN: plain\n' });
+  assert.deepEqual(environment?.secrets, { TOKEN: 'plain' });
+  assert.equal(environment?.problems.length, 1);
+});
