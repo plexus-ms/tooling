@@ -742,13 +742,17 @@ test('only the image of a service that runs an app is pinned: a literal pin that
   );
 });
 
-for (const [how, value] of [
-  ['bare', '${PLEXUS_COMMIT_SHA}'],
-  ['with a default', '${PLEXUS_COMMIT_SHA:-}'],
-  ['without braces', '$PLEXUS_COMMIT_SHA'],
+for (const [how, name, value] of [
+  ['PLEXUS_COMMIT_SHA bare', 'PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA}'],
+  ['PLEXUS_COMMIT_SHA with a default', 'PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA:-}'],
+  ['PLEXUS_COMMIT_SHA with an alternative', 'PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA:+x}'],
+  ['PLEXUS_COMMIT_SHA without braces', 'PLEXUS_COMMIT_SHA', '$PLEXUS_COMMIT_SHA'],
+  ['PLEXUS_COMMIT_SHA nested in a default', 'PLEXUS_COMMIT_SHA', '${OTHER:-${PLEXUS_COMMIT_SHA}}'],
+  ['PLEXUS_BUILD_COMMIT_HASH with a default', 'PLEXUS_BUILD_COMMIT_HASH', '${PLEXUS_BUILD_COMMIT_HASH:-}'],
+  ['PLEXUS_TYPO', 'PLEXUS_TYPO', '${PLEXUS_TYPO}'],
 ])
-  test(`a compose file that interpolates PLEXUS_COMMIT_SHA ${how} refuses the run, naming what the image carries, for a stack with an app and for one without`, async () => {
-    for (const [name, compose] of [
+  test(`a compose file that interpolates ${how} refuses the run before any registry or host is reached, for a stack with an app and for one without, beside clean stacks`, async () => {
+    for (const [stackName, compose] of [
       [
         'shop',
         `services:\n  web:\n    image: ghcr.io/acme/shop:\${PLEXUS_TAG}\n    environment:\n      COMMIT: ${value}\n`,
@@ -756,19 +760,29 @@ for (const [how, value] of [
       ['docs', `services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      COMMIT: ${value}\n`],
     ] as const) {
       const f = fixture();
-      put(f.repo, stack(name, compose));
+      put(f.repo, stack(stackName, compose));
       await assert.rejects(
         plx(staging(f), f.fake),
         (e: unknown) =>
           e instanceof Error &&
-          e.message.includes(`${name}: compose.yaml interpolates \`PLEXUS_COMMIT_SHA\``) &&
-          e.message.includes('PLEXUS_BUILD_COMMIT_HASH') &&
-          e.message.includes('PLEXUS_SEMANTIC_VERSION') &&
+          e.message.includes(`${stackName}: compose.yaml interpolates \`${name}\``) &&
+          e.message.includes('provided by the platform or not at all') &&
+          e.message.includes("from its container's own environment") &&
           /no stack was deployed/.test(e.message),
       );
-      assert.equal(existsSync(join(f.fake, 'ansible.log')), false, `${name}: no playbook ran`);
+      assert.equal(existsSync(join(f.fake, 'ansible.log')), false, `${stackName}: no playbook ran`);
+      assert.equal(existsSync(join(f.fake, 'docker.log')), false, `${stackName}: no registry was read`);
     }
   });
+
+test('an escaped $${PLEXUS_COMMIT_SHA} is no interpolation: the run goes on and the rendered file keeps it as written', async () => {
+  const f = fixture();
+  const compose =
+    'services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      COMMIT: $${PLEXUS_COMMIT_SHA}\n';
+  put(f.repo, stack('docs', compose));
+  await plx(staging(f), f.fake);
+  assert.equal(readFileSync(join(f.fake, 'docs-staging.yaml'), 'utf8'), compose);
+});
 
 // --- what refuses a run before any host is reached ------------------------------------------------
 

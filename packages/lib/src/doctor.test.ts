@@ -2671,29 +2671,55 @@ test("a variable the compose file requires that an environment lists nowhere fai
   assert.deepEqual(alone, []);
 });
 
-const COMMIT_SHA_FINDING =
-  'compose.yaml interpolates `PLEXUS_COMMIT_SHA`, which the deploy provides to no stack: read the commit the image was built from as `PLEXUS_BUILD_COMMIT_HASH` and its version as `PLEXUS_SEMANTIC_VERSION`, which the image itself carries';
+/** What doctor says of an interpolated name under `PLEXUS_` that the platform does not provide. */
+const UNPROVIDED_FINDING = (name: string) =>
+  `compose.yaml interpolates \`${name}\`: a name under \`PLEXUS_\` is provided by the platform or not at all, and no environment file can list it; an app reads what its image carries (\`PLEXUS_BUILD_COMMIT_HASH\`, \`PLEXUS_TURBO_BUILD_HASH\`, \`PLEXUS_SEMANTIC_VERSION\`) from its container's own environment, and the compose file interpolates none of them`;
 
-test('a compose file that interpolates PLEXUS_COMMIT_SHA, in any spelling, fails once, naming what an image carries', async () => {
+test('a compose file that interpolates a name under PLEXUS_ that the platform does not provide, in any spelling, fails once, with words that lead to no dead end', async () => {
+  const cases: [string, string][] = [
+    ['PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA}'],
+    ['PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA:-}'],
+    ['PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA-x}'],
+    ['PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA:+x}'],
+    ['PLEXUS_COMMIT_SHA', '${PLEXUS_COMMIT_SHA:?set}'],
+    ['PLEXUS_COMMIT_SHA', '$PLEXUS_COMMIT_SHA'],
+    ['PLEXUS_COMMIT_SHA', '${OTHER:-${PLEXUS_COMMIT_SHA}}'],
+    ['PLEXUS_BUILD_COMMIT_HASH', '${PLEXUS_BUILD_COMMIT_HASH:-}'],
+    ['PLEXUS_SEMANTIC_VERSION', '${PLEXUS_SEMANTIC_VERSION}'],
+    ['PLEXUS_TYPO', '${PLEXUS_TYPO}'],
+  ];
+  for (const [name, spelling] of cases) {
+    const found = await environmentFindings(
+      environmentFiles({ 'compose.yaml': compose(FROM_ENV.replace('${MODE}', () => spelling)) }),
+    );
+    assert.deepEqual(
+      found.filter((p) => p.includes(name)),
+      [UNPROVIDED_FINDING(name)],
+      `${spelling}: ${found.join('\n')}`,
+    );
+  }
+});
+
+test('the names the platform provides, and an escaped $${…}, are no finding of an interpolated PLEXUS_ name', async () => {
   for (const spelling of [
-    '${PLEXUS_COMMIT_SHA}',
-    '${PLEXUS_COMMIT_SHA:-}',
-    '$PLEXUS_COMMIT_SHA',
-    '${PLEXUS_COMMIT_SHA:?set}',
+    '${PLEXUS_LOOPBACK_PORT}',
+    '${COMPOSE_PROJECT_NAME}',
+    '$${PLEXUS_COMMIT_SHA}',
+    '$$PLEXUS_COMMIT_SHA',
   ]) {
     const found = await environmentFindings(
-      environmentFiles({ 'compose.yaml': compose(FROM_ENV.replace('${MODE}', spelling)) }),
+      environmentFiles({ 'compose.yaml': compose(FROM_ENV.replace('${MODE}', () => spelling)) }),
     );
-    assert.ok(found.includes(COMMIT_SHA_FINDING), `${spelling}: ${found.join('\n')}`);
-    assert.equal(found.filter((p) => p.includes('PLEXUS_COMMIT_SHA')).length, 1, `${spelling}: ${found.join('\n')}`);
+    assert.deepEqual(
+      found.filter((p) => p.includes('interpolates')),
+      [],
+      spelling,
+    );
   }
-  const escaped = await environmentFindings(
-    environmentFiles({ 'compose.yaml': compose(FROM_ENV.replace('${MODE}', () => '$${PLEXUS_COMMIT_SHA}')) }),
-  );
-  assert.deepEqual(
-    escaped.filter((p) => p.includes('PLEXUS_COMMIT_SHA')),
-    [],
-  );
+});
+
+test('a reference nested in a default is no required variable of the file', async () => {
+  assert.deepEqual(await requiredBy(compose(FROM_ENV.replace('${MODE}', () => '${OTHER:-${NESTED}}'))), []);
 });
 
 test('a variable the compose file requires and an environment lists only under secrets is not covered: compose fills it from .env', async () => {
