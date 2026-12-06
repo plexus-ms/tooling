@@ -15,6 +15,8 @@ interface Case {
   readonly current?: Listing;
   /** The paths whose policy is born-once: in both renders, or in each. */
   readonly bornOnce?: readonly string[] | { readonly old: readonly string[]; readonly new: readonly string[] };
+  /** The paths whose policy is birth-only, in the new render. */
+  readonly birthOnly?: readonly string[];
   /** What the fake merge of one file reports. */
   readonly conflicted?: boolean;
 }
@@ -38,8 +40,14 @@ async function run(c: Case) {
   };
   const bornOnce = c.bornOnce ?? [];
   const { old: bornOld, new: bornNew } = 'old' in bornOnce ? bornOnce : { old: bornOnce, new: bornOnce };
-  const policies = (l: Listing, born: readonly string[]): Policies =>
-    new Map(Object.keys(l).map((path) => [path, { policy: born.includes(path) ? 'born-once' : 'merge' }]));
+  const birthOnly = c.birthOnly ?? [];
+  const policies = (l: Listing, born: readonly string[], only: readonly string[] = []): Policies =>
+    new Map(
+      Object.keys(l).map((path) => [
+        path,
+        { policy: only.includes(path) ? 'birth-only' : born.includes(path) ? 'born-once' : 'merge' },
+      ]),
+    );
   const old = c.old ?? {};
   const next = c.new ?? {};
   const result = await merge(
@@ -47,7 +55,7 @@ async function run(c: Case) {
       old: tree(old),
       new: tree(next),
       current: tree(c.current ?? {}),
-      files: { old: policies(old, bornOld), new: policies(next, bornNew) },
+      files: { old: policies(old, bornOld, birthOnly), new: policies(next, bornNew, birthOnly) },
     },
     mergeFile,
   );
@@ -281,6 +289,29 @@ test('merge leaves absent a path the user deleted, even where the template chang
     report: [...names, 'pear.txt'].sort().map((name) => `${name}: kept`),
     calls: [],
   });
+});
+
+test('merge writes a birth-only path where the old render holds nothing, a birth, and never where the old render holds anything: an update adds none, and touches none the current tree has', async () => {
+  const born = await run({ new: { 'compose.txt': 'c\n', 'env.txt': 'e\n' }, birthOnly: ['env.txt'] });
+  assert.deepEqual(born, {
+    tree: { 'compose.txt': 'c\n', 'env.txt': 'e\n' },
+    report: ['compose.txt: added', 'env.txt: added'],
+    calls: [],
+  });
+  const updated = await run({
+    old: { 'compose.txt': 'c\n' },
+    new: { 'compose.txt': 'c\n', 'env.txt': 'e\n' },
+    current: { 'compose.txt': 'mine\n' },
+    birthOnly: ['env.txt'],
+  });
+  assert.deepEqual(updated, { tree: { 'compose.txt': 'mine\n' }, report: [], calls: [] });
+  const had = await run({
+    old: { 'compose.txt': 'c\n' },
+    new: { 'compose.txt': 'c\n', 'env.txt': 'e\n' },
+    current: { 'compose.txt': 'c\n', 'env.txt': 'mine\n' },
+    birthOnly: ['env.txt'],
+  });
+  assert.deepEqual(had, { tree: { 'compose.txt': 'c\n', 'env.txt': 'mine\n' }, report: [], calls: [] });
 });
 
 // Ported from tests/test_updatediff.py, test_skip_update_deleted, where our
