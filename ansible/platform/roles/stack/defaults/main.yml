@@ -10,9 +10,9 @@
 #   stack_compose_file      the stack's rendered compose file on that machine,
 #                           every app's image pinned by digest
 
-# Where the environments live on the host, each in <stack_root>/<stack>-<environment>
-# (PLX-Stack/HostDirectory; the role deploy_user gives the deploy user the same path).
-stack_root: /opt/stacks
+# Where the environments live on the host, each in <stack_root>/<stack>-<environment>:
+# the deploy root, which the playbook reads from the role deploy_user's vars.
+stack_root: "{{ deploy_user_root }}"
 
 # The ports an environment's loopback port is taken from, <first>-<last>: the
 # lowest that no other environment on the host holds, taken once and kept.
