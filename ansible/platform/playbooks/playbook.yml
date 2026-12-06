@@ -15,8 +15,9 @@
 # the stack playbook (plexus.platform.stack) does everything one environment
 # needs. It starts, re-creates and removes no container, changes nothing below
 # the deploy root, and writes no route. `plexus_apps`, the records of earlier
-# versions, is not read; a host that still sets records in it is told so, and
-# the run goes on. A proxy configuration Caddy refuses fails the host in the
+# versions, is not read, nor is plexus_deploy_root; a host that still sets
+# records in the one or another path than /opt/stacks in the other is told so,
+# and the run goes on. A proxy configuration Caddy refuses fails the host in the
 # last play, after the lock-down roles have run.
 #
 # A fresh host is reached as root once (`-u root`), which creates the admins;
@@ -63,6 +64,14 @@
           keeps deploying, with the .env, .env.secret and route it has, until its repo holds its environment file
           and the stack playbook writes them from there. The routes earlier versions wrote stay in
           /etc/caddy/apps.caddy until removed by hand; remove the records once no deployment needs them.
+      tags: [always]
+    - name: Say that plexus_deploy_root is no longer read
+      when: plexus_deploy_root | default('/opt/stacks') != '/opt/stacks'
+      ansible.builtin.debug:
+        msg: >-
+          plexus_deploy_root is no longer read: the deploy root is /opt/stacks on every host, which the platform
+          playbook gives the deploy user, and the stack playbook works there alone. A deployment under
+          {{ plexus_deploy_root }} is not seen by the stack playbook and stays as it is; remove the variable.
       tags: [always]
   roles:
     - { role: plexus.platform.deploy_user, tags: [deploy_user] }
