@@ -107,7 +107,7 @@ import {
 } from './compose.ts';
 import { filesWithConflictMarkers } from './conflicts.ts';
 import type { Context } from './context.ts';
-import { type Environment, PLATFORM_VARIABLES, requiredVariables } from './environments.ts';
+import { type Environment, isReservedName, PLATFORM_VARIABLES, requiredVariables } from './environments.ts';
 import { ExecError } from './io.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
 import { type Declaration, MARKER_FILE, parseMarker, reasonGiven } from './marker.ts';
@@ -557,22 +557,19 @@ const readEnvironments = (stack: StackFacts): Environment[] => stack.environment
 /**
  * PLX-Stack/EnvironmentParity: the files list the same names under `env` and
  * under `secrets`, one line for each name an environment lacks, naming the
- * first that has it. A name the platform supplies, or one listed under both
+ * first that has it. A name the platform supplies or under the reserved prefix, or one listed under both
  * maps, has its finding in EnvironmentFile already.
  */
 function environmentParity(stack: StackFacts): string[] {
   const read = readEnvironments(stack);
-  const doubled = new Set([
-    ...PLATFORM_VARIABLES,
-    ...read.flatMap((e) => listed(e, 'env').filter((n) => listed(e, 'secrets').includes(n))),
-  ]);
+  const doubled = new Set(read.flatMap((e) => listed(e, 'env').filter((n) => listed(e, 'secrets').includes(n))));
   const problems: string[] = [];
   for (const key of ['env', 'secrets'] as const) {
     const of = read.filter((e) => !e.invalid.includes(key));
     for (const name of new Set(of.flatMap((e) => listed(e, key)))) {
       const holder = of.find((e) => listed(e, key).includes(name));
       for (const e of of)
-        if (holder && !doubled.has(name) && !listed(e, key).includes(name))
+        if (holder && !isReservedName(name) && !doubled.has(name) && !listed(e, key).includes(name))
           problems.push(`${e.name}.yaml lists no \`${name}\` under \`${key}\`, which ${holder.name}.yaml does`);
     }
   }
