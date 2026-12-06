@@ -21,6 +21,8 @@ import { UsageError } from './version.ts';
 export type Mapping = Record<string, unknown>;
 
 export interface Compose {
+  /** The whole document as parsed, anchors and merge keys resolved, interpolation as written; what interpolation is read from. */
+  document: unknown;
   /** The services by name, same-file `extends` merged in; an entry that is not a mapping is left out. */
   services: Record<string, Mapping>;
   /** The file has a top-level `include`, whose files are not read. */
@@ -45,7 +47,7 @@ export function parseCompose(text: string, path: string): Compose {
   const written: Record<string, Mapping> = {};
   for (const [name, service] of Object.entries(declared)) if (isMapping(service)) written[name] = service;
   const services = resolveExtends(written, path);
-  return { services, ...(isMapping(doc) && doc.include != null ? { includes: true as const } : {}) };
+  return { document: doc, services, ...(isMapping(doc) && doc.include != null ? { includes: true as const } : {}) };
 }
 
 /**

@@ -514,8 +514,8 @@ export const CHECKS: Readonly<Record<string, RepoCheck | AppCheck | StackCheck>>
  * `problems`, one line each); the files list the same names under `env` and
  * the same names under `secrets`, one line for each name an environment
  * lacks, naming the first that has it; every variable the compose file
- * requires by interpolation (`requiredVariables`) is listed under `env` or
- * `secrets` of each, but for the platform's (`PLATFORM_VARIABLES`); and an
+ * requires by interpolation (`requiredVariables`) is listed under `env` of
+ * each (compose fills `${…}` from `.env` alone), but for the platform's (`PLATFORM_VARIABLES`); and an
  * environment has a `hostname` exactly where the compose file binds
  * `PLEXUS_LOOPBACK_PORT`, as the environment gets a port and a route only then.
  */
@@ -534,9 +534,11 @@ function environmentFindings(stack: StackFacts): string[] {
   if (compose && environments.length > 0) {
     for (const variable of requiredVariables(compose).filter((v) => !PLATFORM_VARIABLES.includes(v)))
       for (const e of environments)
-        if (!(variable in e.env) && !(variable in e.secrets))
+        if (!(variable in e.env))
           problems.push(
-            `compose.yaml requires \`${variable}\`, which ${e.name}.yaml lists under neither \`env\` nor \`secrets\``,
+            variable in e.secrets
+              ? `compose.yaml requires \`${variable}\`, which ${e.name}.yaml lists under \`secrets\` only; compose fills \`\${…}\` from \`.env\`, and a secret reaches a container through \`env_file\`, so list it under \`env\``
+              : `compose.yaml requires \`${variable}\`, which ${e.name}.yaml does not list under \`env\``,
           );
     const binds = Object.values(compose.services).some((service) => portsOf(service).some(bindsLoopbackVar));
     for (const e of environments) {

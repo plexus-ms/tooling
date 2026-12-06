@@ -25,8 +25,9 @@
 // environment to give: those it interpolates without a default (`${NAME}`,
 // `$NAME`, `${NAME:?message}`, `${NAME?message}`), not the ones with a
 // default or an alternative (`${NAME:-x}`, `${NAME-x}`, `${NAME:+x}`,
-// `${NAME+x}`); `$$` is compose's escape and no variable. It reads every string
-// of the services, keys included. The variables the platform supplies itself
+// `${NAME+x}`); `$$` is compose's escape and no variable. It reads every value of the
+// document, as compose does (services, top-level `volumes` and `networks`,
+// `x-` fields, lists), and no key. The variables the platform supplies itself
 // (`PLATFORM_VARIABLES`) are among them where the file uses them, and are
 // listed in no environment file.
 import { join } from 'node:path';
@@ -143,12 +144,8 @@ export function requiredVariables(compose: Compose): string[] {
         else if (braced !== undefined && !/^:?[-+]/.test(rest ?? '')) found.add(braced);
       }
     } else if (Array.isArray(value)) value.forEach(visit);
-    else if (isMapping(value))
-      for (const [key, child] of Object.entries(value)) {
-        visit(key);
-        visit(child);
-      }
+    else if (isMapping(value)) for (const child of Object.values(value)) visit(child);
   };
-  visit(compose.services);
+  visit(compose.document);
   return [...found];
 }
