@@ -67,12 +67,6 @@ PLX_PLATFORM = "{% raw %}{{ os() }}-{{ arch() }}{% endraw %}"
 PLX_POSTGRES_MAJOR = "{{ postgres.split('.')[0] }}"
 {%- endif %}
 
-{% if not publishes_packages -%}
-[tasks.promote]
-description = "Promote staging to prod: fast-forward main to what is on develop (§ 3 PLX-Delivery); refused unless it is a fast-forward"
-run = 'git fetch -q origin && git push origin origin/develop:refs/heads/main'
-
-{% endif -%}
 [tasks.dev]
 {%- if publishes_packages %}
 description = "No-op: a package repo has no development environment to start; build builds its packages and test exercises them"

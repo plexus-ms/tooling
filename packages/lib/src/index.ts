@@ -28,6 +28,7 @@ export {
   readChangeset,
   workspaceGlobs,
 } from './changeset.ts';
+export { codeSpan } from './codeSpan.ts';
 export { commitVersion } from './commitVersion.ts';
 export { type Compose, declaresHealthcheck, type Mapping, parseCompose } from './compose.ts';
 export { filesWithConflictMarkers, hasConflictMarkers, hasUnmergedEntries } from './conflicts.ts';
@@ -160,6 +161,7 @@ export {
 } from './need.ts';
 export { type Created, type NewOptions, newSite } from './newSite.ts';
 export { overview, PRUNED, type ScanOptions } from './overview.ts';
+export { type Promoted, promote, renderPromoted } from './promote.ts';
 export {
   askForReviews,
   needsAHand,
@@ -182,6 +184,13 @@ export {
   versionBranch,
 } from './pull.ts';
 export { type RecursiveOptions, updateRecursive } from './recursive.ts';
+export {
+  RELEASE_STEPS,
+  type Released,
+  type ReleaseStep,
+  release,
+  renderReleased,
+} from './release.ts';
 export {
   type CompendiumCheck,
   checkCommitMessage,

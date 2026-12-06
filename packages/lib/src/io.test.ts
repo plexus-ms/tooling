@@ -75,3 +75,11 @@ test('SIGTERM runs what onInterrupt registered, kills a time-limited process gro
   assert.ok(!existsSync(scratch), 'the cleanup ran');
   assert.ok(await until(() => !alive(sleeper)), 'the time-limited process group is killed');
 });
+
+test('a process that exits without reading its input fails by its exit code, and the write error does not crash', async () => {
+  for (let i = 0; i < 20; i++)
+    await assert.rejects(
+      realIo().exec('sh', ['-c', 'exit 3'], { input: 'x'.repeat(2_000_000) }),
+      (error: unknown) => error instanceof ExecError && error.code === 3,
+    );
+});

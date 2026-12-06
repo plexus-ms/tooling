@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { codeSpan } from './ship.ts';
+import { codeSpan } from './codeSpan.ts';
 
 test('a commit subject in the release notes is a code span: no mention, reference or markup is live', () => {
   assert.equal(codeSpan('fix(deps): bump @plexus-ms/lib'), '`fix(deps): bump @plexus-ms/lib`');

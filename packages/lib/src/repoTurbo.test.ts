@@ -239,6 +239,15 @@ test('a repo has the six verbs as root tasks, each taking an optional name, and 
   }
 });
 
+test('a repo renders no task for deploy, promote or release: they are commands of plx', async () => {
+  for (const answers of SHAPES) {
+    const mise = textOf(await render(answers), 'mise.toml');
+    for (const task of ['deploy', 'promote', 'release'])
+      assert.ok(!tasksOf(mise).includes(task), `${task} ${JSON.stringify(answers)}`);
+    assert.doesNotMatch(mise, /git push origin/);
+  }
+});
+
 test('no rendered file mentions verify', async () => {
   for (const answers of SHAPES) {
     const result = await render(answers);
