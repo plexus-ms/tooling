@@ -229,7 +229,12 @@ EOF
 before=$(snapshot migrated /opt/stacks/shop-production /etc/caddy/apps.caddy)
 play migrated
 [ "$status" = 0 ] || fail "exit code $status"
-grep -q '"msg": "plexus_apps is no longer read' "$work/out" || fail "no message that plexus_apps is no longer read"
+message=$(sed -n 's/^ *"msg": "\(plexus_apps is no longer read.*\)"$/\1/p' "$work/out")
+[ -n "$message" ] || fail "no message that plexus_apps is no longer read"
+# What the host no longer gets from the records, and what it keeps.
+for point in values secrets port route rotat re-creat 'new record' director 'keeps running' 'environment file'; do
+  grep -qi -- "$point" <<<"$message" || fail "the message does not say what becomes of '$point': $message"
+done
 [ "$(snapshot migrated /opt/stacks/shop-production /etc/caddy/apps.caddy)" = "$before" ] || fail "a deployment's file or apps.caddy changed"
 [ -z "$(on migrated cat /var/log/docker-calls 2>/dev/null)" ] || fail "docker was run: $(on migrated cat /var/log/docker-calls)"
 [ "$(get migrated shop.example.com /)" = 'shop production 200' ] || fail "the deployment's route no longer answers"
