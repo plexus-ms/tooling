@@ -24,33 +24,38 @@
 //   promote    the job that promotes an environment (plx-ci setup promote
 //              <environment>, then plx promote <environment>): fast-forwards
 //              the environment's branch, as the App, so that the push starts
-//              the pipeline there. It promotes the commit whose run it
-//              follows, and only that one. The step is handed that commit,
+//              the pipeline there. It promotes the commit whose run it follows,
+//              and only that one. The step is handed that commit,
 //              FOLLOWED_COMMIT (the workflow's `workflow_run.head_sha`), and
-//              asks the remote for the head of the environment's source,
-//              whose name the root marker's declaration gives. Where the two
-//              are the same, the later `plx promote` runs as it is. Where the
-//              source has moved on, the step says in one line that the newer
-//              commit's own run promotes, and hands the later step
-//              PLX_DRY_RUN=true (step 10), which makes `plx promote` print
-//              what it would push and push nothing: the job ends green, with
-//              no condition in the workflow. A step handed no commit (a run
-//              the workflow was not started by), an environment the repo does
-//              not declare and a source that is not on the remote fail the
-//              job before anything is read from the vault or minted, so that
-//              nothing is promoted on a decision that could not be made. It
-//              reads the remote through the checkout the step runs in, which
-//              the workflow makes first; the commit's run itself was green
-//              (the job's condition on the run's conclusion). What is left of
-//              the gap: between this comparison and the push of `plx promote`
-//              the source's head can still move, and `plx promote` then
-//              promotes the newer head, whose own run has not finished; the
-//              step does not try to close it, and the run of that newer push,
-//              once green, promotes again. The fast-forward may bring a
-//              changed workflow file onto the branch, hence the token's
-//              workflows write: GitHub's docs ask it of an App that edits a
-//              file under .github/workflows; that the forge refuses a
-//              fast-forward without it is relied on, not verified.
+//              asks the remote for the head of the environment's source, whose
+//              name the root marker's declaration gives. Where the two are the
+//              same, the later `plx promote` runs as it is. Where the source
+//              has moved on, the step says in one line that the newer commit's
+//              own run promotes, and hands the later step PLX_DRY_RUN=true
+//              (step 10), which makes `plx promote` print what it would push
+//              and push nothing, its result line saying so ("dry run, nothing
+//              pushed"): the job ends green, with no condition in the workflow.
+//              On the forge the line is a notice (::notice::), which the run's
+//              summary shows. Every push to the source has a run to promote
+//              from, since on_commit has no paths filter. A step handed no
+//              commit or one that is no full SHA (a run the workflow was not
+//              started by), an environment the repo does not declare and a
+//              source that is not on the remote fail the job before anything is
+//              read from the vault or minted, so that nothing is promoted on a
+//              decision that could not be made. It reads the remote through the
+//              checkout the step runs in, which the workflow makes first; the
+//              commit's run itself was green (the job's condition on the run's
+//              conclusion). What is left of the gap: between this comparison
+//              and the push of `plx promote`, the minting of the token and a
+//              full-history checkout among what lies between, the source's head
+//              can still move, and `plx promote` then promotes the newer head,
+//              whose own run has not finished; the step does not try to close
+//              it, and the run of that newer push, once green, promotes again.
+//              The fast-forward may bring a changed workflow file onto the
+//              branch, hence the token's workflows write: GitHub's docs ask it
+//              of an App that edits a file under .github/workflows; that the
+//              forge refuses a fast-forward without it is relied on, not
+//              verified.
 //
 // changeset and update can run before the checkout, which they make with the
 // token this step hands them; promote runs after a first checkout, the one
@@ -67,6 +72,10 @@
 //      line naming the branch and the branches that deploy. A package repo's
 //      on_push, started by hand on any branch for snapshot versions, is not
 //      refused.
+//      A promote job also compares here, before anything is read or minted:
+//      the followed run's commit (FOLLOWED_COMMIT) with the head of the
+//      environment's source on the remote, and fails or leaves the later
+//      `plx promote` a dry run as the job kind above says.
 //   2. changeset, update and promote: take the tenant's GitHub App from the forge where
 //      the step has both the variable GH_CLIENT_ID and the secret
 //      GH_PRIVATE_KEY in its environment, masking the key, and then read

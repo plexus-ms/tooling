@@ -233,7 +233,7 @@ function handed(path: string): Record<string, string> {
 /**
  * `plx-ci setup <args>` in a job of the repository acme/web, run 41, with
  * `env` beside the forge's own variables and `vault` as what `op` can read,
- * in a checkout of its own that holds nothing but the root marker `marker`.
+ * in a checkout of its own that holds the root marker `marker` and no other file (a git repository, with `origin` set, where `origin` is).
  */
 export function runJob(
   args: string[],
@@ -351,7 +351,7 @@ export function runJob(
   };
 }
 
-/** A bare remote with `branches` (each with its number of commits), which `checkout` is made a clone's worth of: git init, origin set. */
+/** A bare remote with `branches` (each with its number of commits), whose `origin` the `checkout` is given: `git init` there, no fetch. */
 function originOf(dir: string, checkout: string, branches: Record<string, number>): Record<string, string[]> {
   const origin = join(dir, 'origin.git');
   const work = join(dir, 'work');

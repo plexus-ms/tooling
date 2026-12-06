@@ -16,13 +16,14 @@ jobs:
   promote:
     if: ${{ github.event.workflow_run.conclusion == 'success' }}
     runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-repo' }}
-    # One promotion at a time, never cancelled: each moves the branch to the head it finds.
+    # One promotion at a time, never cancelled: each promotes the head it finds where that is the commit of its run, and nothing where it is not.
     concurrency:
       group: promote-{% endraw %}{{ _item.name }}{% raw %}
       cancel-in-progress: false
     steps:
-      # The first checkout brings the mise.toml that pins plx and plx-ci. Setup mints the App's token, and the second
-      # checkout persists it with the whole history, which plx promote tells a fast-forward by.
+      # The first checkout brings the mise.toml that pins plx and plx-ci, and the marker and the remote that setup reads
+      # to compare the followed commit with the source's head. Setup mints the App's token, and the second checkout
+      # persists it with the whole history, which plx promote tells a fast-forward by.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
@@ -42,5 +43,6 @@ jobs:
           fetch-depth: 0
           token: ${{ steps.setup.outputs.app-token }}
       # Setup found the followed commit at the source's head, or made this step a dry run that pushes nothing. A push
-      # that lands in between can still be promoted here, and its own run, once green, promotes again.
+      # that lands during the token's mint and the full-history checkout can still be promoted here, and its own run,
+      # once green, promotes again.
       - run: plx -y promote {% endraw %}{{ _item.name }}
