@@ -7,9 +7,9 @@ readme: README.md
 authors:
   - David Julian Albers
 description: >-
-  The platform layer (PLX-Platform): what makes an existing host run a tenant's apps —
-  deploy_user, caddy, ingress, secrets, apps — and the playbook plexus.platform.playbook that
-  mounts them with the host baseline on the inventory group platform; and the playbook
+  The platform layer (PLX-Platform): what prepares an existing host for a tenant's stacks —
+  deploy_user, caddy, ingress — and the playbook plexus.platform.playbook that mounts them
+  with the host baseline on the inventory group platform; and the playbook
   plexus.platform.stack, which deploys one environment of a stack onto one host.
 license:
   - GPL-3.0-or-later
