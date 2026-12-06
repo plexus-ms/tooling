@@ -522,7 +522,10 @@ interface DeployStep {
 }
 
 test('the job deploy of a newborn operations repo deploys two stacks of third-party software through its own steps, and one that fails leaves the other deployed', async () => {
-  const dir = await born(join(here, 'deploy-job'), ['repo-operations', 'updates'], { tenant: 'acme' });
+  const dir = await born(join(here, 'deploy-job'), ['repo-operations', 'updates'], {
+    tenant: 'acme',
+    environments: '{staging: {promotes_from: main}, production: {promotes_from: staging}}',
+  });
   const root = join(here, 'deploy-run');
   const bin = runnerTools(root);
   const logs = join(root, 'logs');

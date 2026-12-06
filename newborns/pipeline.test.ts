@@ -92,7 +92,12 @@ before(async () => {
     PATH: `${bin}:${process.env.PATH}`,
   };
 
-  const repo = await born(join(here, 'web'), ['repo-turbo'], { tenant: 'acme', repo: 'web', ci_strategy: 'byom' });
+  const repo = await born(join(here, 'web'), ['repo-turbo'], {
+    tenant: 'acme',
+    repo: 'web',
+    ci_strategy: 'byom',
+    environments: ENVIRONMENTS,
+  });
   await born(join(repo, 'apps', 'web'), ['app-nextjs'], { name: '@acme/web' });
   await born(join(repo, 'e2e', 'web'), ['e2e-playwright'], { app: '@acme/web' });
   // A second suite of web: the template names a suite's package after its app, so this one is renamed.
@@ -214,6 +219,9 @@ async function push(name: string, edit: (dir: string) => void | Promise<void>): 
   await gitOk(clone, 'push', '-q', 'origin', 'HEAD');
   return gitOk(clone, 'rev-parse', 'HEAD');
 }
+
+/** What the stack template's two environment files stand for, declared as the doctor requires. */
+const ENVIRONMENTS = '{staging: {promotes_from: main}, production: {promotes_from: staging}}';
 
 const VERBS = ['mise run test', 'mise run build', 'mise run e2e'];
 let firstSha = '';
