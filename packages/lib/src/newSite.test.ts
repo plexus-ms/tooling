@@ -371,7 +371,7 @@ test('a repo from repo-turbo with updates beside it, an app from app-nextjs and 
   assert.deepEqual(
     ran.map((r) => [r.command, ...r.args].join(' ')),
     [
-      'git init',
+      'git init --initial-branch=main',
       'mise trust',
       'mise install',
       'mise exec -- npx corepack use pnpm@12',
