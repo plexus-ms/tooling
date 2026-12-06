@@ -160,28 +160,32 @@ test('deploy.yml runs on a push to the branch of each declared environment, list
 /** The version the render of the next tests is at. */
 const VERSION = '7.8.9';
 
-/** The repository secrets of a deploy: the key it reaches the hosts with, and the read-only token of the vault of the stacks' secrets. */
-const DEPLOY_KEY = '${{ secrets.DEPLOY_SSH_KEY }}';
-const DEPLOY_TOKEN = '${{ secrets.DEPLOY_VAULT_TOKEN }}';
-/** The verb of the job deploy: the Connect server of a slot reads another vault, so the verb's `op` never sees it. */
-const VERB = 'env -u OP_CONNECT_HOST -u OP_CONNECT_TOKEN plx deploy';
+/** The one secret of a deploy: the token of the CI vault's service account, which holds the deploy key. */
+const DEPLOY_TOKEN = '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}';
+const VERB = 'plx deploy';
 
-test('setup of the job deploy follows the checkout, runs in its root, and is handed the deploy key and, to join the overlay, the CI vault’s token; the verb alone holds the deploy token', async () => {
-  for (const ci_overlay of ['none', 'netbird']) {
-    const { workflow } = (await operations({ ci_overlay })).deploy;
-    const steps = workflow.jobs.deploy?.steps ?? [];
-    assert.match(steps[0]?.uses ?? '', /^actions\/checkout@/);
-    const setup = steps.find((step) => step.id === 'setup');
-    assert.equal(setup?.['working-directory'], undefined);
-    assert.deepEqual(setup?.env, {
-      GITHUB_TOKEN: '${{ github.token }}',
-      DEPLOY_SSH_KEY: DEPLOY_KEY,
-      ...(ci_overlay === 'netbird' ? { OP_SERVICE_ACCOUNT_TOKEN: '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}' } : {}),
-    });
-    for (const step of steps)
-      if (step !== setup)
-        assert.equal(step.env?.OP_SERVICE_ACCOUNT_TOKEN, step.run === VERB ? DEPLOY_TOKEN : undefined, what(step));
-  }
+test('setup of the job deploy follows the checkout, runs in its root, and is handed the CI vault’s token, as is the verb, and nothing else is a secret of the job', async () => {
+  for (const ci_service_account of [true, false])
+    for (const ci_overlay of ['none', 'netbird']) {
+      const { workflow } = (await operations({ ci_overlay, ci_service_account })).deploy;
+      const steps = workflow.jobs.deploy?.steps ?? [];
+      assert.match(steps[0]?.uses ?? '', /^actions\/checkout@/);
+      const setup = steps.find((step) => step.id === 'setup');
+      assert.equal(setup?.['working-directory'], undefined);
+      assert.deepEqual(setup?.env, {
+        GITHUB_TOKEN: '${{ github.token }}',
+        ...(ci_service_account ? { OP_SERVICE_ACCOUNT_TOKEN: DEPLOY_TOKEN } : {}),
+      });
+      for (const step of steps)
+        if (step !== setup)
+          assert.equal(
+            step.env?.OP_SERVICE_ACCOUNT_TOKEN,
+            step.run === VERB && ci_service_account ? DEPLOY_TOKEN : undefined,
+            what(step),
+          );
+      const secrets = new Set([...JSON.stringify(workflow.jobs.deploy).matchAll(/secrets\.(\w+)/g)].map((m) => m[1]));
+      assert.deepEqual([...secrets], ci_service_account ? ['OP_SERVICE_ACCOUNT_TOKEN'] : []);
+    }
   assert.equal(
     (await operations()).on_commit.text.includes('OP_SERVICE_ACCOUNT_TOKEN'),
     false,
@@ -336,8 +340,6 @@ test('a step of an operations repo’s workflows is one command or one pinned ac
       '${{ runner.temp }}',
       '${{ github.token }}',
       '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}',
-      DEPLOY_KEY,
-      DEPLOY_TOKEN,
       '${{ inputs.dry_run }}',
       "${{ always() && steps.setup.outputs.joined == 'true' }}",
     ]);

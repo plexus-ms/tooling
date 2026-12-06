@@ -661,23 +661,24 @@ test('a refusal gives the loader’s message as it wrote it: an op:// pointer st
   );
 });
 
-test('in CI an environment with secrets and no vault token is refused by naming the repository secret, before any host or registry is touched; a person at a checkout is not', async () => {
+test('in CI an environment with secrets and no vault token is refused by naming the token, before any host or registry is touched; a person at a checkout is not', async () => {
   const withSecrets = (f: Fixture) =>
     put(f.repo, environment('admin', 'staging', 'a.example.com', 'secrets: {TOKEN: op://acme/admin/token}\n'));
-  const ci = { GITHUB_ACTIONS: 'true', OP_SERVICE_ACCOUNT_TOKEN: '' };
+  const ci = { GITHUB_ACTIONS: 'true', OP_SERVICE_ACCOUNT_TOKEN: '', OP_CONNECT_HOST: '', OP_CONNECT_TOKEN: '' };
   const f = fixture();
   withSecrets(f);
   await assert.rejects(
     plx(staging(f), f.fake, ci),
     (e: unknown) =>
       e instanceof UsageError &&
-      e.message.includes('DEPLOY_VAULT_TOKEN') &&
+      e.message.includes('OP_SERVICE_ACCOUNT_TOKEN') &&
       e.message.includes('stacks/admin/staging.yaml'),
   );
   assert.equal(existsSync(join(f.fake, 'ansible.log')), false, 'no playbook ran');
   assert.equal(existsSync(join(f.fake, 'docker.log')), false, 'no registry was read');
-  // A token, a person's session (no CI), or no secrets at all: the run goes on.
+  // A token, a runner's Connect server, a person's session (no CI), or no secrets at all: the run goes on.
   await plx(staging(f), f.fake, { ...ci, OP_SERVICE_ACCOUNT_TOKEN: 'a-token' });
+  await plx(staging(f), f.fake, { ...ci, OP_CONNECT_HOST: 'http://localhost:8080', OP_CONNECT_TOKEN: 'a-token' });
   const person = fixture();
   withSecrets(person);
   await plx(staging(person), person.fake, { GITHUB_ACTIONS: '', OP_SERVICE_ACCOUNT_TOKEN: '' });

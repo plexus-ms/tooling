@@ -115,11 +115,12 @@ async function refuseOffEnvironment(ctx: Context, env: NodeJS.ProcessEnv, deploy
  * slot hands its host's cache servers and tokens whatever the job has, and the
  * line says so there. A job with a credential reads with the runner's
  * `op`, or with one installed for the job where the runner has none
- * (core/op.ts), which the caller finds first for a deploy job. A run of
- * on_push publishes images of the repo's one key (§ 3.8): it fails here, in a
- * line that names the credentials missing, as does a job that joins the
- * overlay or pushes to its repo where the forge does not hand it the App's
- * credentials, which it then reads from the vault (`appOf`).
+ * (core/op.ts), which the caller finds first for a deploy job. A deploy job
+ * cannot deploy without the deploy key, which is in the vault, and a run of
+ * on_push publishes images of the repo's one key (§ 3.8): both fail here, in a
+ * line that names the credentials missing, as does a job that pushes to its
+ * repo where the forge does not hand it the App's credentials, which it then
+ * reads from the vault (`appOf`).
  */
 async function vaultFor(
   ctx: Context,
@@ -215,11 +216,12 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
     options.overlay === 'netbird' &&
     (options.job === 'deploy' || (options.job === 'repo' && cacheHost !== undefined));
   // A repo job of a repo that pushes no image reads the vault only to join the overlay.
-  // A deploy job's `op` is the playbook's, which reads the stacks' secrets with a token of its own; the job reads the
-  // vault only to join the overlay.
-  const op = options.job === 'deploy' ? await opOf(ctx, env, temp) : undefined;
+  // A deploy job reads the deploy key from the vault, and its playbook reads the stacks' secrets with the same `op`,
+  // so the one installed here is put on the PATH of the later steps. A deploy job with no credential installs nothing:
+  // it fails in `vaultFor`.
+  const op = options.job === 'deploy' && vaultAccess(env) ? await opOf(ctx, env, temp) : undefined;
   if (op && op !== 'op') paths.push(dirname(op));
-  const reads = options.job === 'repo' ? images || overlay : options.job === 'deploy' ? overlay : !forgeApp;
+  const reads = options.job === 'repo' ? images || overlay : options.job === 'deploy' ? true : !forgeApp;
   const vault = reads ? await vaultFor(ctx, options, env, temp, images, op) : undefined;
   const setupKey = overlay && vault ? await vault.read(`op://${vaultName}/netbird/setup-key`) : undefined;
 
@@ -243,12 +245,8 @@ export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.Pro
       ctx.say(`[dry-run] a token of the tenant’s App for ${repository}: ${Object.keys(permissions).join(', ')} write`);
     if (forgeApp) ctx.say('the tenant’s GitHub App, from the variable GH_CLIENT_ID and the secret GH_PRIVATE_KEY');
   } else {
-    // The deploy key is a repository secret of the repo that deploys (§ 3 PLX-Secrets), handed to this step alone.
-    if (!env.DEPLOY_SSH_KEY)
-      throw new Error(
-        'the deploy job has no deploy key: the step was handed no DEPLOY_SSH_KEY, the repository secret that holds it',
-      );
-    const sshKey = keyLines(ctx, env.DEPLOY_SSH_KEY);
+    if (!vault) throw new Error('a deploy job reads the vault');
+    const sshKey = keyLines(ctx, await vault.read(`op://${vaultName}/deploy-ssh/private key?ssh-format=openssh`));
     const socket = join(temp, 'ssh-agent.sock');
     plan.push(
       run('ssh-agent', ['-a', socket]),
@@ -437,11 +435,10 @@ function login(path: string, content: string): Plan {
 }
 
 /**
- * A PEM key with its line breaks: a key pasted into a one-line field, of the
- * vault or of a repository secret, arrives with spaces in their place, which
- * neither ssh-add nor a signer takes. Ends with a newline, which ssh-add
- * needs. Masked line by line as it is returned, since the forge masked the key
- * as one line: whatever prints the key later, at any verbosity, prints it
+ * A PEM key with its line breaks: a key pasted into a one-line field of the
+ * vault or of a secret of the forge arrives with spaces in their place, which neither ssh-add nor a signer
+ * takes. Ends with a newline, which ssh-add needs. Masked line by line as it
+ * is returned, since the vault or the forge masked the key as one line: whatever prints the key later, at any verbosity, prints it
  * masked.
  */
 function keyLines(ctx: Context, key: string): string {

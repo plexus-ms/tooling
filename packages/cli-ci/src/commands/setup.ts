@@ -12,11 +12,12 @@
 //              repo's.
 //   deploy     plx deploy, of any repo that has stacks: the same for every
 //              repo, since a deploy reads only its own checkout. The step
-//              holds the deploy key, a repository secret, in an SSH agent, and
-//              puts the vault's CLI where the stack playbook finds it; the
-//              playbook resolves the stacks' secrets with the read-only token
-//              of the vault of the tenant, another repository secret, which
-//              the workflow hands the step of `plx deploy` alone.
+//              reads the deploy key from the vault `<owner>-ci` (the item
+//              deploy-ssh) and holds it in an SSH agent, and puts the vault's
+//              CLI where the stack playbook finds it; the playbook resolves
+//              the stacks' secrets with the same credential, the service
+//              account's token or the runner's Connect server, which the
+//              workflow hands the step of `plx deploy`.
 //   changeset  the job that commits the changeset a bump of the update bot
 //              owes, and pushes it to the bot's branch.
 //   update     the job that takes a version (plx update): pushes a branch
@@ -86,10 +87,9 @@
 //      and the runner no `op`, as the forge's own runners have none, install
 //      the pinned version into RUNNER_TEMP/op, verified by its signature
 //      (core/op.ts says how, and where the version is stated); a runner that
-//      has `op` is left as it is. A job with nothing to read installs nothing,
-//      but a deploy job, whose playbook reads the stacks' secrets with `op`
-//      under a token of its own, installs it all the same, and its directory
-//      is put on the PATH of the later steps (step 10).
+//      has `op` is left as it is. A job with nothing to read installs nothing.
+//      A deploy job's directory of `op` is put on the PATH of the later steps
+//      (step 10), where its playbook reads the stacks' secrets with it.
 //      Where the job has no credential, as the job of a pull request from a
 //      fork has none, a repo job reads nothing from the vault, says so in one
 //      line, a warning annotation of the run, and goes on at step 7 with the
@@ -97,8 +97,8 @@
 //      join, so that the verbs run without the remote cache, except where the
 //      runner itself names cache servers and tokens, as a slot of a runner
 //      host does. A repo job publishing images in the workflow on_push, whose
-//      images carry the repo's one key, a deploy job that joins the overlay,
-//      and a changeset, update or promote job without the App on the forge fail there,
+//      images carry the repo's one key, a deploy job, which cannot
+//      deploy without the deploy key, and a changeset, update or promote job without the App on the forge fail there,
 //      in one line that names the credentials missing; the last names both
 //      ways to the App.
 //   4. Read from the vault `<owner>-ci` what the job needs, every read through
@@ -113,16 +113,14 @@
 //                   turbo-cache/shared-token and turbo-cache/trusted-token.
 //                   Publishing no image, only the latter three, and where
 //                   there is no overlay to join nothing at all.
-//        deploy     on a forge runner with `--overlay netbird`, netbird/setup-key
-//                   and nothing else: the deploy key is no item of the vault
-//                   but the repository secret DEPLOY_SSH_KEY, which a job
-//                   without it fails for in one line, as nothing can be
-//                   deployed
+//        deploy     deploy-ssh/private key (as OpenSSH); on a forge runner
+//                   with `--overlay netbird`, also netbird/setup-key. A job
+//                   with neither credential, or whose vault lacks the item,
+//                   fails here in one line, before any host is reached.
 //        changeset  without the App on the forge: github-app/client-id and
 //        update,    github-app/private-key
 //        promote
-//      A key pasted into a one-line field, of the vault or of the repository
-//      secret, gets its lines back, and each of them is masked as it is
+//      A key pasted into a one-line field gets its lines back, and each of them is masked as it is
 //      restored.
 //   5. update: where the runner has no `gh`, which plx update asks the forge
 //      with, install the pinned version with mise (core/gh.ts), before any
@@ -154,7 +152,7 @@
 //                   owner's scope, in lower case, to that registry, so that
 //                   `changeset publish` asks it which versions exist
 //      deploy: start an SSH agent on a socket under RUNNER_TEMP and add the
-//      deploy key, DEPLOY_SSH_KEY.
+//      deploy key.
 //   8. On a forge runner, where step 4 read a setup key: join the overlay as
 //      an ephemeral peer named `ci-<run id>-<job>`, and wait until the cache
 //      host resolves (repo) or the network map names a peer (deploy, whose
