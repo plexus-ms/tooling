@@ -49,8 +49,9 @@ questions:
 policies:
   # Every file is the stack's own from birth and never re-synced: the services of the compose file are the
   # person's, the marker's body is the stack's prose, its frontmatter is plx's, and an environment's file holds the
-  # person's host, values and pointers.
+  # person's host, values and pointers. An update never adds an environment's file to a stack that was born without
+  # it: the files are birth-only.
   PLEXUS.md.jinja: born-once
   compose.yaml.jinja: born-once
-  production.yaml.jinja: born-once
-  staging.yaml.jinja: born-once
+  production.yaml.jinja: birth-only
+  staging.yaml.jinja: birth-only
