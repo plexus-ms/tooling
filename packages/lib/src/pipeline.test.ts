@@ -504,13 +504,15 @@ test('a step of a promotion workflow is one command, and its only expressions ar
 });
 
 test('no workflow a template renders holds a condition on an environment’s name or branch', () => {
+  // The names of every declaration the workflows are rendered with, their branches, and what names a run's branch.
+  const names = [CHOICES['repo-turbo'], CHOICES['repo-operations']].flatMap((choices) =>
+    (choices.environments ?? []).flatMap((environments) => Object.keys(environments as object)),
+  );
+  assert.ok(names.length > 0, 'the workflows are rendered with environments declared');
+  const named = new RegExp([...new Set(names), 'env/', 'head_branch', 'github\\.ref'].join('|'));
   for (const { path, text } of renderedWorkflows())
     for (const [, condition = ''] of text.matchAll(/^\s*(?:- )?if: (.*)$/gm))
-      assert.doesNotMatch(
-        condition,
-        /env\/|qa|live|staging|production|head_branch|github\.ref/,
-        `${path}: ${condition}`,
-      );
+      assert.doesNotMatch(condition, named, `${path}: ${condition}`);
 });
 
 test('the job repo of on_push writes packages, the job deploy reads them, and nothing else of an app repo writes anything', async () => {
