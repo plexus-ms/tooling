@@ -3,7 +3,9 @@
 // the deploy verb the images of its apps, and doctor runs the compose checks
 // of PLX-Stack over it. It reads what compose would read as far as plain YAML
 // goes, with anchors and merge keys resolved, and `${…}` interpolation left as
-// written. A service that `extends` another service of the same file is read
+// written. A
+// document whose aliases form a cycle is a usage error, as compose refuses it, so
+// that no walk of the document meets one. A service that `extends` another service of the same file is read
 // merged with it, through a chain of such services (`resolveExtends`);
 // services that extend each other in a cycle are an error naming them, as
 // compose refuses them. Not read: the files an `include` names, whose presence
@@ -21,6 +23,8 @@ import { UsageError } from './version.ts';
 export type Mapping = Record<string, unknown>;
 
 export interface Compose {
+  /** The whole document as parsed, anchors and merge keys resolved, interpolation as written; what interpolation is read from. */
+  document: unknown;
   /** The services by name, same-file `extends` merged in; an entry that is not a mapping is left out. */
   services: Record<string, Mapping>;
   /** The file has a top-level `include`, whose files are not read. */
@@ -29,6 +33,32 @@ export interface Compose {
 
 export const isMapping = (value: unknown): value is Mapping =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** The path of a node of the document that holds itself through its aliases, or none; each node is visited once. */
+function aliasCycle(doc: unknown): string | undefined {
+  const done = new Set<unknown>();
+  const path: string[] = [];
+  const onPath = new Set<unknown>();
+  const visit = (node: unknown): string | undefined => {
+    if (node === null || typeof node !== 'object' || done.has(node)) return undefined;
+    if (onPath.has(node)) return path.join('.') || 'the root';
+    onPath.add(node);
+    for (const [key, child] of Object.entries(node)) {
+      path.push(key);
+      const found = visit(child);
+      path.pop();
+      if (found !== undefined) return found;
+    }
+    onPath.delete(node);
+    done.add(node);
+    return undefined;
+  };
+  return visit(doc);
+}
+
+/** What a YAML error says, in one line: `not valid YAML: <first line of the parser's message>`. */
+export const yamlError = (error: unknown): string =>
+  `not valid YAML: ${(error as Error).message.split('\n')[0]?.replace(/:$/, '')}`;
 
 /**
  * A compose file from its text. A file that is not YAML compose could read
@@ -39,13 +69,15 @@ export function parseCompose(text: string, path: string): Compose {
   try {
     doc = parse(text, { merge: true });
   } catch (error) {
-    throw new UsageError(`${path}: not valid YAML: ${(error as Error).message.split('\n')[0]?.replace(/:$/, '')}`);
+    throw new UsageError(`${path}: ${yamlError(error)}`);
   }
+  const cycle = aliasCycle(doc);
+  if (cycle) throw new UsageError(`${path}: aliases form a cycle at ${cycle}; compose refuses such a file`);
   const declared = isMapping(doc) && isMapping(doc.services) ? doc.services : {};
   const written: Record<string, Mapping> = {};
   for (const [name, service] of Object.entries(declared)) if (isMapping(service)) written[name] = service;
   const services = resolveExtends(written, path);
-  return { services, ...(isMapping(doc) && doc.include != null ? { includes: true as const } : {}) };
+  return { document: doc, services, ...(isMapping(doc) && doc.include != null ? { includes: true as const } : {}) };
 }
 
 /**

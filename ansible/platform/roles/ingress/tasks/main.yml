@@ -1,69 +1,126 @@
 ---
 # Counterpart of caddy (PLX-Ingress): caddy installs and enables the server;
-# this role owns the routing config and runs after it in the platform
-# playbook, since the `caddy validate` step needs the binary.
+# this role owns its configuration and runs after it in the platform playbook,
+# since validating the configuration needs the binary. It knows no stack: it
+# writes the root Caddyfile and prepares what the stack playbook writes routes
+# with, and writes no route itself.
+#
+# What the stack playbook uses, by these names:
+#   - The directory of route fragments, ingress_fragments_dir
+#     (/etc/caddy/stacks), owned by the deploy user. One file per environment
+#     that has a hostname, <stack>-<environment>.caddy, and exactly
+#       <hostname> {
+#       	import stack <loopback port>
+#       }
+#     The root Caddyfile imports every *.caddy there and defines the snippet
+#     `stack`: the proxy to 127.0.0.1:<port>, the refusal of /healthz and the
+#     maintenance page, the same for every stack.
+#   - The reload rule, /etc/sudoers.d/reload-caddy, exactly
+#       <deploy user> ALL=(root) NOPASSWD: /usr/bin/systemctl reload caddy
+#     run as `sudo -n /usr/bin/systemctl reload caddy`, a command of its own:
+#     Ansible's become cannot use the rule, since it wraps every command in a
+#     shell. The reload reads the whole configuration again; where it is
+#     invalid (a fragment that does not parse, a hostname that two files
+#     serve), the reload fails, the proxy goes on serving what it served, and
+#     every later reload, of any stack's, and this role's validation fail too
+#     until the file is mended or removed. The deploy user can run
+#     `caddy validate --config /etc/caddy/Caddyfile` first.
+#
+# What a fragment can do: whoever writes one configures the proxy whole, as
+# the proxy's user. A fragment can serve any file that user reads, listen on
+# another port, and reach the proxy's admin API; a global block in it, such
+# as `{ admin off }`, is taken by the reload and makes every later reload fail
+# until root restarts the proxy. The refusal of /healthz reaches a route only
+# because its fragment imports the snippet `stack`. That is the deployer's
+# trust by another path, since a key that deploys to a host is root on it
+# through Docker anyway; the stack playbook writes fragments of the one shape
+# above and nothing else.
+#
+# While a host migrates, the routes of earlier versions and the fragments
+# coexist. Earlier versions rendered every route of the host from plexus_apps
+# into /etc/caddy/apps.caddy; this role no longer writes that file and never
+# removes it, and the root Caddyfile imports it, where it was there when the
+# root was written, beside the fragments. The proxy refuses a hostname that
+# both serve, so a person takes an environment's hostname out of apps.caddy
+# before the environment's first deploy that writes its fragment: the old
+# route goes on being served until that deploy's reload moves the hostname to
+# the fragment. A fragment serves a hostname whole: a hostname apps.caddy
+# splits by path prefix among several deployments moves to one environment,
+# or each deployment takes a hostname of its own. Once apps.caddy holds no
+# route, the person deletes it; the next run of this role drops its import.
 
-# Host→port→app is one inventory record per app, so per-VM port uniqueness
-# is checkable right here instead of being coordination state (PLX-Ingress).
-- name: Assert loopback ports are unique per VM
-  ansible.builtin.assert:
-    that:
-      - plexus_apps | map(attribute='loopback_port') | list | unique | length == plexus_apps | length
-    fail_msg: "Duplicate loopback port in plexus_apps — each app needs its own loopback_port."
+- name: Look for the routes of earlier versions
+  ansible.builtin.stat:
+    path: /etc/caddy/apps.caddy
+  register: ingress_earlier_routes
 
-# A host is one site; the apps on it are told apart by path prefix (PLX-Ingress).
-# A prefix is a plain path — leading slash, no trailing slash, no wildcard —
-# and each host serves at most one app per prefix, and at most one at its root.
-- name: Assert app path prefixes are well-formed
-  ansible.builtin.assert:
-    that:
-      - plexus_apps | selectattr('path', 'defined') | map(attribute='path') | reject('match', '^(/[A-Za-z0-9._~-]+)+$') | list | length == 0
-    fail_msg: "apps[].path must look like /name or /a/b — leading slash, no trailing slash, no wildcard."
+# The deploy user's one privilege, the reload rule of the header. Before the
+# fragment directory: a rule its validation refuses fails the run here.
+- name: Let the deploy user reload the proxy, and do nothing else as root
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/reload-caddy
+    content: |
+      # Managed by Ansible (plexus.platform.ingress).
+      {{ plexus_deploy_user }} ALL=(root) NOPASSWD: /usr/bin/systemctl reload caddy
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
 
-- name: Assert each host serves one app per path prefix
-  ansible.builtin.assert:
-    that:
-      - >-
-        plexus_apps | map(attribute='host') | zip(plexus_apps | map(attribute='path', default=''))
-        | map('join') | list | unique | length == plexus_apps | length
-    fail_msg: "Two apps in plexus_apps share a host and a path prefix (or both serve the host's root)."
-
-# The routes are one file, apps.caddy, rendered from the host's app records;
-# a host runs one tenant's apps and nothing else (§ 4 PLX-Tenancy). It lands
-# before the root stub so the stub's import resolves when it is validated.
-- name: Configure the routes (reverse proxy + automatic HTTPS)
-  ansible.builtin.template:
-    src: Caddyfile.j2
-    dest: /etc/caddy/apps.caddy
-    mode: "0644"
-    validate: "caddy validate --config %s --adapter caddyfile"
-  notify: Reload caddy
-
-# Versions before 0.114.0 wrote the routes to tenants/<tenant>.caddy; the stub
-# no longer imports that directory, and a leftover would only confuse.
-- name: Remove the per-tenant routing directory of earlier versions
+# Not recursive: the fragments in it are the stack playbook's.
+- name: Give the deploy user the directory of route fragments
   ansible.builtin.file:
-    path: /etc/caddy/tenants
-    state: absent
-  notify: Reload caddy
+    path: "{{ ingress_fragments_dir }}"
+    state: directory
+    owner: "{{ plexus_deploy_user }}"
+    group: "{{ plexus_deploy_user }}"
+    mode: "0755"
 
 - name: Load Cloudflare's ranges
   ansible.builtin.include_vars:
     file: cloudflare.yml
   when: ingress_trusted_proxies == 'cloudflare'
 
-# No validate: here — ansible validates a temp copy in a temp dir, where the
-# stub's relative import glob cannot resolve. The real check is the next task.
-- name: Write the root Caddyfile (host-level options, import of the routes)
-  ansible.builtin.template:
-    src: root.Caddyfile.j2
-    dest: /etc/caddy/Caddyfile
-    mode: "0644"
-  notify: Reload caddy
+# A dry run on a fresh host has no binary yet: the caddy role installs it.
+- name: Look for the proxy's binary
+  ansible.builtin.stat:
+    path: /usr/bin/caddy
+  register: ingress_caddy
 
-# Validates the combined config in place, root stub plus routes, before the
-# reload handler fires at end of play.
-- name: Validate the assembled Caddy config
-  ansible.builtin.command:
-    cmd: caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
-  changed_when: false
+# A configuration Caddy refuses, the root that would replace the one in place
+# or the whole on disk, is recorded in ingress_invalid and fails the host only
+# in the last play of the platform playbook, after the lock-down roles: a
+# route someone broke never keeps a host from its firewall and sshd settings.
+# A playbook that uses this role without that play raises ingress_invalid
+# itself.
+- name: Write and validate the proxy's configuration
+  block:
+    # Validated as a whole before it replaces the one in place, with every
+    # file it imports: their paths are absolute, so they resolve from the
+    # copy too.
+    - name: Write the root Caddyfile
+      ansible.builtin.template:
+        src: root.Caddyfile.j2
+        dest: /etc/caddy/Caddyfile
+        mode: "0644"
+        validate: caddy validate --config %s --adapter caddyfile
+      notify: Reload caddy
+
+    # The whole configuration as the proxy reads it on its next reload, the
+    # fragments and apps.caddy included, in every run and in a dry run too:
+    # the template validates only a root that changes. It changes nothing.
+    - name: Validate the proxy's whole configuration
+      when: ingress_caddy.stat.exists
+      ansible.builtin.command:
+        cmd: caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      changed_when: false
+      check_mode: false
+
+  rescue:
+    - name: Record what Caddy says of the configuration
+      ansible.builtin.set_fact:
+        ingress_invalid: >-
+          '{{ ansible_failed_task.name }}' failed:
+          {{ (ansible_failed_result.stderr | default('')).splitlines() | select('search', '"level":"error"')
+             | map('from_json') | map(attribute='msg') | join('; ')
+             or ansible_failed_result.msg | default('no message', true) }}

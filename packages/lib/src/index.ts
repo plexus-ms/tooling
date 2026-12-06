@@ -78,6 +78,14 @@ export {
 } from './doctor.ts';
 export { body, describe, type Plan, run, type Step, write } from './effects.ts';
 export { envFlag } from './envFlag.ts';
+export {
+  type Environment,
+  PLATFORM_VARIABLES,
+  parseHost,
+  readEnvironments,
+  requiredVariables,
+  type SshTarget,
+} from './environments.ts';
 export { frontmatterField, setFrontmatterField } from './frontmatter.ts';
 export {
   type DirEntry,

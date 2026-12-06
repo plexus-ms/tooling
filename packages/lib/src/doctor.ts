@@ -42,6 +42,11 @@
 // one per file, whatever the marker lists; it names no requirement, and
 // nothing excludes a file from it.
 //
+// What a stack's environment files meet is four requirements (`environmentFile`,
+// `environmentParity`, `environmentCoverage`, `hostnamePort`) and the
+// stack's port the one of PLX-Stack/SinglePort, in its three cases; a stack
+// without environment files meets the four as it is.
+//
 // Also of no requirement, and no deviation silences it: a repo with `stack/`
 // whose root marker has no `repo` key, which names it (stacks.ts, `no-repo-name`).
 //
@@ -102,6 +107,7 @@ import {
 } from './compose.ts';
 import { filesWithConflictMarkers } from './conflicts.ts';
 import type { Context } from './context.ts';
+import { type Environment, PLATFORM_VARIABLES, requiredVariables } from './environments.ts';
 import { ExecError } from './io.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
 import { type Declaration, MARKER_FILE, parseMarker, reasonGiven } from './marker.ts';
@@ -202,6 +208,8 @@ export interface StackFacts {
   registries: string[];
   /** The loader's problems with this stack. */
   problems: StackProblem[];
+  /** Its environments, as the loader reads them. */
+  environments: Environment[];
   /** The `package.json` of each app the stack runs, by app name; an app without one has no entry. */
   packageJsons: Record<string, { packageJson?: Mapping; problem?: string }>;
 }
@@ -354,7 +362,7 @@ function imageRef(compose: Compose, stack: StackFacts): string[] {
 }
 
 /** A tracked `.env` or `.env.secret` of a repo that has a stack. */
-function noCommittedValues(repo: RepoFacts): string[] {
+function noCommittedSecrets(repo: RepoFacts): string[] {
   // A stack the loader could not name (`no-repo-name`) is a stack all the same.
   const unnamed = repo.stacks?.problems.some((p) => p.code === 'no-repo-name');
   if ((repo.stacks?.stacks.length ?? 0) === 0 && !unnamed) return [];
@@ -363,12 +371,35 @@ function noCommittedValues(repo: RepoFacts): string[] {
     .map((f) => `the source repo tracks \`${f}\``);
 }
 
-function singlePort(compose: Compose): string[] {
+/**
+ * The stack's port, in three cases. A stack whose environments have a
+ * `hostname` binds the loopback variable in exactly one port mapping; one
+ * whose environments have none binds it in none; one without environment
+ * files binds it in exactly one. An environment that could not be read has no
+ * known hostname and is left out; where none could be read, the stack is held
+ * to the first case, and where the hostnames differ, `hostnamePort` reports it
+ * and this check says nothing of the stack.
+ */
+function singlePort(compose: Compose, stack: StackFacts): string[] {
   const binders = Object.entries(compose.services)
     .map(([name, service]) => [name, portsOf(service).filter(bindsLoopbackVar).length] as const)
     .filter(([, bound]) => bound > 0);
   const mappings = binders.reduce((sum, [, bound]) => sum + bound, 0);
-  if (binders.length === 0) return ['no service binds `PLEXUS_LOOPBACK_PORT`: the stack serves no port'];
+  const read = hostnameKnown(stack);
+  const hostnames = read.filter((e) => e.hostname !== undefined).length;
+  if (hostnames > 0 && hostnames < read.length) return [];
+  if (read.length > 0 && hostnames === 0) {
+    const [first] = binders;
+    return first
+      ? [`service \`${first[0]}\` binds \`PLEXUS_LOOPBACK_PORT\`, but no environment of the stack has a \`hostname\``]
+      : [];
+  }
+  if (binders.length === 0)
+    return [
+      hostnames > 0
+        ? 'no service binds `PLEXUS_LOOPBACK_PORT`, which the environments with a `hostname` need'
+        : 'no service binds `PLEXUS_LOOPBACK_PORT`: the stack serves no port',
+    ];
   if (mappings === 1) return [];
   const names = binders.map(([name]) => `\`${name}\``).join(', ');
   const who = binders.length === 1 ? `the service ${names} binds` : `the services ${names} bind`;
@@ -491,14 +522,99 @@ export const CHECKS: Readonly<Record<string, RepoCheck | AppCheck | StackCheck>>
   'PLX-Stack/ImageRef': { binds: 'stack', check: onCompose(imageRef) },
   'PLX-Stack/TenantLabel': { binds: 'stack', check: onCompose(tenantLabel) },
   'PLX-Stack/EnvFileLoad': { binds: 'stack', check: onCompose(envFileLoad) },
-  'PLX-Stack/NoCommittedValues': { binds: 'repo', check: noCommittedValues },
+  'PLX-Stack/NoCommittedSecrets': { binds: 'repo', check: noCommittedSecrets },
+  'PLX-Stack/EnvironmentFile': { binds: 'stack', check: environmentFile },
+  'PLX-Stack/EnvironmentParity': { binds: 'stack', check: environmentParity },
+  'PLX-Stack/EnvironmentCoverage': { binds: 'stack', check: onCompose(environmentCoverage) },
   'PLX-Stack/SinglePort': { binds: 'stack', check: onCompose(singlePort) },
   'PLX-Stack/LoopbackPort': { binds: 'stack', check: onCompose(loopbackPort) },
+  'PLX-Stack/HostnamePort': { binds: 'stack', check: hostnamePort },
   'PLX-Stack/Healthcheck': { binds: 'stack', check: onCompose(healthcheck) },
   'PLX-Stack/Stateless/NoState': { binds: 'stack', profile: 'stateless', check: onCompose(noState) },
   'PLX-Stack/Stateful/MigrateService': { binds: 'stack', profile: 'stateful', check: onCompose(migrateService) },
   'PLX-Stack/Stateful/Seed': { binds: 'stack', profile: 'stateful', check: seed },
 };
+
+/**
+ * PLX-Stack/EnvironmentFile: each environment file is usable, its keys, the
+ * form of `host`, strings under `env`, pointers under `secrets`, its name, no
+ * name in both maps and none the platform supplies (the loader's `problems`,
+ * one line per bad value), and no `<name>.yml` stands for one.
+ */
+function environmentFile(stack: StackFacts): string[] {
+  return [
+    ...stack.problems.filter((p) => p.code === 'bad-environment-file').map((p) => p.message),
+    ...stack.environments.flatMap((e) => e.problems),
+  ];
+}
+
+/** The names an environment lists under `env` or `secrets`, whose value may have been refused. */
+const listed = (e: Environment, key: 'env' | 'secrets') => [...Object.keys(e[key]), ...e.refused[key]];
+
+/** The environments of which something is known: a file that could not be read at all is left out of every comparison, and a part of one whose value is unusable (`invalid`) out of the comparison of that part. */
+const readEnvironments = (stack: StackFacts): Environment[] => stack.environments.filter((e) => !e.unread);
+
+/**
+ * PLX-Stack/EnvironmentParity: the files list the same names under `env` and
+ * under `secrets`, one line for each name an environment lacks, naming the
+ * first that has it. A name the platform supplies, or one listed under both
+ * maps, has its finding in EnvironmentFile already.
+ */
+function environmentParity(stack: StackFacts): string[] {
+  const read = readEnvironments(stack);
+  const doubled = new Set([
+    ...PLATFORM_VARIABLES,
+    ...read.flatMap((e) => listed(e, 'env').filter((n) => listed(e, 'secrets').includes(n))),
+  ]);
+  const problems: string[] = [];
+  for (const key of ['env', 'secrets'] as const) {
+    const of = read.filter((e) => !e.invalid.includes(key));
+    for (const name of new Set(of.flatMap((e) => listed(e, key)))) {
+      const holder = of.find((e) => listed(e, key).includes(name));
+      for (const e of of)
+        if (holder && !doubled.has(name) && !listed(e, key).includes(name))
+          problems.push(`${e.name}.yaml lists no \`${name}\` under \`${key}\`, which ${holder.name}.yaml does`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * PLX-Stack/EnvironmentCoverage: every variable the compose file interpolates
+ * in a value (`requiredVariables`, keys not read), but for the platform's
+ * (`PLATFORM_VARIABLES`), is listed under `env` of each environment. Compose
+ * fills `${…}` from `.env` alone, so a name only under `secrets` is not
+ * covered.
+ */
+function environmentCoverage(compose: Compose, stack: StackFacts): string[] {
+  return requiredVariables(compose)
+    .filter((v) => !PLATFORM_VARIABLES.includes(v))
+    .flatMap((variable) =>
+      readEnvironments(stack)
+        .filter((e) => !e.invalid.includes('env') && !listed(e, 'env').includes(variable))
+        .map((e) =>
+          variable in e.secrets
+            ? `compose.yaml requires \`${variable}\`, which ${e.name}.yaml lists under \`secrets\` only; a secret is not interpolated: a service reads it from its environment, which \`env_file\` fills, so interpolate no secret`
+            : `compose.yaml requires \`${variable}\`, which ${e.name}.yaml does not list under \`env\``,
+        ),
+    );
+}
+
+/** The environments whose `hostname`, set or left out, is known: its value is usable. */
+const hostnameKnown = (stack: StackFacts): Environment[] =>
+  readEnvironments(stack).filter((e) => !e.invalid.includes('hostname'));
+
+/** PLX-Stack/HostnamePort: the files all set `hostname` or all leave it out. */
+function hostnamePort(stack: StackFacts): string[] {
+  const read = hostnameKnown(stack);
+  const set = read.filter((e) => e.hostname !== undefined).map((e) => `${e.name}.yaml`);
+  const out = read.filter((e) => e.hostname === undefined).map((e) => `${e.name}.yaml`);
+  return set.length > 0 && out.length > 0
+    ? [
+        `\`hostname\` is set in ${set.join(', ')} and left out of ${out.join(', ')}; a stack's environment files all set it or none does`,
+      ]
+    : [];
+}
 
 /**
  * What the markers as configuration must meet (sites.ts): the root's `version`
@@ -567,12 +683,10 @@ const MOVED_TO_STACK = new Set([
   'ComposeDelivery',
   'EnvFiles',
   'EnvFileLoad',
-  'NoCommittedValues',
   'ReservedPrefix',
   'ImageRef',
   'SinglePort',
   'LoopbackPort',
-  'PathPrefix',
   'Healthcheck',
   'Stateless/NoState',
   'Stateful/BackupLabel',
@@ -586,9 +700,23 @@ const MOVED_TO_STACK = new Set([
   'Stateful/Seed',
 ]);
 
+/** What a requirement that was renamed as it moved is called now. */
+const RENAMED_ON_MOVE: Readonly<Record<string, string>> = { NoCommittedValues: 'NoCommittedSecrets' };
+
+/** Requirements of a version the index of this plx still holds that the compendium no longer has: a deviation under them is unknown whatever the index says. */
+const REMOVED = new Set(['PLX-Stack/PathPrefix']);
+
+/** What a released `PLX-Stack/…` name is called now, where it was renamed; the `PLX-App/…` form is `movedTo`'s. */
+function renamedInStack(name: string): string | undefined {
+  const rest = name.startsWith('PLX-Stack/') ? name.slice('PLX-Stack/'.length) : undefined;
+  return rest !== undefined && rest in RENAMED_ON_MOVE ? `PLX-Stack/${RENAMED_ON_MOVE[rest]}` : undefined;
+}
+
 function movedTo(name: string): string | undefined {
   const rest = name.startsWith('PLX-App/') ? name.slice('PLX-App/'.length) : undefined;
-  return rest !== undefined && MOVED_TO_STACK.has(rest) ? `PLX-Stack/${rest}` : undefined;
+  if (rest === undefined) return undefined;
+  if (rest in RENAMED_ON_MOVE) return `PLX-Stack/${RENAMED_ON_MOVE[rest]}`;
+  return MOVED_TO_STACK.has(rest) ? `PLX-Stack/${rest}` : undefined;
 }
 
 function versionOfRoot(repo: RepoFacts): string[] {
@@ -668,7 +796,12 @@ function diagnoseUnit(unit: Facts, known: Set<string>): UnitReport {
         requirement: name,
         problem: `listed under \`deviations\`, but no requirement has this name: it moved to \`${moved}\``,
       });
-    else if (!known.has(name))
+    else if (renamedInStack(name))
+      findings.push({
+        requirement: name,
+        problem: `listed under \`deviations\`, but no requirement has this name: it is now \`${renamedInStack(name)}\``,
+      });
+    else if (!known.has(name) || REMOVED.has(name))
       findings.push({ requirement: name, problem: 'listed under `deviations`, but no requirement has this name' });
     else if (!reasonGiven(declaration?.body ?? '', name))
       findings.push({
@@ -891,6 +1024,7 @@ async function readStack(ctx: Context, repo: RepoFacts, stack: Stack, base: stri
     repoApps: loaded?.apps ?? [],
     registries: loaded?.prefixes ?? [],
     problems: (loaded?.problems ?? []).filter((p) => p.stack === stack.name),
+    environments: stack.environments,
     packageJsons,
   };
 }
