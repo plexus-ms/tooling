@@ -153,6 +153,26 @@ test('promote --dry-run prints what it would push and pushes nothing', async () 
   assert.deepEqual(refs(origin), before);
 });
 
+test('promote --dry-run says in its result line that nothing was pushed, and what would have been', async () => {
+  const { repo } = fixture('dry-line');
+  const head = git(repo, 'rev-parse', 'HEAD');
+  const created = await plx('--dry-run', 'promote', 'staging', '-C', repo);
+  assert.equal(
+    created.stdout.trim(),
+    `✓ dry run, nothing pushed: env/staging would be created at ${head.slice(0, 7)}, the head of main (1 commit)`,
+  );
+  await promote(repo, 'staging');
+  const next = commit(repo, 'second');
+  git(repo, 'push', '-q', 'origin', 'main');
+  const moved = await plx('--dry-run', 'promote', 'staging', '-C', repo);
+  assert.equal(
+    moved.stdout.trim(),
+    `✓ dry run, nothing pushed: env/staging would be moved to ${next.slice(0, 7)}, the head of main (1 commit)`,
+  );
+  const unchanged = await plx('--dry-run', 'promote', 'production', '-C', repo);
+  assert.match(unchanged.stdout, /^✓ dry run, nothing pushed: env\/production would be created/);
+});
+
 test('promote --quiet narrates nothing and --json prints the result alone', async () => {
   const { repo } = fixture('quiet');
   const { stdout, stderr } = await plx('-y', '-q', '--json', 'promote', 'staging', '-C', repo);

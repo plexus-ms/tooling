@@ -43,6 +43,21 @@ test('a followed run whose commit is behind the head of the source promotes noth
   assert.deepEqual(run.output, { 'app-token': 'ghs_web' }, 'the later checkout still has its token');
 });
 
+test('the line of the skip is a notice of the run on the forge, and a plain line elsewhere', () => {
+  const behind = (c: Record<string, string[]>) => c.main?.at(-2) ?? '';
+  const forge = job(['promote', 'staging'], { main: 3 }, behind);
+  assert.match(forge.log, /^::notice::main is at [0-9a-f]{7}, not at [0-9a-f]{7}.*newer commit promotes$/m);
+  assert.equal(shown(forge.log).filter((l) => /newer commit/.test(l)).length, 1, 'once, as the notice');
+  const local = runJob(['promote', 'staging'], {
+    marker: MARKER,
+    origin: { main: 3 },
+    env: (c) => ({ ...FORGE_APP, GITHUB_ACTIONS: '', FOLLOWED_COMMIT: behind(c) }),
+  });
+  assert.equal(local.status, 0, local.log);
+  assert.match(local.log, /^main is at [0-9a-f]{7}, not at/m);
+  assert.doesNotMatch(local.log, /::notice::/);
+});
+
 test('an environment promoted from another environment compares with that environment’s branch', () => {
   const origin = { main: 1, 'env/staging': 2 };
   const same = job(['promote', 'production'], origin, (c) => c['env/staging']?.at(-1) ?? '');
