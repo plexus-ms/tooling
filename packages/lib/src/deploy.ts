@@ -1,9 +1,10 @@
-// deploy: brings every stack of a checkout that has a record in an
-// environment onto the host the record names (§ 6 PLX-Delivery), through the
-// stack playbook, plexus.platform.stack, whose header says what it does on
-// the host. Every change on a host is the playbook's: this verb finds,
-// renders, resolves, runs ansible-playbook and reports, and holds no rollback
-// and no health logic of its own. In order:
+// deploy: brings every stack of a checkout that has an environment's file onto
+// the host the file names (§ 6 PLX-Delivery), through the stack playbook,
+// plexus.platform.stack, whose header says what it does on the host. Every
+// change on a host is the playbook's: this verb finds, renders, resolves, runs
+// ansible-playbook and reports, and holds no rollback and no health logic of
+// its own. It reads the checkout and nothing else of the repo's tenant: no
+// second repo, no inventory. In order:
 //
 //   1. The stacks, from the checkout (`loadStacks`, stacks.ts). A checkout
 //      with a problem the loader reports is refused with the loader's words,
@@ -12,11 +13,12 @@
 //      stack is refused, for a deploy that deploys nothing is no success,
 //      and the refusal names every compose file inside an app, where stacks
 //      lived before.
-//   2. The records, from the inventory given (deployTargets.ts): a stack's
-//      record is the one whose `name` is the stack's and whose `environment`
-//      is the one deployed, and its file's plexus_deploy_target,
-//      ssh://<user>@<address>[:<port>], is where the stack goes. Where no
-//      stack has a record, the run ends here: the summary names each stack,
+//   2. The environment's files: a stack's file is `<environment>.yaml` in its
+//      directory (environments.ts), and its `host` is where the stack goes. A
+//      file with a problem refuses the run, with every problem of every
+//      stack's file for this environment, before any host or registry is
+//      reached; the files of other environments are not read for it. Where no
+//      stack has the file, the run ends here: the summary names each stack,
 //      and the verb fails, for nothing was deployed; it needs no Ansible.
 //   3. The rendering: each compose.yaml with ${PLEXUS_TAG}, bare or with an
 //      error message, set to the commit (given, else the checkout's HEAD),
@@ -47,18 +49,20 @@
 //      looks), refuses the run, naming what to install; a check that takes
 //      more than two minutes is stopped and refuses the run, saying so. Which
 //      version of the collection is installed is not checked.
-//   5. The runs, one per stack with a record, all at once:
-//        ansible-playbook -i <address>, [-u <user>] [-e ansible_port=<port>]
-//          --ssh-common-args '-o StrictHostKeyChecking=accept-new'
-//          -e stack_name=<stack> -e stack_environment=<environment>
+//   5. The runs, one per stack with the file, all at once:
+//        ansible-playbook --ssh-common-args '-o StrictHostKeyChecking=accept-new'
+//          -e stack_name=<stack> -e stack_environment_file=<its file>
 //          -e stack_compose_file=<rendered file> [--check --diff]
 //          [<arguments after -->] plexus.platform.stack
-//      in the run's directory, so that no ansible.cfg of the checkout is read,
-//      with stdin from /dev/null and the default callback printing its results
-//      as JSON. A run's output, both streams in one, is held until it ends and
-//      then written as one block under `── <stack>-<environment> → <target> ──`,
-//      so no two runs' lines meet. A run that takes more than an hour is
-//      stopped and fails.
+//      with no inventory, user or port: the playbook takes the host from the
+//      file, and the environment's name from its name; it resolves the file's
+//      `op://` pointers where it runs, with the `op` there (§ 1 PLX-Secrets).
+//      The run is in the run's directory, so that no ansible.cfg of the
+//      checkout is read, with stdin from /dev/null and the default callback
+//      printing its results as JSON. A run's output, both streams in one, is
+//      held until it ends and then written as one block under
+//      `── <stack>-<environment> → <host> ──`, so no two runs' lines meet. A
+//      run that takes more than an hour is stopped and fails.
 //   6. The summary, one line per stack of the checkout, by name:
 //        ✓ <stack>-<environment>: deployed | unchanged | would deploy
 //        ✗ <stack>-<environment>: rolled back: <why> | failed: <why>
@@ -67,18 +71,19 @@
 //      <its last message>`. The exit code decides over the text: a run whose
 //      last line is a success and whose exit is not 0 is `✗ …: failed:
 //      ansible-playbook exited <code>, though its last line says <it>`. A
-//      stack whose record sits in a file without a
-//      plexus_deploy_target is `✗ …: its record in <file> names no
-//      plexus_deploy_target`, and one without a record `- …: no record in
-//      <environment>; not deployed`. A stack's failure stops no other's run;
+//      stack without the environment's file is `- …: no <environment>.yaml;
+//      not deployed`. A stack's failure stops no other's run;
 //      the verb fails when any line is ✗. The directory of the run is removed.
 //
 // What a run needs where it runs: Docker with buildx, logged in to every
 // registry an app's image is in (for the digests); ansible-playbook on the
 // PATH and the collection plexus.platform where Ansible looks, which brings
 // community.docker at the version its galaxy.yml names (for any stack with a
-// record); and SSH access as the user of each target, whose host key is taken
-// on first contact (accept-new) into the known_hosts of whoever runs it.
+// file); SSH access to each file's host as the user it names, whose host key
+// is taken on first contact (accept-new) into the known_hosts of whoever runs
+// it; and, where an environment has secrets, `op` on the PATH, signed in or
+// with OP_SERVICE_ACCOUNT_TOKEN, which the playbook reads them with. A person
+// runs the same verb from a checkout with their own session of the vault.
 //
 // Every process the verb starts runs in a process group of its own, with a
 // limit: two minutes for a read (a digest, the syntax check), an hour for a
@@ -96,27 +101,19 @@
 // run is kept and named, so that each command printed runs as it stands;
 // without `--check --diff` it is the deploy.
 //
-//   plx deploy --environment staging --inventory ../operations/inventory
-//   plx deploy --inventory operations/inventory          # in a job, the environment from the branch
-//   plx -n deploy -e production --inventory inventory    # the playbook's --check --diff
-//   plx deploy -e staging --inventory inv -- -e stack_wait_timeout=180
+//   plx deploy --environment staging
+//   plx deploy                                  # in a job, the environment from the branch
+//   plx -n deploy -e production                 # the playbook's --check --diff
+//   plx deploy -e staging -- -e stack_wait_timeout=180
 import { rmSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { type Document, isAlias, isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
 import { COMMIT_SHA_PLACEHOLDER, parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
-import {
-  type DeployLeg,
-  deployLegs,
-  readInventory,
-  recordsWithoutTarget,
-  selectDeployTargets,
-  targetsIn,
-  type Untargeted,
-} from './deployTargets.ts';
 import { write } from './effects.ts';
+import type { Environment } from './environments.ts';
 import { detailOf, ExecError, onInterrupt, render, TimeoutError } from './io.ts';
 import { APPS_DIR } from './model.ts';
 import { isFile, loadStacks, type Stack, type StackProblem } from './stacks.ts';
@@ -124,8 +121,6 @@ import { UsageError } from './version.ts';
 
 export interface DeployOptions {
   environment: string;
-  /** The operations repo's inventory directory, which the records are read from. */
-  inventory: string;
   /** The commit whose images are deployed; default the checkout's HEAD, read only where a stack needs it. */
   commit?: string;
   /** The checkout; default the cwd. */
@@ -144,14 +139,13 @@ export type DeployOutcome =
   | 'rolled back'
   | 'failed'
   | 'interrupted'
-  | 'no target'
-  | 'no record';
+  | 'no file';
 
 export interface StackOutcome {
   stack: string;
   environment: string;
-  /** The record's plexus_deploy_target, where it has one. */
-  target?: string;
+  /** The `host` of the stack's file for the environment, as written. */
+  host?: string;
   outcome: DeployOutcome;
   ok: boolean;
   /** The summary line without its mark: `<stack>-<environment>: …`. */
@@ -202,24 +196,30 @@ const ANSIBLE_ENV = {
   ANSIBLE_NOCOLOR: '1',
 };
 
+/** One stack's deploy: its name, the environment's file and the `host` that names. */
+interface Leg {
+  stack: string;
+  file: string;
+  host: string;
+}
+
 export async function deploy(ctx: Context, options: DeployOptions): Promise<DeployRun> {
   const { environment } = options;
   const dir = options.dir ?? '.';
   const repo = await loadStacks(ctx, dir);
   refuseProblems(repo.problems);
   if (repo.stacks.length === 0) throw new Error(await noStack(ctx, repo.root));
-  const files = await readInventory(ctx, options.inventory);
-  const names = repo.stacks.map((s) => s.name);
-  const { legs, untargeted } = deployLegs(
-    targetsIn(selectDeployTargets(files), environment),
-    names,
-    recordsWithoutTarget(files, environment),
+  const named = repo.stacks.map((s) => ({ stack: s, file: s.environments.find((e) => e.name === environment) }));
+  refuseFiles(repo.root, named, environment);
+  const legs = named.flatMap(({ stack, file }): Leg[] =>
+    file ? [{ stack: stack.name, file: file.file, host: file.host as string }] : [],
   );
-  const everyStack = (outcomes: StackOutcome[]) => withTheRest(outcomes, untargeted, names, environment);
+  const names = repo.stacks.map((s) => s.name);
+  const everyStack = (outcomes: StackOutcome[]) => withTheRest(outcomes, names, environment);
   if (legs.length === 0) {
     const outcomes = everyStack([]);
     report(ctx, outcomes);
-    if (untargeted.length === 0) ctx.done(`no stack has a record in ${environment}: nothing was deployed`, false);
+    ctx.done(`no stack has a ${environment}.yaml: nothing was deployed`, false);
     return { environment, stacks: outcomes, ok: false };
   }
 
@@ -232,7 +232,7 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
     return commit;
   };
   const stackOf = (name: string) => repo.stacks.find((s) => s.name === name) as Stack;
-  const rendered = await Promise.all(legs.map(async (leg) => renderStack(ctx, stackOf(leg.app), commitOf)));
+  const rendered = await Promise.all(legs.map(async (leg) => renderStack(ctx, stackOf(leg.stack), commitOf)));
   const unresolved = rendered.flatMap((r) => ('unresolved' in r ? r.unresolved : []));
   if (unresolved.length > 0) throw new Error(`${unresolved.join('\n')}\nno stack was deployed`);
 
@@ -245,7 +245,7 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
   // interrupted, before or during their runs, and removes the run's
   // directory; the signal then ends plx.
   const release = onInterrupt(() => {
-    const running = legs.filter((leg) => !ran.some((o) => o.stack === leg.app));
+    const running = legs.filter((leg) => !ran.some((o) => o.stack === leg.stack));
     if (ctx.dryRun) kept();
     else rmSync(scratch, { recursive: true, force: true });
     report(ctx, everyStack([...ran, ...running.map((leg) => interrupted(leg, environment, started))]));
@@ -270,24 +270,19 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
 }
 
 /**
- * The outcomes of the runs with every other stack of the checkout: a record
- * without a target, or no record; sorted by stack.
+ * The outcomes of the runs with every other stack of the checkout, which has
+ * no file for the environment; sorted by stack.
  */
-function withTheRest(
-  ran: StackOutcome[],
-  untargeted: Untargeted[],
-  names: string[],
-  environment: string,
-): StackOutcome[] {
-  const outcomes = [...ran, ...untargeted.map((u) => noTarget(u, environment))];
+function withTheRest(ran: StackOutcome[], names: string[], environment: string): StackOutcome[] {
+  const outcomes = [...ran];
   for (const name of names)
     if (!outcomes.some((o) => o.stack === name))
       outcomes.push({
         stack: name,
         environment,
-        outcome: 'no record',
+        outcome: 'no file',
         ok: true,
-        line: `${name}-${environment}: no record in ${environment}; not deployed`,
+        line: `${name}-${environment}: no ${environment}.yaml; not deployed`,
       });
   return outcomes.sort((a, b) => a.stack.localeCompare(b.stack));
 }
@@ -295,29 +290,20 @@ function withTheRest(
 /** The summary: one line per stack. */
 function report(ctx: Context, outcomes: StackOutcome[]): void {
   for (const o of outcomes)
-    if (o.outcome === 'no record') ctx.say(`- ${o.line}`);
+    if (o.outcome === 'no file') ctx.say(`- ${o.line}`);
     else ctx.done(o.line, o.ok);
 }
 
 /** A stack whose run was under way, or had not begun, when a signal ended plx. */
-const interrupted = (leg: DeployLeg, environment: string, started: boolean): StackOutcome => ({
-  stack: leg.app,
+const interrupted = (leg: Leg, environment: string, started: boolean): StackOutcome => ({
+  stack: leg.stack,
   environment,
-  target: leg.host,
+  host: leg.host,
   outcome: 'interrupted',
   ok: false,
   line: started
-    ? `${leg.app}-${environment}: interrupted: plx was stopped while the playbook ran, which may have left the host mid-deploy`
-    : `${leg.app}-${environment}: interrupted: plx was stopped before the playbook ran; no host was reached`,
-});
-
-/** A stack whose record names no target: a failure that names the file. */
-const noTarget = ({ app: stack, files }: Untargeted, environment: string): StackOutcome => ({
-  stack,
-  environment,
-  outcome: 'no target',
-  ok: false,
-  line: `${stack}-${environment}: its record in ${files.join(' and ')} names no plexus_deploy_target`,
+    ? `${leg.stack}-${environment}: interrupted: plx was stopped while the playbook ran, which may have left the host mid-deploy`
+    : `${leg.stack}-${environment}: interrupted: plx was stopped before the playbook ran; no host was reached`,
 });
 
 /**
@@ -335,6 +321,23 @@ async function noStack(ctx: Context, root: string): Promise<string> {
   for (const path of old.sort())
     lines.push(`${path} is a compose file inside an app, which no stack is: move it to stacks/<name>/compose.yaml`);
   return lines.join('\n');
+}
+
+/**
+ * The problems of every stack's file for the environment, each under the
+ * file's path in the repo, as one refusal; the files of other environments
+ * are not asked.
+ */
+function refuseFiles(
+  root: string,
+  named: { stack: Stack; file: Environment | undefined }[],
+  environment: string,
+): void {
+  const lines = named.flatMap(({ stack, file }) =>
+    (file?.problems ?? []).map((problem) => join(relative(root, stack.dir), problem)),
+  );
+  if (lines.length > 0)
+    throw new UsageError(`${lines.join('\n')}\nno stack was deployed into ${environment}; plx doctor reports the same`);
 }
 
 /** The loader's problems, but an app no stack uses, as one refusal. */
@@ -493,59 +496,40 @@ async function checkAnsible(ctx: Context, scratch: string, version = '<the Plexu
   }
 }
 
-/** The inventory of one host, from a target ssh://<user>@<address>[:<port>], as ansible-playbook's arguments. */
-function hostArguments(target: string): string[] {
-  const match = /^(?:ssh:\/\/)?(?:([^@/]+)@)?(\[[^\]]+\]|[^:/@]+)(?::(\d+))?\/?$/.exec(target);
-  if (!match) throw new UsageError(`plexus_deploy_target ${target}: not of the form ssh://<user>@<address>[:<port>]`);
-  const [, user, address = '', port] = match;
-  return [
-    '-i',
-    `${address.replace(/^\[(.*)\]$/, '$1')},`,
-    ...(user ? ['-u', user] : []),
-    ...(port ? ['-e', `ansible_port=${port}`] : []),
-  ];
-}
-
 /** One stack's run of the playbook: its block of output, written when it ends, and what it came to. */
 async function runStack(
   ctx: Context,
   options: DeployOptions,
-  leg: DeployLeg,
+  leg: Leg,
   rendered: string,
   scratch: string,
 ): Promise<StackOutcome> {
   const { environment } = options;
-  const stack = leg.app;
+  const { stack } = leg;
   const project = `${stack}-${environment}`;
   const failed = (why: string): StackOutcome => ({
     stack,
     environment,
-    target: leg.host,
+    host: leg.host,
     outcome: 'failed',
     ok: false,
     line: `${project}: failed: ${why}`,
   });
-  let args: string[];
-  try {
-    args = hostArguments(leg.host);
-  } catch (error) {
-    return failed((error as Error).message);
-  }
   const file = join(scratch, `${project}.compose.yaml`);
   await ctx.stage(write(file, rendered));
-  args.push(
+  const args = [
     '--ssh-common-args',
     '-o StrictHostKeyChecking=accept-new',
     '-e',
     `stack_name=${stack}`,
     '-e',
-    `stack_environment=${environment}`,
+    `stack_environment_file=${leg.file}`,
     '-e',
     `stack_compose_file=${file}`,
     ...(ctx.dryRun ? ['--check', '--diff'] : []),
     ...(options.ansible ?? []),
     PLAYBOOK,
-  );
+  ];
   let output: string;
   let code = 0;
   try {
@@ -580,7 +564,7 @@ async function runStack(
         ?.trim();
     return failed(`ansible-playbook exited ${code}${why ? `: ${why}` : ''}`);
   }
-  return { stack, environment, target: leg.host, outcome: known[1], ok: known[2], line: `${project}: ${result}` };
+  return { stack, environment, host: leg.host, outcome: known[1], ok: known[2], line: `${project}: ${result}` };
 }
 
 /** A full commit hash, SHA-1 or SHA-256, in lower case. */

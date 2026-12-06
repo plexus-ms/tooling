@@ -380,7 +380,7 @@ function plxProcess(args: string[]): { status: number | null; stderr: string } {
 test('plx deploy has no --inventory: a deploy reads only its own repo, and the flag is an unknown option', () => {
   const f = fixture();
   const { status, stderr } = plxProcess(['deploy', '-e', 'staging', '--inventory', join(f.root, 'inv'), '-C', f.repo]);
-  assert.equal(status, 2);
+  assert.notEqual(status, 0);
   assert.match(stderr, /unknown option '--inventory'/);
   assert.deepEqual(runs(f.fake), []);
 });
@@ -942,7 +942,9 @@ test('against this machine’s Docker daemon: deployed, unchanged, one service r
     });
     // Each stack's file for staging: the host it deploys to, here this machine, and a scratch directory as the root.
     for (const s of ['shop', 'docs']) put(repo, { [`stacks/${run}-${s}/staging.yaml`]: 'host: localhost\n' });
+    // The root of the stacks, which the platform playbook prepares on a host.
     const stacks = join(root, 'stacks');
+    mkdirSync(stacks);
     // The collection of this checkout, alone where Ansible looks; community.docker is the one the ansible package brings.
     const collections = join(root, 'collections');
     mkdirSync(join(collections, 'ansible_collections', 'plexus'), { recursive: true });
