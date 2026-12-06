@@ -64,16 +64,6 @@ import type { Context } from './context.ts';
 /** The variables the platform and the deployer supply to a stack, which no environment file lists: the project name and the loopback port in `.env`, the tag at deploy time. */
 export const PLATFORM_VARIABLES: readonly string[] = ['COMPOSE_PROJECT_NAME', 'PLEXUS_LOOPBACK_PORT', 'PLEXUS_TAG'];
 
-/**
- * Variables no stack is given, with what to read in their place: a name under
- * `RESERVED_PREFIX` that a compose file may interpolate to no avail, since
- * compose reads an unset variable as empty.
- */
-export const UNPROVIDED_VARIABLES: Readonly<Record<string, string>> = {
-  PLEXUS_COMMIT_SHA:
-    'read the commit the image was built from as `PLEXUS_BUILD_COMMIT_HASH` and its version as `PLEXUS_SEMANTIC_VERSION`, which the image itself carries',
-};
-
 /** The prefix of the names the platform, the deployer and the pipeline bind: no environment file lists a name under it. */
 export const RESERVED_PREFIX = 'PLEXUS_';
 
@@ -254,20 +244,42 @@ async function readEnvironment(ctx: Context, dir: string, label: string): Promis
   return environment;
 }
 
-/** A variable of a string: `$NAME`, or `${NAME` with what follows it up to the brace. */
-const REFERENCE = /(\$+)(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)([^}]*)\})/g;
+/** A variable of a string: `$NAME`, or `${NAME`; what follows it is read from the text. */
+const REFERENCE = /(\$+)(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*))/g;
 
-/** Every variable of every string of the compose file, once each, with whether some reference gives it no default or alternative. */
+/** Where the brace opened just before `from` closes, nested braces counted; the end of the text where it does not. */
+function closeOf(text: string, from: number): number {
+  let depth = 1;
+  for (let i = from; i < text.length; i++) {
+    if (text[i] === '{') depth++;
+    else if (text[i] === '}' && --depth === 0) return i;
+  }
+  return text.length;
+}
+
+/**
+ * Every variable of every string of the compose file, once each, with whether
+ * some reference gives it no default or alternative. A reference inside the
+ * default or alternative of another is read, as compose reads it, and needs
+ * nothing of the environment.
+ */
 function references(compose: Compose): Map<string, { required: boolean }> {
   const found = new Map<string, { required: boolean }>();
   const note = (name: string, required: boolean) =>
     found.set(name, { required: required || (found.get(name)?.required ?? false) });
   const visit = (value: unknown): void => {
     if (typeof value === 'string') {
-      for (const [, dollars, bare, braced, rest] of value.matchAll(REFERENCE)) {
+      const defaults: number[] = [];
+      for (const { 0: whole, 1: dollars, 2: bare, 3: braced, index } of value.matchAll(REFERENCE)) {
         if ((dollars?.length ?? 0) % 2 === 0) continue;
-        if (bare !== undefined) note(bare, true);
-        else if (braced !== undefined) note(braced, !/^:?[-+]/.test(rest ?? ''));
+        const end = index + whole.length;
+        const inDefault = defaults.some((until) => index < until);
+        if (bare !== undefined) note(bare, !inDefault);
+        else if (braced !== undefined) {
+          const withDefault = /^:?[-+]/.test(value.slice(end, end + 2));
+          if (withDefault) defaults.push(closeOf(value, end));
+          note(braced, !withDefault && !inDefault);
+        }
       }
     } else if (Array.isArray(value)) value.forEach(visit);
     else if (isMapping(value)) for (const child of Object.values(value)) visit(child);
@@ -280,10 +292,20 @@ function references(compose: Compose): Map<string, { required: boolean }> {
 export const requiredVariables = (compose: Compose): string[] =>
   [...references(compose)].filter(([, { required }]) => required).map(([name]) => name);
 
-/** The variables of `UNPROVIDED_VARIABLES` a compose file interpolates, with or without a default, in any spelling. */
-export const unprovidedReferences = (compose: Compose): string[] =>
-  [...references(compose).keys()].filter((name) => Object.hasOwn(UNPROVIDED_VARIABLES, name));
+/** What the finding on a name under `RESERVED_PREFIX` that the platform does not provide tells, which is all an app may read of its image. */
+const IMAGE_KNOWS = '`PLEXUS_BUILD_COMMIT_HASH`, `PLEXUS_TURBO_BUILD_HASH`, `PLEXUS_SEMANTIC_VERSION`';
 
-/** What a compose file's reference to an unprovided variable is told, in one line. */
-export const unprovidedFinding = (variable: string): string =>
-  `compose.yaml interpolates \`${variable}\`, which the deploy provides to no stack: ${UNPROVIDED_VARIABLES[variable]}`;
+/**
+ * The findings on the names under `RESERVED_PREFIX` that a compose file
+ * interpolates, with or without a default, in any spelling, and that the
+ * platform does not provide (`PLATFORM_VARIABLES`): no environment file can
+ * list such a name, so compose would read it as empty.
+ */
+export function unprovidedFindings(compose: Compose): string[] {
+  return [...references(compose).keys()]
+    .filter((name) => name.startsWith(RESERVED_PREFIX) && !PLATFORM_VARIABLES.includes(name))
+    .map(
+      (name) =>
+        `compose.yaml interpolates \`${name}\`: a name under \`${RESERVED_PREFIX}\` is provided by the platform or not at all, and no environment file can list it; an app reads what its image carries (${IMAGE_KNOWS}) from its container's own environment, and the compose file interpolates none of them`,
+    );
+}

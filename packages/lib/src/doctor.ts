@@ -123,8 +123,7 @@ import {
   isReservedName,
   PLATFORM_VARIABLES,
   requiredVariables,
-  unprovidedFinding,
-  unprovidedReferences,
+  unprovidedFindings,
 } from './environments.ts';
 import { ExecError } from './io.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
@@ -601,18 +600,18 @@ function environmentParity(stack: StackFacts): string[] {
 /**
  * PLX-Stack/EnvironmentCoverage: every variable the compose file interpolates
  * in a value (`requiredVariables`, keys not read), but for the platform's
- * (`PLATFORM_VARIABLES`), is listed under `env` of each environment. Compose
- * fills `${…}` from `.env` alone, so a name only under `secrets` is not
- * covered. A variable no stack is given (`UNPROVIDED_VARIABLES`), in any
- * spelling, is one finding that says what to read instead, and no environment
- * could list it.
+ * (`PLATFORM_VARIABLES`) and those under the reserved prefix, is listed under
+ * `env` of each environment. Compose fills `${…}` from `.env` alone, so a name
+ * only under `secrets` is not covered. A name under the reserved prefix that
+ * the platform does not provide (`unprovidedFindings`), in any spelling, is
+ * one finding that says what to read instead, since no environment can list
+ * it.
  */
 function environmentCoverage(compose: Compose, stack: StackFacts): string[] {
-  const unprovided = unprovidedReferences(compose);
   return [
-    ...unprovided.map(unprovidedFinding),
+    ...unprovidedFindings(compose),
     ...requiredVariables(compose)
-      .filter((v) => !PLATFORM_VARIABLES.includes(v) && !unprovided.includes(v))
+      .filter((v) => !isReservedName(v))
       .flatMap((variable) =>
         readEnvironments(stack)
           .filter((e) => !e.invalid.includes('env') && !listed(e, 'env').includes(variable))

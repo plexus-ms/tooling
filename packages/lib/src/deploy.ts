@@ -27,11 +27,12 @@
 //      Docker's buildx and Docker's login to the registry (`docker buildx
 //      imagetools inspect`); where the tag is a whole unquoted value, the
 //      commit goes in double-quoted, so that YAML never reads it as a number.
-//      `$$` escapes the variable, which then stays as written. The deploy
-//      hands a container no commit and no version, so a file that
-//      interpolates a variable no stack is given (`UNPROVIDED_VARIABLES`,
-//      PLEXUS_COMMIT_SHA) refuses the run, naming what to read in its place;
-//      the host would read it as empty. The digest
+//      `$$` escapes the variable, which then stays as written. Before any
+//      registry or host is reached, a file that interpolates a name under
+//      PLEXUS_ that the platform does not provide (`unprovidedFindings`,
+//      PLEXUS_COMMIT_SHA among them) refuses the run, since the host would
+//      read it as empty and the deploy hands a container no commit and no
+//      version. The digest
 //      replaces only the value of the `image:` key of each service the loader
 //      names as running an app, so a literal pin whose reference starts the
 //      same way keeps its own; every other byte of the file stays as it is.
@@ -119,7 +120,7 @@ import { type Document, isAlias, isMap, isScalar, isSeq, parseDocument, visit } 
 import { parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
 import { write } from './effects.ts';
-import { type Environment, unprovidedFinding, unprovidedReferences } from './environments.ts';
+import { type Environment, unprovidedFindings } from './environments.ts';
 import { detailOf, ExecError, onInterrupt, render, TimeoutError } from './io.ts';
 import { APPS_DIR } from './model.ts';
 import { isFile, loadStacks, type Stack, type StackProblem } from './stacks.ts';
@@ -221,6 +222,10 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
   refuseTemplated([repo.root, ...named.flatMap(({ file }) => (file ? [file.file] : [])), tmpdir()]);
   const legs = named.flatMap(({ stack, file }): Leg[] =>
     file ? [{ stack: stack.name, file: file.file, host: file.host as string }] : [],
+  );
+  await refuseUnprovided(
+    ctx,
+    named.flatMap(({ stack, file }) => (file ? [stack] : [])),
   );
   const names = repo.stacks.map((s) => s.name);
   const everyStack = (outcomes: StackOutcome[]) => withTheRest(outcomes, names, environment);
@@ -377,6 +382,25 @@ function refuseMissingToken(root: string, named: { stack: Stack; file: Environme
     );
 }
 
+/**
+ * The compose files of the stacks to deploy, read for a name under the
+ * reserved prefix that the platform does not provide (`unprovidedFindings`),
+ * which compose would read as empty: each is refused with its words, before a
+ * registry or a host is reached.
+ */
+async function refuseUnprovided(ctx: Context, stacks: Stack[]): Promise<void> {
+  const lines = (
+    await Promise.all(
+      stacks.map(async (stack) =>
+        unprovidedFindings(parseCompose(await ctx.readFile(stack.compose), stack.compose)).map(
+          (finding) => `${stack.name}: ${finding}`,
+        ),
+      ),
+    )
+  ).flat();
+  if (lines.length > 0) throw new UsageError(`${lines.join('\n')}\nno stack was deployed`);
+}
+
 /** The loader's problems, but an app no stack uses, as one refusal. */
 function refuseProblems(problems: StackProblem[]): void {
   const blocking = problems.filter((p) => p.code !== 'unused-app');
@@ -388,9 +412,7 @@ function refuseProblems(problems: StackProblem[]): void {
 /**
  * The stack's compose file as the playbook gets it: every app's image pinned
  * by the digest its commit's tag resolves to and the tag variable set to the
- * commit; or what refuses it: a variable no stack is given that it
- * interpolates, or every image of its apps that does not resolve, each with
- * why.
+ * commit; or every image of its apps that does not resolve, each with why.
  */
 async function renderStack(
   ctx: Context,
@@ -398,13 +420,10 @@ async function renderStack(
   commitOf: () => Promise<string>,
 ): Promise<{ text: string } | { unresolved: string[] }> {
   const original = await ctx.readFile(stack.compose);
-  const parsed = parseCompose(original, stack.compose);
-  const unprovided = unprovidedReferences(parsed).map((variable) => `${stack.name}: ${unprovidedFinding(variable)}`);
-  if (unprovided.length > 0) return { unresolved: unprovided };
   const needsCommit = stack.apps.length > 0 || /(?<!\$)\$\{PLEXUS_TAG\b/.test(original);
   if (!needsCommit) return { text: original };
   const commit = await commitOf();
-  const { services } = parsed;
+  const { services } = parseCompose(original, stack.compose);
   const written = [...new Set(stack.apps.map(({ service }) => String(services[service]?.image)))];
   const pins = await Promise.all(
     written.map(async (image) => {
