@@ -121,7 +121,6 @@ import {
   type Environment,
   environmentNameProblem,
   isReservedName,
-  PLATFORM_VARIABLES,
   requiredVariables,
   unprovidedFindings,
 } from './environments.ts';
@@ -609,7 +608,10 @@ function environmentParity(stack: StackFacts): string[] {
  */
 function environmentCoverage(compose: Compose, stack: StackFacts): string[] {
   return [
-    ...unprovidedFindings(compose),
+    ...unprovidedFindings(
+      compose,
+      stack.apps.map(({ service }) => service),
+    ),
     ...requiredVariables(compose)
       .filter((v) => !isReservedName(v))
       .flatMap((variable) =>

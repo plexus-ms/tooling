@@ -766,7 +766,7 @@ for (const [how, name, value] of [
       (e: unknown) =>
         e instanceof Error &&
         e.message.includes(
-          `${name}: compose.yaml interpolates \`PLEXUS_TAG\` outside the \`image\` of a service that runs an app: the commit of a deploy reaches no container`,
+          `${name}: compose.yaml interpolates \`PLEXUS_TAG\` outside the \`image\` of a service: the commit of a deploy reaches no container`,
         ) &&
         e.message.includes("from its container's own environment") &&
         /no stack was deployed/.test(e.message),
@@ -781,7 +781,8 @@ test('PLEXUS_TAG in the image of a service that runs no app refuses the run as w
   await assert.rejects(
     plx(staging(f), f.fake),
     (e: unknown) =>
-      e instanceof Error && e.message.includes('docs: compose.yaml interpolates `PLEXUS_TAG` outside the `image`'),
+      e instanceof Error &&
+      e.message.includes('docs: compose.yaml interpolates `PLEXUS_TAG` outside the `image` of a service'),
   );
   assert.equal(existsSync(join(f.fake, 'docker.log')), false, 'no registry was read');
 });
@@ -797,33 +798,28 @@ test('an escaped $${PLEXUS_COMMIT_SHA} is no interpolation: the run goes on and 
 
 // --- what refuses a run before any host is reached ------------------------------------------------
 
-for (const [how, compose, where] of [
+for (const [how, compose] of [
   [
     'through a merge key',
     'x-base: &base\n  image: ghcr.io/acme/shop:${PLEXUS_TAG}\nservices:\n  web:\n    <<: *base\n',
-    'its image comes through the merge key `<<: *base`',
   ],
   [
     'as an alias of the whole service',
     'x-web: &web\n  image: ghcr.io/acme/shop:${PLEXUS_TAG}\nservices:\n  web: *web\n',
-    'the service is the alias `*web`',
   ],
 ])
-  test(`an app's image a service takes ${how} is not pinned by its digest, so the run is refused, naming the stack, the service and where the image comes from`, async () => {
+  test(`an app's image a service takes ${how} is refused, since PLEXUS_TAG stands outside the image of a service`, async () => {
     const f = fixture();
     put(f.repo, stack('shop', compose));
     await assert.rejects(
       plx(staging(f), f.fake),
       (e: unknown) =>
         e instanceof Error &&
-        e.message.includes(
-          `shop: the service \`web\` would run \`ghcr.io/acme/shop:${SHA}\`, not an image pinned by its digest`,
-        ) &&
-        e.message.includes(where) &&
-        e.message.includes('write the image in the service itself') &&
+        e.message.includes('shop: compose.yaml interpolates `PLEXUS_TAG` outside the `image` of a service') &&
         /no stack was deployed/.test(e.message),
     );
     assert.equal(existsSync(join(f.fake, 'ansible.log')), false, 'no playbook ran');
+    assert.equal(existsSync(join(f.fake, 'docker.log')), false, 'no registry was read');
   });
 
 test('an app image that does not resolve refuses the whole run before any host is reached, naming the image and the stack', async () => {

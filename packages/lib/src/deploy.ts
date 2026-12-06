@@ -116,7 +116,7 @@ import { rmSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { type Document, isAlias, isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
+import { type Document, isAlias, isMap, isScalar, isSeq, parseDocument } from 'yaml';
 import { parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
 import { write } from './effects.ts';
@@ -180,9 +180,7 @@ const RESULTS: [string, DeployOutcome, boolean][] = [
   ['failed: ', 'failed', false],
 ];
 
-/** The tag variable as the stack contract spells it, bare or with an error message; `$$` escapes it. */
-const TAG_VARIABLE = /(?<!\$)\$\{PLEXUS_TAG(?::\?[^}]*)?\}/g;
-/** The same at the end of an image reference, with the colon before it. */
+/** The tag variable at the end of an image reference, bare or with an error message, with the colon before it. */
 const TAG_SUFFIX = /:\$\{PLEXUS_TAG(?::\?[^}]*)?\}$/;
 
 /** Where the collection is installed from, before its version. */
@@ -392,9 +390,10 @@ async function refuseUnprovided(ctx: Context, stacks: Stack[]): Promise<void> {
   const lines = (
     await Promise.all(
       stacks.map(async (stack) =>
-        unprovidedFindings(parseCompose(await ctx.readFile(stack.compose), stack.compose)).map(
-          (finding) => `${stack.name}: ${finding}`,
-        ),
+        unprovidedFindings(
+          parseCompose(await ctx.readFile(stack.compose), stack.compose),
+          stack.apps.map(({ service }) => service),
+        ).map((finding) => `${stack.name}: ${finding}`),
       ),
     )
   ).flat();
@@ -420,8 +419,7 @@ async function renderStack(
   commitOf: () => Promise<string>,
 ): Promise<{ text: string } | { unresolved: string[] }> {
   const original = await ctx.readFile(stack.compose);
-  const needsCommit = stack.apps.length > 0 || /(?<!\$)\$\{PLEXUS_TAG\b/.test(original);
-  if (!needsCommit) return { text: original };
+  if (stack.apps.length === 0) return { text: original };
   const commit = await commitOf();
   const { services } = parseCompose(original, stack.compose);
   const written = [...new Set(stack.apps.map(({ service }) => String(services[service]?.image)))];
@@ -438,7 +436,7 @@ async function renderStack(
     .map((p) => `${p.ref}, an image of the stack ${stack.name}, does not resolve: ${p.why}`);
   if (unresolved.length > 0) return { unresolved };
   const pinnedOf = new Map(pins.map((p) => [p.image, p.pinned]));
-  const text = pinTag(pinImages(original, stack, pinnedOf), commit, stack.compose);
+  const text = pinImages(original, stack, pinnedOf);
   const unpinned = unpinnedApps(text, original, stack);
   return unpinned.length > 0 ? { unresolved: unpinned } : { text };
 }
@@ -621,30 +619,6 @@ async function runStack(
     return failed(`ansible-playbook exited ${code}${why ? `: ${why}` : ''}`);
   }
   return { stack, environment, host: leg.host, outcome: known[1], ok: known[2], line: `${project}: ${result}` };
-}
-
-/**
- * `commit` in place of every `${PLEXUS_TAG}`; a file without one is returned
- * as it is. Where the variable is a whole unquoted YAML value, the commit goes
- * in double-quoted: compose reads a commit such as `1234e56…` unquoted as a
- * number, which would show as `1.234e+59`.
- */
-function pinTag(text: string, commit: string, path: string): string {
-  if (!new RegExp(TAG_VARIABLE.source).test(text)) return text;
-  const whole = new RegExp(`^${TAG_VARIABLE.source}$`);
-  const plain: [number, number][] = [];
-  const doc = parseDocument(text);
-  if (doc.errors.length > 0) throw new UsageError(`${path} is not valid YAML: ${doc.errors[0]?.message}`);
-  visit(doc, {
-    Scalar(_key, node) {
-      if (node.type === 'PLAIN' && typeof node.value === 'string' && whole.test(node.value) && node.range)
-        plain.push([node.range[0], node.range[1]]);
-    },
-  });
-  let out = text;
-  for (const [start, end] of plain.sort((a, b) => b[0] - a[0]))
-    out = `${out.slice(0, start)}${JSON.stringify(commit)}${out.slice(end)}`;
-  return out.replace(new RegExp(TAG_VARIABLE.source, 'g'), commit);
 }
 
 // The name an app's pipeline publishes its image under (PLX-App/ImageName),

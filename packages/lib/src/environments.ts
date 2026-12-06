@@ -263,7 +263,7 @@ function closeOf(text: string, from: number): number {
  * default or alternative of another is read, as compose reads it, and needs
  * nothing of the environment.
  */
-function references(compose: Compose): Map<string, { required: boolean }> {
+function references(document: unknown): Map<string, { required: boolean }> {
   const found = new Map<string, { required: boolean }>();
   const note = (name: string, required: boolean) =>
     found.set(name, { required: required || (found.get(name)?.required ?? false) });
@@ -284,28 +284,47 @@ function references(compose: Compose): Map<string, { required: boolean }> {
     } else if (Array.isArray(value)) value.forEach(visit);
     else if (isMapping(value)) for (const child of Object.values(value)) visit(child);
   };
-  visit(compose.document);
+  visit(document);
   return found;
 }
 
 /** The variables a compose file interpolates without a default, in the order found, once each. */
 export const requiredVariables = (compose: Compose): string[] =>
-  [...references(compose)].filter(([, { required }]) => required).map(([name]) => name);
+  [...references(compose.document)].filter(([, { required }]) => required).map(([name]) => name);
 
-/** What the finding on a name under `RESERVED_PREFIX` that the platform does not provide tells, which is all an app may read of its image. */
-const IMAGE_KNOWS = '`PLEXUS_BUILD_COMMIT_HASH`, `PLEXUS_TURBO_BUILD_HASH`, `PLEXUS_SEMANTIC_VERSION`';
+/** What an app may read of its image, which no finding on a name under `RESERVED_PREFIX` leaves unsaid. */
+const IMAGE_KNOWS =
+  "an app reads what its image carries (`PLEXUS_BUILD_COMMIT_HASH`, `PLEXUS_TURBO_BUILD_HASH`, `PLEXUS_SEMANTIC_VERSION`) from its container's own environment";
+
+/** The compose document without the `image` of each service named, which is where the tag variable stands. */
+function withoutImages(document: unknown, services: string[]): unknown {
+  if (!isMapping(document) || !isMapping(document.services)) return document;
+  const kept = { ...document.services };
+  for (const name of services) {
+    const service = kept[name];
+    if (isMapping(service)) kept[name] = { ...service, image: undefined };
+  }
+  return { ...document, services: kept };
+}
 
 /**
  * The findings on the names under `RESERVED_PREFIX` that a compose file
  * interpolates, with or without a default, in any spelling, and that the
  * platform does not provide (`PLATFORM_VARIABLES`): no environment file can
- * list such a name, so compose would read it as empty.
+ * list such a name, so compose would read it as empty. The tag variable is
+ * provided for the `image` of a service that runs an app (`apps`, by service
+ * name) and nowhere else: the commit of a deploy reaches no container.
  */
-export function unprovidedFindings(compose: Compose): string[] {
-  return [...references(compose).keys()]
-    .filter((name) => name.startsWith(RESERVED_PREFIX) && !PLATFORM_VARIABLES.includes(name))
-    .map(
-      (name) =>
-        `compose.yaml interpolates \`${name}\`: a name under \`${RESERVED_PREFIX}\` is provided by the platform or not at all, and no environment file can list it; an app reads what its image carries (${IMAGE_KNOWS}) from its container's own environment, and the compose file interpolates none of them`,
-    );
+export function unprovidedFindings(compose: Compose, apps: string[]): string[] {
+  return [...references(withoutImages(compose.document, apps)).keys()].flatMap((name) => {
+    if (name === 'PLEXUS_TAG')
+      return [
+        `compose.yaml interpolates \`${name}\` outside the \`image\` of a service that runs an app: the commit of a deploy reaches no container; ${IMAGE_KNOWS}`,
+      ];
+    if (name.startsWith(RESERVED_PREFIX) && !PLATFORM_VARIABLES.includes(name))
+      return [
+        `compose.yaml interpolates \`${name}\`: a name under \`${RESERVED_PREFIX}\` is provided by the platform or not at all, and no environment file can list it; ${IMAGE_KNOWS}, and the compose file interpolates none of them`,
+      ];
+    return [];
+  });
 }
