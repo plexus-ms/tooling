@@ -92,6 +92,15 @@ test('the highest tag wins for numbers of any length, beyond what a floating-poi
   }
 });
 
+test('a full clone without its tags is not told apart, and answers 0.0.0', async () => {
+  const { root } = repo(1);
+  git(root, 'tag', '1.0.0');
+  const clone = mkdtempSync(join(tmpdir(), 'plx-commit-version-'));
+  dirs.push(clone);
+  git(clone, 'clone', '-q', '--no-tags', `file://${root}`, 'tagless');
+  assert.equal(await commitVersion(ctx, join(clone, 'tagless')), '0.0.0');
+});
+
 test('tags of another form are ignored: changeset tags, a v prefix, a pre-release, leading zeros', async () => {
   const { root } = repo(1);
   for (const tag of ['@acme/shop@3.0.0', 'shop@3.0.0', 'v3.0.0', '3.0.0-rc.1', '03.0.0', '3.0', 'latest'])
@@ -109,11 +118,14 @@ test('the version of another commit than HEAD, named as git names it', async () 
   assert.equal(await commitVersion(ctx, root, 'main'), '0.2.0');
 });
 
-test('a shallow clone, which cannot see what is reachable, is refused, and told to fetch the whole history', async () => {
+test('a shallow clone, which cannot see what is reachable, is refused, told to fetch the whole history, and told that a clone without tags answers 0.0.0', async () => {
   const { root, commits } = repo(3);
   git(root, 'tag', '0.1.0', commits[0] as string);
   const clone = mkdtempSync(join(tmpdir(), 'plx-commit-version-'));
   dirs.push(clone);
   git(clone, 'clone', '-q', '--depth', '1', `file://${root}`, 'shallow');
-  await assert.rejects(commitVersion(ctx, join(clone, 'shallow')), /shallow.*whole history/s);
+  await assert.rejects(
+    commitVersion(ctx, join(clone, 'shallow')),
+    /shallow.*whole history.*without its tags answers 0\.0\.0/s,
+  );
 });
