@@ -22,10 +22,11 @@
 //   mise run newborn          # every template
 //   KEEP=1 mise run newborn   # leave the newborns in place and say where
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { born, close, git, mise, open, pass, put, relock, sh, tryRun } from './helpers.ts';
+import { parse } from 'yaml';
+import { born, close, ENVIRONMENTS, git, mise, open, pass, put, relock, sh, tryRun } from './helpers.ts';
 
 let here = '';
 before(async () => {
@@ -71,15 +72,20 @@ function projects(dir: string, specs: Record<string, { verbs: string[]; needs?: 
     });
 }
 
+/** The workflow `name` of `dir`, parsed. */
+const workflow = (dir: string, name: string) => parse(read(dir, `.github/workflows/${name}.yml`));
+
+/** The workflows of `dir` by file name. */
+const workflows = (dir: string) => readdirSync(join(dir, '.github', 'workflows')).sort();
+
 describe('an app repo', () => {
   let dir = '';
   before(async () => {
     dir = await newborn('app');
   });
 
-  test('passes its own verbs, and its push workflow writes no tag', async () => {
+  test('passes its own verbs', async () => {
     await passesItsVerbs(dir, 'app');
-    assert.doesNotMatch(read(dir, '.github/workflows/on_push.yml'), /contents: write/);
   });
 
   test('scopes a verb to a project by name: with what it depends on, e2e with what depends on it, and refuses an unknown name', async () => {
@@ -115,6 +121,62 @@ describe('an app repo', () => {
       assert.equal(unknown.ok, false, `${verb} refuses an unknown name`);
       assert.match(unknown.output, /no app or package demo-none/, `${verb} says why`);
     }
+  });
+});
+// A repo that declares its environments: its workflows are read, and its verbs are not run, since it has no stack,
+// of which `plx doctor` asks a file for each environment.
+describe('an app repo that declares its environments', () => {
+  let dir = '';
+  before(async () => {
+    dir = await newborn('declared', { environments: ENVIRONMENTS });
+  });
+
+  test('runs on_push on the branch of each declared environment and on_commit on every other, and promotes staging from main after a green run there', () => {
+    const branches = ['env/staging', 'env/production'];
+    assert.deepEqual(workflow(dir, 'on_push').on.push, { branches });
+    assert.doesNotMatch(
+      read(dir, '.github/workflows/on_push.yml'),
+      /contents: write/,
+      'its push workflow writes no tag',
+    );
+    assert.deepEqual(workflow(dir, 'on_commit').on.push['branches-ignore'], branches);
+    assert.deepEqual(workflows(dir), [
+      'on_commit.yml',
+      'on_pr.yml',
+      'on_push.yml',
+      'plx-update.yml',
+      'promote-staging.yml',
+    ]);
+    const promotion = workflow(dir, 'promote-staging');
+    assert.deepEqual(promotion.on.workflow_run, {
+      workflows: ['on_commit', 'on_push'],
+      types: ['completed'],
+      branches: ['main'],
+    });
+    assert.equal(promotion.jobs.promote.steps.at(-1).run, 'plx -y promote staging');
+  });
+
+  test('promoting an environment from another one instead renders the same workflow, with the other two branch names', async () => {
+    const other = await newborn('promotes-from-staging', {
+      environments: '{staging: {promotes_from: main}, production: {promotes_from: staging, auto_promote: true}}',
+    });
+    assert.deepEqual(workflows(other), [
+      'on_commit.yml',
+      'on_pr.yml',
+      'on_push.yml',
+      'plx-update.yml',
+      'promote-production.yml',
+    ]);
+    assert.deepEqual(workflow(other, 'promote-production').on.workflow_run.branches, ['env/staging']);
+    assert.equal(
+      read(other, '.github/workflows/promote-production.yml'),
+      read(dir, '.github/workflows/promote-staging.yml')
+        .replaceAll('branches: [main]', 'branches: [env/staging]')
+        .replaceAll('promote-staging', 'promote-production')
+        .replaceAll('promote staging', 'promote production')
+        .replaceAll('env/staging to the head of main', 'env/production to the head of env/staging')
+        .replaceAll('on main, the branch staging promotes from', 'on env/staging, the branch production promotes from'),
+    );
   });
 });
 

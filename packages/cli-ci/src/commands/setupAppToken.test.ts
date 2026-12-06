@@ -1,5 +1,6 @@
 // plx-ci setup in a job that pushes to its own repo as the tenant's GitHub App: the job that commits the changeset a
-// bump owes (`changeset`) and the job that takes a version (`update`). The App's token is minted for the job's repo
+// bump owes (`changeset`), the job that takes a version (`update`) and the one that promotes an environment
+// (`promote`), whose push of the environment's branch must start the pipeline there. The App's token is minted for the job's repo
 // with the permissions the job needs, from the App's credentials on the forge, or without them from the vault.
 import assert from 'node:assert/strict';
 import { createVerify, generateKeyPairSync } from 'node:crypto';
@@ -38,6 +39,8 @@ const masksFirst = (log: string): string[] => {
 for (const [job, permissions] of [
   ['changeset', { contents: 'write' }],
   ['update', { contents: 'write', pull_requests: 'write', workflows: 'write' }],
+  // A fast-forward that brings a changed workflow file onto the environment's branch needs workflows.
+  ['promote', { contents: 'write', workflows: 'write' }],
 ] as const) {
   test(`${job === 'update' ? 'an' : 'a'} ${job} job is handed a token of the tenant’s App for its own repo, with ${Object.keys(permissions).join(', ')} write, from the forge’s credentials`, () => {
     const run = runJob([job], { env: FORGE_APP });
@@ -146,7 +149,7 @@ test('a job on a runner without op installs it to read the App’s credentials f
   );
 });
 
-for (const job of ['changeset', 'update'] as const)
+for (const job of ['changeset', 'update', 'promote'] as const)
   test(`${job}: a job with neither the forge’s credentials nor the vault’s fails in one line that names both ways, and reads nothing`, () => {
     const run = runJob([job], { vault: VAULT });
     assert.equal(run.status, 1, run.log);

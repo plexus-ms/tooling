@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { readTree, render } from '@plexus-ms/cli-template';
 import { Context } from './context.ts';
 import {
   declarationRefusal,
@@ -8,7 +10,11 @@ import {
   environmentBranch,
   environmentOfBranch,
   readDeclaredEnvironments,
+  templateAnswers,
 } from './declaredEnvironments.ts';
+import { templatesRoot } from './templatesRoot.ts';
+import { VARIABLES_FILE, variablesText } from './templateVersion.ts';
+import { CURRENT } from './testing/before.ts';
 import { fakeIo, type Tree } from './testing/fakeIo.ts';
 
 const TWO = {
@@ -165,4 +171,41 @@ test('a refusal says the repo declares no environment and where one is declared,
   const invalid = declarationRefusal(declareEnvironments({ staging: { promotes_from: 'main' }, b: {} }));
   assert.equal(invalid, 'the `environments` of the root marker are invalid: `b` has no `promotes_from`');
   assert.doesNotMatch(String(invalid), /env\//);
+});
+
+test('a render is given the declaration as declared_environments: each environment with its branch, its source and whether it promotes itself, in the order written', () => {
+  const answers = { tenant: 'acme', environments: TWO };
+  assert.deepEqual(templateAnswers(answers), {
+    ...answers,
+    declared_environments: [
+      { name: 'staging', branch: 'env/staging', source: 'main', auto_promote: true },
+      { name: 'production', branch: 'env/production', source: 'env/staging', auto_promote: false },
+    ],
+  });
+});
+
+test('no declaration, an empty one and an invalid one give a render no environment', () => {
+  for (const environments of [undefined, null, {}, { staging: { promotes_from: 'nowhere' } }, 'staging'])
+    assert.deepEqual(templateAnswers({ environments }).declared_environments, [], JSON.stringify(environments));
+});
+
+test('declared_environments is computed and never answered: a given value is replaced', () => {
+  assert.deepEqual(templateAnswers({ declared_environments: [{ name: 'qa' }] }).declared_environments, []);
+});
+
+test('the templates given the answers alone, as the plx of an earlier version renders a version it takes, render as a repo that declares no environment', async () => {
+  for (const [names, answers] of [
+    [['repo-turbo', 'updates'], { tenant: 'acme', environments: TWO }],
+    [['repo-operations', 'updates'], { tenant: 'acme', environments: TWO }],
+    [['stack'], { tenant: 'acme', profile: 'stateless' }],
+  ] as const) {
+    const variables = { bytes: Buffer.from(variablesText(CURRENT)), mode: 0o100644 };
+    const trees = await Promise.all(
+      names.map(async (name) => new Map(await readTree(join(templatesRoot(), name))).set(VARIABLES_FILE, variables)),
+    );
+    const result = render(trees, { ...answers });
+    assert.deepEqual(result.errors, [], names.join(' '));
+    for (const path of result.files.keys())
+      assert.doesNotMatch(path, /on_push|deploy\.yml|promote-|staging|production/, `${names.join(' ')}: ${path}`);
+  }
 });

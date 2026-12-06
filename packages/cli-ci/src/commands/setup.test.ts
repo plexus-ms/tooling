@@ -480,6 +480,43 @@ for (const job of ['repo', 'deploy'] as const) {
   });
 }
 
+// The job deploy is refused off an environment's branch in whatever workflow mounts it: an operations repo's is
+// `deploy`, and a person can start it by hand on any branch or tag.
+for (const workflow of ['deploy', 'on_push', 'anything']) {
+  for (const [ref, type] of [
+    ['main', 'branch'],
+    ['feature-x', 'branch'],
+    ['env/preview', 'branch'],
+    ['env/staging', 'tag'],
+  ] as const)
+    test(`a deploy job of ${workflow} on the ${type} ${ref} fails in one line before anything is read`, () => {
+      const run = runJob(['deploy'], {
+        env: { ...CONNECT, ...DEPLOY_KEY, ...RUN(workflow, ref, 'workflow_dispatch', type) },
+        vault: VAULT,
+        marker: DECLARES,
+      });
+      assert.equal(run.status, 1, run.log);
+      assert.deepEqual(run.calls, []);
+      assert.match(
+        run.log,
+        new RegExp(
+          `${workflow} on ${type === 'tag' ? 'tag ' : ''}${ref.replace('/', '\\/')} deploys nowhere: this repo deploys from env/staging and env/production`,
+        ),
+      );
+      assert.equal(run.log.trim().split('\n').length, 1, run.log);
+    });
+  test(`a deploy job of ${workflow} on a declared environment's branch is not refused`, () => {
+    for (const event of ['push', 'workflow_dispatch']) {
+      const run = runJob(['deploy'], {
+        env: { ...CONNECT, ...DEPLOY_KEY, ...RUN(workflow, 'env/production', event) },
+        vault: VAULT,
+        marker: DECLARES,
+      });
+      assert.equal(run.status, 0, run.log);
+    }
+  });
+}
+
 test('a branch named like a property of every object deploys nowhere either', () => {
   const run = runJob(['repo'], {
     env: { ...CONNECT, ...RUN('on_push', 'constructor') },

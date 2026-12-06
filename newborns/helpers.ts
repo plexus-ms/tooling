@@ -408,11 +408,11 @@ export async function born(
 }
 
 /**
- * The `stack` template writes `production.yaml` and `staging.yaml` by name while the repo declares no environment,
- * so a newborn with a stack fails `PLX-Stack/FileNamesDeclared`: the repos that must pass the doctor declare the
- * two names. The stack template is to render the files from the declaration, which removes this.
+ * The environments of a newborn that deploys, as `plx new -a` gives them: staging, which promotes itself from main,
+ * and production, promoted by hand from staging. Its stacks are born with a file for each.
  */
-export const STACK_FILE_ENVIRONMENTS = '{staging: {promotes_from: main}, production: {promotes_from: staging}}';
+export const ENVIRONMENTS =
+  '{staging: {promotes_from: main, auto_promote: true}, production: {promotes_from: staging}}';
 
 /**
  * The stacks of a newborn app repo, each created by `plx new` from the template `stack` with its profile and the

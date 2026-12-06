@@ -16,7 +16,6 @@ const render = (answers: Record<string, unknown> = {}) => renderBundled(['repo-t
 
 const COMMON = [
   '.github/workflows/on_pr.yml',
-  '.github/workflows/on_push.yml',
   '.gitignore',
   'PLEXUS.md',
   'biome.json',
@@ -29,16 +28,21 @@ const COMMON = [
   'turbow',
 ];
 
-test('an app repo is rendered with its apps directory and its commit workflows', async () => {
+test('an app repo is rendered with its apps directory and its commit workflows, and on_push once it declares an environment', async () => {
   const result = await render();
   assert.deepEqual(result.errors, []);
   assert.deepEqual(pathsOf(result), [...COMMON, '.github/workflows/on_commit.yml', 'apps/.gitkeep'].sort());
+  const declared = await render({ environments: { live: { promotes_from: 'main' } } });
+  assert.deepEqual(
+    pathsOf(declared),
+    [...COMMON, '.github/workflows/on_commit.yml', '.github/workflows/on_push.yml', 'apps/.gitkeep'].sort(),
+  );
 });
 
 test('a package repo has changesets instead of apps and the commit workflows', async () => {
   const result = await render({ publishes_packages: true });
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(pathsOf(result), [...COMMON, '.changeset/config.json'].sort());
+  assert.deepEqual(pathsOf(result), [...COMMON, '.changeset/config.json', '.github/workflows/on_push.yml'].sort());
 });
 
 test('no repo, in any shape, holds a housekeeping workflow or anything of the registry pair and its question', async () => {

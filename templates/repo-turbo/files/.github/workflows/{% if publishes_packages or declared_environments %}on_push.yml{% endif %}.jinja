@@ -65,12 +65,12 @@ jobs:
 {% endraw %}{% else %}{% raw %}name: on_push
 
 # Generated from templates/repo-turbo of @plexus-ms/cli: edit the template, never this file.
-# On a push to main or develop: the job repo runs test, build, e2e and publish, then the job deploy deploys every stack.
+# On a push to the branch of an environment the repo declares, and on no other, or started by hand on one: the job repo runs test, build, e2e and publish, then the job deploy deploys every stack to the environment of the branch.
 
 on:
   # No paths filter: a branch created at a known commit pushes no files and would start nothing.
   push:
-    branches: [main, develop]
+    branches: [{% endraw %}{{ declared_environments | map(attribute='branch') | join(', ') }}{% raw %}]
   workflow_dispatch:
 
 permissions:
@@ -86,7 +86,10 @@ jobs:
       contents: read
       packages: write
     steps:
+      # The whole history with its tags, from which the images' version is told.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           cache: ${{ runner.environment == 'github-hosted' }}

@@ -30,7 +30,7 @@ import { createServer, type Server } from 'node:http';
 import { basename, dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { parse } from 'yaml';
-import { close, git, open, sh, tryRun } from './helpers.ts';
+import { close, ENVIRONMENTS, git, open, sh, tryRun } from './helpers.ts';
 import { startRegistry } from './registry.ts';
 
 const RELEASED = '0.134.1';
@@ -181,29 +181,24 @@ async function repoAt(
   kind: 'app' | 'package' | 'operations',
   answers: string[] = [],
 ): Promise<string> {
-  const [branch, templates] =
-    kind === 'operations'
-      ? ['main', ['repo-operations', 'updates']]
-      : [kind === 'app' ? 'develop' : 'main', ['repo-turbo', 'updates']];
+  // A released plx lands an app repo's update on develop, the branch it was born on; a plx of this checkout lands
+  // every repo's on its default branch, main.
+  const branch = kind === 'app' && (version === RELEASED || version === STACKED) ? 'develop' : 'main';
+  const templates = kind === 'operations' ? ['repo-operations', 'updates'] : ['repo-turbo', 'updates'];
   if (kind === 'package') answers = ['-a', 'publishes_packages=true', ...answers];
   made += 1;
   const name = `${kind}-${version}-${made}`;
   const dir = join(here, 'repos', name);
   const origin = join(here, 'origins', `${name}.git`);
-  await sh(
-    'node',
-    [plxOf(version), 'new', dir, ...(templates as string[]), '-a', 'tenant=acme', ...answers],
-    here,
-    env,
-  );
+  await sh('node', [plxOf(version), 'new', dir, ...templates, '-a', 'tenant=acme', ...answers], here, env);
   // The forge's default branch is the branch the repo is on, as a forge makes it when a first push creates one.
-  await sh('git', ['init', '--bare', '--quiet', '--initial-branch', branch as string, origin], here, env);
-  await sh('git', ['checkout', '-q', '-B', branch as string], dir, env);
+  await sh('git', ['init', '--bare', '--quiet', '--initial-branch', branch, origin], here, env);
+  await sh('git', ['checkout', '-q', '-B', branch], dir, env);
   await sh('git', ['remote', 'add', 'origin', origin], dir, env);
   await git(dir, 'add', '-A');
   const committed = await git(dir, 'commit', '-q', '-m', `born at ${version}`);
   if (!committed.ok) throw new Error(committed.output);
-  await sh('git', ['push', '-q', 'origin', branch as string], dir, env);
+  await sh('git', ['push', '-q', 'origin', branch], dir, env);
   return dir;
 }
 
@@ -218,6 +213,8 @@ async function take(by: string, repo: string, to: string) {
   return {
     ...ran,
     read: (path: string) => execFileSync('git', ['show', `plexus/${to}:${path}`], { cwd: origin, encoding: 'utf8' }),
+    /** Whether the branch holds a file at `path`. */
+    has: (path: string) => spawnSync('git', ['cat-file', '-e', `plexus/${to}:${path}`], { cwd: origin }).status === 0,
     /** The lines of the files of the branch that hold `text`. */
     lines: (text: string) =>
       spawnSync('git', ['grep', '-n', '-F', text, `plexus/${to}`], { cwd: origin, encoding: 'utf8' })
@@ -227,8 +224,12 @@ async function take(by: string, repo: string, to: string) {
 }
 
 for (const kind of ['app', 'operations'] as const) {
-  /** The repo names `version` in its marker and pins plx at it, and no line of it holds `from`. */
-  const moved = (taken: Awaited<ReturnType<typeof take>>, version: string, from: string) => {
+  /**
+   * The repo names `version` in its marker and pins plx at it, and no line of it holds `from`. The workflow that
+   * deploys is rendered from the declared environments, which the plx of a version before them cannot compute: a
+   * repo that declares none, or is taken by such a plx, has none after the update (`deploys` false).
+   */
+  const moved = (taken: Awaited<ReturnType<typeof take>>, version: string, from: string, deploys: boolean) => {
     assert.ok(taken.ok, `${taken.output}\ngh was asked:\n${readFileSync(join(here, 'gh.log'), 'utf8')}`);
     assert.match(taken.read('PLEXUS.md'), new RegExp(`^version: ${version.replaceAll('.', '\\.')}$`, 'm'));
     assert.match(
@@ -236,28 +237,31 @@ for (const kind of ['app', 'operations'] as const) {
       new RegExp(`"npm:@plexus-ms/cli" = \\{ version = "${version.replaceAll('.', '\\.')}"`),
     );
     assert.deepEqual(taken.lines(from), [], `no line still names ${from}`);
-    // The job deploy of an app repo names the version itself, so the version moves it: the branch has the file at
-    // the new version, and nothing of the three-way merge is left in it.
-    if (kind === 'app') {
-      const push = taken.read('.github/workflows/on_push.yml');
+    const workflow = kind === 'app' ? '.github/workflows/on_push.yml' : '.github/workflows/deploy.yml';
+    assert.equal(taken.has(workflow), deploys, workflow);
+    // The job deploy names the version itself, so the version moves it: the branch has the file at the new version,
+    // and nothing of the three-way merge is left in it.
+    if (deploys) {
+      const text = taken.read(workflow);
       assert.match(
-        push,
+        text,
         new RegExp(`npm:@plexus-ms/cli\\[allow_low_downloads=true\\]@${version.replaceAll('.', '\\.')}`),
       );
-      assert.doesNotMatch(push, /^(<<<<<<<|=======|>>>>>>>)/m);
+      assert.doesNotMatch(text, /^(<<<<<<<|=======|>>>>>>>)/m);
     }
   };
 
   test(`${kind}: the released plx ${RELEASED} takes ${FIRST}, whose templates it can give no variable`, async () => {
-    moved(await take(RELEASED, await repoAt(RELEASED, kind), FIRST), FIRST, RELEASED);
+    moved(await take(RELEASED, await repoAt(RELEASED, kind), FIRST), FIRST, RELEASED, false);
   });
 
   test(`${kind}: the plx of ${FIRST} takes the repo the released plx made, its old side fetched from the registry`, async () => {
-    moved(await take(FIRST, await repoAt(RELEASED, kind), FIRST), FIRST, RELEASED);
+    moved(await take(FIRST, await repoAt(RELEASED, kind), FIRST), FIRST, RELEASED, false);
   });
 
   test(`${kind}: the plx of ${FIRST} takes ${SECOND}, both sides after the change`, async () => {
-    moved(await take(FIRST, await repoAt(FIRST, kind), SECOND), SECOND, FIRST);
+    const repo = await repoAt(FIRST, kind, ['-a', `environments=${ENVIRONMENTS}`]);
+    moved(await take(FIRST, repo, SECOND), SECOND, FIRST, true);
   });
 }
 
@@ -321,6 +325,34 @@ test(`operations: a stack of ${STACKED} gets no environment file from the update
   assert.deepEqual(files, ['stacks/docs/PLEXUS.md', 'stacks/docs/compose.yaml', 'stacks/docs/production.yaml']);
   assert.equal(taken.read('stacks/docs/production.yaml'), written);
   assert.doesNotMatch(taken.output, /staging\.yaml/);
+});
+
+test(`app: a repo of ${STACKED}, deploying from main and develop, takes ${NEXT} by its own plx: it deploys nothing until it declares its environments, which plx apply then renders`, async () => {
+  const repo = await repoAt(STACKED, 'app');
+  const before = readFileSync(join(repo, '.github', 'workflows', 'on_push.yml'), 'utf8');
+  assert.match(before, /branches: \[main, develop\]/);
+  const taken = await take(STACKED, repo, NEXT);
+  assert.ok(taken.ok, taken.output);
+  // The plx of the version the repo is on computes no declaration: on_push goes, and on_commit runs on every branch.
+  assert.equal(taken.has('.github/workflows/on_push.yml'), false);
+  assert.match(taken.read('.github/workflows/on_commit.yml'), /^ {4}branches: \['\*\*'\]$/m);
+  // On the version, whose update wrote the question's default into the marker, the person declares the environments
+  // there and applies them.
+  await sh('git', ['fetch', '-q', 'origin', `plexus/${NEXT}`], repo, env);
+  await sh('git', ['checkout', '-q', '-B', 'declared', 'FETCH_HEAD'], repo, env);
+  const marker = join(repo, 'PLEXUS.md');
+  const text = readFileSync(marker, 'utf8');
+  assert.match(text, /^environments: \{\}$/m);
+  writeFileSync(marker, text.replace(/^environments: \{\}\n/m, DECLARATION));
+  const applied = await tryRun('node', [plxOf(NEXT), '-y', 'apply'], repo, env);
+  assert.ok(applied.ok, applied.output);
+  const workflows = join(repo, '.github', 'workflows');
+  assert.match(readFileSync(join(workflows, 'on_push.yml'), 'utf8'), /branches: \[env\/staging, env\/production\]/);
+  assert.match(
+    readFileSync(join(workflows, 'on_commit.yml'), 'utf8'),
+    /branches-ignore: \[env\/staging, env\/production\]/,
+  );
+  assert.match(readFileSync(join(workflows, 'promote-staging.yml'), 'utf8'), /plx -y promote staging/);
 });
 
 /** The repo's group `ci`, as 0.134.1 renders it empty; with `host` listed in it, the tenant's own edit, committed and pushed. */
@@ -629,7 +661,7 @@ async function updateJob(
 }
 
 for (const [kind, branch] of [
-  ['app', 'develop'],
+  ['app', 'main'],
   ['package', 'main'],
   ['operations', 'main'],
 ] as const) {
@@ -685,7 +717,7 @@ for (const [kind, branch] of [
 
 test('app: a repo with neither the App’s credentials on the forge nor a vault fails the setup in one line that names both ways, and runs no update', async () => {
   const repo = await repoAt(FIRST, 'app');
-  const run = await updateJob(FIRST, repo, 'develop', 'schedule', { credentials: false });
+  const run = await updateJob(FIRST, repo, 'main', 'schedule', { credentials: false });
   assert.ok(run.failed);
   assert.deepEqual(
     run.done.map((d) => d.step),

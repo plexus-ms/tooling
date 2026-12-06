@@ -44,7 +44,9 @@ export {
   ENVIRONMENTS_KEY,
   environmentBranch,
   environmentOfBranch,
+  environmentRefusal,
   readDeclaredEnvironments,
+  templateAnswers,
 } from './declaredEnvironments.ts';
 export {
   type DeployOptions,

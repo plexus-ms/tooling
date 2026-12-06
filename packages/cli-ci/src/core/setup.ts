@@ -19,19 +19,23 @@ import { ghOf } from './gh.ts';
 import { opOf } from './op.ts';
 import { mask, type Vault, vaultAccess, vaultOf, withoutSecrets } from './vault.ts';
 
-export const JOBS = ['repo', 'deploy', 'changeset', 'update'] as const;
+export const JOBS = ['repo', 'deploy', 'changeset', 'update', 'promote'] as const;
 export type Job = (typeof JOBS)[number];
 
 /**
  * The jobs that push to their own repo as the tenant's GitHub App, and the
  * permissions of the App's token each is handed: the changeset job commits to
- * the update bot's branch, and the update job pushes a branch that may change
- * a workflow file and opens its pull request. Named as GitHub's API names them
- * (GitHub's docs, "Create an installation access token for an app").
+ * the update bot's branch, the update job pushes a branch that may change
+ * a workflow file and opens its pull request, and the promote job
+ * fast-forwards an environment's branch, which may bring a changed workflow
+ * file onto it (commands/setup.ts says why that asks for workflows write).
+ * Named as GitHub's API names them (GitHub's docs, "Create an installation
+ * access token for an app").
  */
 const PUSHES: Partial<Record<Job, Record<string, string>>> = {
   changeset: { contents: 'write' },
   update: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+  promote: { contents: 'write', workflows: 'write' },
 };
 
 /**
@@ -72,19 +76,22 @@ const NETBIRD_VERSION = '0.82.0';
 const cacheHostOf = (env: NodeJS.ProcessEnv): string | undefined => env.PLX_TURBO_CACHE_HOST?.trim() || undefined;
 
 /**
- * A run of the workflow on_push, which a person can start on any branch, on a
- * branch that deploys nowhere would build and push images and only then fail
- * in the deploy: it fails here, before anything is read, built or pushed. The
- * workflow is told by its name, which the forge hands every step.
+ * A run on a branch that deploys nowhere, or on a tag, as a run started by
+ * hand can be, fails here, before anything is read, built or pushed: a deploy
+ * job in whatever workflow mounts it, and a repo job publishing images in the
+ * workflow on_push, which would build and push them and only then fail in the
+ * deploy. The workflow is told by its name, which the forge hands every step;
+ * a step that names none runs in no workflow and is not refused.
  */
-async function refuseOnPushWithoutEnvironment(ctx: Context, env: NodeJS.ProcessEnv): Promise<void> {
-  if (env.GITHUB_WORKFLOW !== 'on_push') return;
+async function refuseOffEnvironment(ctx: Context, env: NodeJS.ProcessEnv, deploys: boolean): Promise<void> {
+  const workflow = env.GITHUB_WORKFLOW;
+  if (!workflow || (!deploys && workflow !== 'on_push')) return;
   const ref = env.GITHUB_REF_NAME ?? '';
   const tag = env.GITHUB_REF_TYPE === 'tag';
   const declared = await readDeclaredEnvironments(ctx, '.');
   if (!tag && environmentOf(declared, env.GITHUB_EVENT_NAME ?? '', ref)) return;
   throw new Error(
-    `on_push on ${tag ? 'tag ' : ''}${ref} deploys nowhere: ${declarationRefusal(declared) ?? `this repo deploys from ${describeBranches(declared, 'and')}; run on_push there`}`,
+    `${workflow} on ${tag ? 'tag ' : ''}${ref} deploys nowhere: ${declarationRefusal(declared) ?? `this repo deploys from ${describeBranches(declared, 'and')}; run ${workflow} there`}`,
   );
 }
 
@@ -146,7 +153,7 @@ async function vaultFor(
 export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   // The job repo of an app repo, whose publish pushes the apps' images.
   const images = options.job === 'repo' && (options.publishes ?? 'images') === 'images';
-  if (images || options.job === 'deploy') await refuseOnPushWithoutEnvironment(ctx, env);
+  if (images || options.job === 'deploy') await refuseOffEnvironment(ctx, env, options.job === 'deploy');
   const repository = need('GITHUB_REPOSITORY', env);
   const owner = ownerOf(repository);
   const repo = repository.split('/')[1] ?? repository;

@@ -22,7 +22,11 @@
 //      question of the app's templates that the root answers, which would
 //      stand in two markers. Every template that cannot be read is reported
 //      together, and that stops the run; only when all are read are the
-//      render errors, all of them, reported together.
+//      render errors, all of them, reported together. The render is given
+//      the declaration of the environments as every render is
+//      (`templateAnswers`, declaredEnvironments.ts), computed from the
+//      answers a first render resolved, since `-a` gives a structured
+//      answer as text that the engine casts.
 //   4. Write the tree, then the marker's frontmatter into the file the render
 //      produced (`PLEXUS.md`; a render without one is refused, as the marker
 //      is where the answers go). The frontmatter is `version`, for a repo
@@ -51,6 +55,7 @@ import type { Answers, Manifest } from '@plexus-ms/cli-template';
 import { versionRefusal } from './apply.ts';
 import { readTemplate } from './bundled.ts';
 import type { Context } from './context.ts';
+import { templateAnswers } from './declaredEnvironments.ts';
 import { describe, run } from './effects.ts';
 import { engine } from './engine.ts';
 import { MARKER_FILE, type MarkerConfig, parseMarkerConfig, setMarkerKeys } from './marker.ts';
@@ -173,7 +178,12 @@ export async function newSite(ctx: Context, options: NewOptions): Promise<Create
       unreadable.push((error as Error).message);
     }
   if (unreadable.length > 0) throw new Error(unreadable.join('\n'));
-  const result = render(trees, { ...inherited, ...options.answers });
+  // The declaration a render is given is computed from the answers as the templates resolve them, which a first render
+  // casts: `-a` gives a structured answer as text.
+  const answers = { ...inherited, ...options.answers };
+  const resolved = render(trees, templateAnswers(answers));
+  const result =
+    resolved.errors.length > 0 ? resolved : render(trees, templateAnswers({ ...answers, ...resolved.answers }));
   if (result.errors.length > 0) throw new Error(result.errors.map((e) => describeError(dir, e)).join('\n'));
   const own = Object.keys(result.answers).filter((key) => inherited && Object.hasOwn(inherited, key));
   if (own.length > 0)

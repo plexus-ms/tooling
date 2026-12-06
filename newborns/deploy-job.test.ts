@@ -36,7 +36,7 @@ import { createServer, type Server } from 'node:http';
 import { basename, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { parse } from 'yaml';
-import { born, builtVersion, close, git, open, put, type Ran, sh, tryRun } from './helpers.ts';
+import { born, builtVersion, close, ENVIRONMENTS, git, open, put, type Ran, sh, tryRun } from './helpers.ts';
 
 /** The variable the repo's [env] sets: what the job deploy must not export. */
 const VARIABLE = 'PLX_DEPLOY_JOB_PROBE';
@@ -68,7 +68,11 @@ let slotContainer = '';
 
 before(async () => {
   here = await open('deploy-job');
-  repo = await born(join(here, 'web'), ['repo-turbo'], { tenant: 'acme', ci_strategy: 'byom' });
+  repo = await born(join(here, 'web'), ['repo-turbo'], {
+    tenant: 'acme',
+    ci_strategy: 'byom',
+    environments: ENVIRONMENTS,
+  });
   // A project for [monorepo].config_roots to match, as the apps of a real repo are: the job repo's step installs by them.
   put(repo, { 'packages/probe/package.json': { name: '@acme/probe', private: true } });
   const workflow = parse(readFileSync(join(repo, '.github', 'workflows', 'on_push.yml'), 'utf8'));
@@ -199,7 +203,7 @@ function actionEnv(dir: string, temp: string, inputs: Record<string, unknown>): 
     GITHUB_OUTPUT: files.output as string,
     GITHUB_STATE: files.state as string,
     GITHUB_REPOSITORY: 'acme/web',
-    GITHUB_REF: 'refs/heads/develop',
+    GITHUB_REF: 'refs/heads/env/staging',
     GITHUB_SHA: '0'.repeat(40),
   };
 }

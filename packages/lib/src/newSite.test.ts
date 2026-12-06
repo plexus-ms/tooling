@@ -322,23 +322,16 @@ test('a directory inside a repo whose root has no marker is a new repo of its ow
 const bundled = createRequire(import.meta.url)('../package.json') as { version: string };
 
 /**
- * The `stack` template writes `production.yaml` and `staging.yaml` by name while the repo declares no environment,
- * so a newborn with a stack fails `PLX-Stack/FileNamesDeclared`: the repos that must pass the doctor declare the
- * two names. The stack template is to render the files from the declaration, which removes this.
- */
-const FILE_ENVIRONMENTS = { staging: { promotes_from: 'main' }, production: { promotes_from: 'staging' } };
-
-/**
  * A newborn of repo-turbo with updates beside it, named `shop`, its birth faked and git made by hand: the app finds its
- * repo by git. It declares the two environments of the stack template's files, unless `declared` is false.
+ * repo by git. It declares no environment.
  */
-async function bornTurbo(declared = true) {
+async function bornTurbo() {
   const target = scratch.fresh('turbo');
   const { ctx, ran } = recording();
   const created = await newSite(ctx, {
     dir: target,
     templates: ['repo-turbo', 'updates'],
-    answers: { tenant: 'acme', repo: 'shop', ...(declared ? { environments: FILE_ENVIRONMENTS } : {}) },
+    answers: { tenant: 'acme', repo: 'shop' },
     plxVersion: bundled.version,
     root: templatesRoot(),
   });
@@ -367,13 +360,13 @@ async function doctorOf(target: string): Promise<{ findings: string[]; units: nu
   }
 }
 
-test('a repo from repo-turbo with updates beside it, an app from app-nextjs and a stack from stack in it: the trees and the markers, and the newborn repo that declares the stack files’ two environments passes the doctor', async () => {
+test('a repo from repo-turbo with updates beside it, an app from app-nextjs and a stack from stack in it: the trees and the markers, and the newborn repo that declares no environment passes the doctor', async () => {
   const { target, ran, created: repo } = await bornTurbo();
   assert.equal(repo.kind, 'repo');
+  // Without an environment nothing deploys, so there is no workflow of the environments' branches.
   assert.deepEqual(repo.files, [
     '.github/workflows/on_commit.yml',
     '.github/workflows/on_pr.yml',
-    '.github/workflows/on_push.yml',
     '.github/workflows/plx-update.yml',
     '.gitignore',
     'PLEXUS.md',
@@ -429,7 +422,7 @@ test('a repo from repo-turbo with updates beside it, an app from app-nextjs and 
   ]);
 
   const stack = await nested(join(target, 'stack'), ['stack'], { apps: 'web' });
-  assert.deepEqual(stack.files, ['PLEXUS.md', 'compose.yaml', 'production.yaml', 'staging.yaml']);
+  assert.deepEqual(stack.files, ['PLEXUS.md', 'compose.yaml']);
   assert.match(text(target, 'stack/PLEXUS.md'), /^---\ntemplates: \[stack\]\nprofile: stateless\n---\n\n/);
   assert.match(
     text(target, 'stack/compose.yaml'),
@@ -441,7 +434,7 @@ test('a repo from repo-turbo with updates beside it, an app from app-nextjs and 
   assert.equal(report.units, 3);
 });
 
-test('a repo born with environments holds the declaration in its marker, read back as given, and with a file for each it passes the doctor', async () => {
+test('a repo born with environments holds the declaration in its marker, read back as given; its stack is born with a file for each, and it passes the doctor', async () => {
   const environments = {
     staging: { promotes_from: 'main', auto_promote: true },
     production: { promotes_from: 'staging' },
@@ -465,28 +458,42 @@ test('a repo born with environments holds the declaration in its marker, read ba
       ['env/production', 'env/staging', false],
     ],
   );
+  // Nothing computed from the declaration is written into the marker: it is computed again for every render.
+  assert.doesNotMatch(text(target, 'PLEXUS.md'), /declared_environments/);
+  // The workflows follow the declaration: on_push on both branches, a promotion for the one that promotes itself.
+  assert.match(text(target, '.github/workflows/on_push.yml'), /branches: \[env\/staging, env\/production\]/);
+  assert.match(text(target, '.github/workflows/promote-staging.yml'), /branches: \[main\]/);
+  assert.equal(existsSync(join(target, '.github/workflows/promote-production.yml')), false);
   await nested(join(target, 'apps', 'web'), ['app-nextjs'], { name: 'web' });
-  await nested(join(target, 'stack'), ['stack'], { apps: 'web' });
-  const file = (host: string, hostname: string) => `host: ${host}\nhostname: ${hostname}\n`;
-  write(target, {
-    'stack/staging.yaml': file('192.0.2.1', 'staging.shop.example.com'),
-    'stack/production.yaml': file('192.0.2.2', 'shop.example.com'),
-  });
+  const stack = await nested(join(target, 'stack'), ['stack'], { apps: 'web' });
+  assert.deepEqual(stack.files, ['PLEXUS.md', 'compose.yaml', 'production.yaml', 'staging.yaml']);
+  assert.doesNotMatch(text(target, 'stack/PLEXUS.md'), /declared_environments/);
   assert.deepEqual((await doctorOf(target)).findings, []);
   // Without a file for one of them, or with a file for one that is not declared, it fails.
-  write(target, { 'stack/qa.yaml': file('192.0.2.3', 'qa.shop.example.com') });
+  write(target, { 'stack/qa.yaml': 'host: 192.0.2.3\nhostname: qa.shop.example.com\n' });
   assert.deepEqual((await doctorOf(target)).findings.length, 1);
 });
 
-test('a newborn repo with a stack and no declaration fails the doctor for both files the stack template writes', async () => {
-  const { target } = await bornTurbo(false);
+test('a declaration given as text, as `plx new -a` gives it, renders the workflows as the declaration it reads as', async () => {
+  const target = scratch.fresh('turbo-environments-text');
+  const { ctx } = recording();
+  await newSite(ctx, {
+    dir: target,
+    templates: ['repo-turbo'],
+    answers: { tenant: 'acme', repo: 'shop', environments: '{qa: {promotes_from: main, auto_promote: true}}' },
+    plxVersion: bundled.version,
+    root: templatesRoot(),
+  });
+  assert.match(text(target, '.github/workflows/on_push.yml'), /branches: \[env\/qa\]/);
+  assert.match(text(target, '.github/workflows/promote-qa.yml'), /plx -y promote qa/);
+});
+
+test('a newborn repo with a stack and no declaration passes the doctor: its stack is born with no environment file', async () => {
+  const { target } = await bornTurbo();
   await nested(join(target, 'apps', 'web'), ['app-nextjs'], { name: 'web' });
-  await nested(join(target, 'stack'), ['stack'], { apps: 'web' });
-  assert.deepEqual(
-    (await doctorOf(target)).findings.map((f) => f.replace(/ names the environment.*/, '')),
-    ['.: stack/production.yaml', '.: stack/staging.yaml'],
-  );
-  assert.ok((await doctorOf(target)).findings.every((f) => f.includes('does not declare under `environments`')));
+  const stack = await nested(join(target, 'stack'), ['stack'], { apps: 'web' });
+  assert.deepEqual(stack.files, ['PLEXUS.md', 'compose.yaml']);
+  assert.deepEqual((await doctorOf(target)).findings, []);
 });
 
 test('a stateful stack whose app carries the migration passes the doctor as born', async () => {
@@ -789,7 +796,7 @@ test('the pins of a new repo name the version its templates carry, which the bui
   await newSite(recording().ctx, {
     dir: target,
     templates: ['repo-operations'],
-    answers: { tenant: 'acme' },
+    answers: { tenant: 'acme', environments: { live: { promotes_from: 'main' } } },
     plxVersion: '7.7.7',
     root,
   });

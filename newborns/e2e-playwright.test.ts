@@ -49,13 +49,13 @@ import {
   born,
   bornStacks,
   close,
+  ENVIRONMENTS,
   git,
   type Launched,
   launch,
   open,
   put,
   relock,
-  STACK_FILE_ENVIRONMENTS,
   sh,
   tryRun,
   until,
@@ -227,7 +227,7 @@ async function newborn(
 ): Promise<string> {
   const dir = await born(join(here, name), ['repo-turbo', 'updates'], {
     tenant: 'acme',
-    environments: STACK_FILE_ENVIRONMENTS,
+    environments: ENVIRONMENTS,
     ...answers,
   });
   await bornStacks(
