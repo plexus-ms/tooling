@@ -126,8 +126,8 @@ questions:
 # The environments the root marker declares, as plx computes them for every render: the branches the workflows run
 # on, and one promotion workflow for each that promotes itself. The plx of an earlier version, which renders this one
 # when a repo takes it, hands the answers alone, and it renders as for a repo that declares none. And whether the
-# promotion hands its setup the vault's token, which nothing here asks: the repo deploys, so the App's credentials
-# are in the vault (PLX-Delivery/CIVault), and a runner host's slot reads them through its Connect server instead.
+# promotion hands its setup the vault's token, which nothing here asks: the repo deploys and so reads the vault,
+# where the App's credentials may be (PLX-Delivery/CIVault), and the token is how the setup finds them there.
 reads:
   declared_environments:
     default: []
