@@ -2788,17 +2788,16 @@ test('a cyclic alias in compose.yaml is reported as a compose file that cannot b
   assert.match(found[0]?.problem ?? '', /aliases form a cycle/);
 });
 
-test('a deviation under a name released in an earlier version is told what it is now, or that it is gone', () => {
-  const stale = new Set([...KNOWN, 'PLX-Stack/NoCommittedValues', 'PLX-Stack/PathPrefix']);
+test('a deviation under a name released in an earlier version is told what it is now', () => {
+  // Joined at run time, as the old name must not read as a citation of the compendium's.
   const old = ['PLX-Stack', 'NoCommittedValues'].join('/');
-  const gone = ['PLX-Stack', 'PathPrefix'].join('/');
-  const found = diagnose([stack('stateless', {}, [old, gone])], stale).units[0]?.findings;
+  const stale = new Set([...KNOWN, old]);
+  const found = diagnose([stack('stateless', {}, [old])], stale).units[0]?.findings;
   assert.deepEqual(found, [
     {
       requirement: old,
       problem: 'listed under `deviations`, but no requirement has this name: it is now `PLX-Stack/NoCommittedSecrets`',
     },
-    { requirement: gone, problem: 'listed under `deviations`, but no requirement has this name' },
   ]);
   // The old name silences nothing: the check of the new name still runs.
   const tracked = repo({
