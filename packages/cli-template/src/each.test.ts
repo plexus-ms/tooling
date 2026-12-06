@@ -29,7 +29,12 @@ test('an empty list renders the file nowhere', () => {
 
 test('the policy of the source applies to every path it renders to', () => {
   const manifest = `${fruits}policies:\n  "{{ _item.name }}.txt.jinja": birth-only\n`;
-  const result = render([template(manifest, file)], { fruits: [{ name: 'apple' }, { name: 'pear' }] });
+  const result = render([template(manifest, file)], {
+    fruits: [
+      { name: 'apple', colour: 'red' },
+      { name: 'pear', colour: 'green' },
+    ],
+  });
   assert.deepEqual(result.errors, []);
   assert.deepEqual(
     [...result.files],

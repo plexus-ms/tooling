@@ -132,6 +132,11 @@ export interface Manifest {
   readonly reads: readonly Read[];
   /** By source path below `files/`, as it is written there; a path not listed is `merge`. */
   readonly policies: ReadonlyMap<string, Policy>;
+  /**
+   * By source path below `files/`, as it is written there: the variable whose list the file is rendered once per item
+   * of, with `_item` bound to the item; a path not listed is rendered once.
+   */
+  readonly each: ReadonlyMap<string, string>;
   /** Each an argument vector, its first element the program. */
   readonly birth: readonly (readonly string[])[];
 }

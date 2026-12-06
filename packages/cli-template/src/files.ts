@@ -19,6 +19,12 @@
 // 0o755, as types.ts states. A file whose Jinja fails is an error naming its
 // path in the template; where it reads a variable nothing gives, the error names it.
 //
+// A file the manifest lists under `each` is rendered once per item of the list
+// its variable holds, with `_item` bound to the item in its name and its text,
+// each rendering a file of its own at the path its name renders to; an empty
+// list renders it nowhere, and a variable that holds no list is an error
+// naming the file. Its policy is the source's, for every path.
+//
 // The templates of a render land in one tree, and every path is written once,
 // by one template. Two sources that render to one path are an error naming
 // both, a file beside its `.jinja` sibling included, as is a file with another
@@ -38,7 +44,7 @@
 // (manifest.ts).
 import { messageOf } from './errors.ts';
 import { type Context, renderString, usedVariables } from './jinja.ts';
-import { FILES, type Template } from './manifest.ts';
+import { FILES, ITEM_VARIABLE, type Template } from './manifest.ts';
 import { DIRECTORY, type Entry, fileMode, isExecutable, MODE_TYPE, REGULAR, type RenderError } from './types.ts';
 
 /** A rendered entry, with the template and the path below `files/` it came from. */
@@ -166,9 +172,9 @@ function renderTemplate(
   used: Set<string>,
 ): Map<string, string> {
   // Every Jinja source rendered, a file's text or a part of its path, adds the names it reads to `used`.
-  const show = (source: string): string => {
+  const show = (source: string, scope: Context = context): string => {
     for (const name of usedVariables(source)) used.add(name);
-    return renderString(source, context);
+    return renderString(source, scope);
   };
   const fail = (source: string, message: string): 'failed' => {
     errors.push({ template: template.manifest.name, path: `${FILES}${source}`, message });
@@ -176,11 +182,11 @@ function renderTemplate(
   };
 
   // Where the source name `name`, which is the last part of `source`, lands below the rendered directory `parent`.
-  const locate = (parent: Location, name: string, source: string): Location => {
+  const locate = (parent: Location, name: string, source: string, scope: Context = context): Location => {
     if (typeof parent === 'string') return 'skipped';
     let part: string;
     try {
-      part = show(name);
+      part = show(name, scope);
     } catch (error) {
       return fail(source, `error rendering template path ${source}: ${messageOf(error)}`);
     }
@@ -203,6 +209,27 @@ function renderTemplate(
     return located;
   };
 
+  // A file of the source `source`, landing under `name` below its directory, rendered in `scope`.
+  const renderFile = (source: string, entry: Entry, name: string, isTemplate: boolean, scope: Context): void => {
+    const located = locate(directoryOf(parentOf(source)), name, source, scope);
+    if (typeof located === 'string') return;
+    const path = located.path;
+    if (path === '') {
+      fail(source, `${source} renders to the output's root, which is no file`);
+      return;
+    }
+    const text = isTemplate ? textOf(entry.bytes) : undefined;
+    if (text === undefined) {
+      put(path, { entry: written(entry.bytes, entry.mode), source, owner: template });
+      return;
+    }
+    try {
+      put(path, { entry: written(encoder.encode(show(text, scope)), entry.mode), source, owner: template });
+    } catch (error) {
+      fail(source, messageOf(error));
+    }
+  };
+
   for (const [source, entry] of template.files) {
     if ((entry.mode & MODE_TYPE) === DIRECTORY) {
       directoryOf(source);
@@ -214,23 +241,17 @@ function renderTemplate(
       continue;
     }
     const name = isTemplate ? nameOf(source).slice(0, -SUFFIX.length) : nameOf(source);
-    const located = locate(directoryOf(parentOf(source)), name, source);
-    if (typeof located === 'string') continue;
-    const path = located.path;
-    if (path === '') {
-      fail(source, `${source} renders to the output's root, which is no file`);
+    const list = template.manifest.each.get(source);
+    if (list === undefined) {
+      renderFile(source, entry, name, isTemplate, context);
       continue;
     }
-    const text = isTemplate ? textOf(entry.bytes) : undefined;
-    if (text === undefined) {
-      put(path, { entry: written(entry.bytes, entry.mode), source, owner: template });
+    const items = context[list];
+    if (!Array.isArray(items)) {
+      fail(source, `each names ${list}, which holds no list`);
       continue;
     }
-    try {
-      put(path, { entry: written(encoder.encode(show(text)), entry.mode), source, owner: template });
-    } catch (error) {
-      fail(source, messageOf(error));
-    }
+    for (const item of items) renderFile(source, entry, name, isTemplate, { ...context, [ITEM_VARIABLE]: item });
   }
 
   // Directories at one path are one, and the first source names it.
