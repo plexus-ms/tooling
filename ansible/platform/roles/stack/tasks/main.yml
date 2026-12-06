@@ -28,7 +28,7 @@
       when: stack_hostname | length > 0
       ansible.builtin.script:
         cmd: >-
-          route.sh {{ stack_root | quote }} {{ ingress_fragments_dir | quote }} {{ stack_project }} {{ stack_hostname }}
+          route.sh {{ stack_root | quote }} {{ ingress_fragments_dir | quote }} {{ stack_project | quote }} {{ stack_hostname | quote }}
           {{ stack_port_range | quote }} {{ 'check' if ansible_check_mode else '' }}
       register: stack_route
       changed_when: "'route=changed' in stack_route.stdout"

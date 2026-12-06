@@ -4,6 +4,17 @@
 # added to the group stack_host with what the deploy there reads.
 - name: Read the environment
   block:
+    # The run is whole and its one host the file's: a --limit or a tag would
+    # leave out the deploy, or the line that says how it ended.
+    - name: Check the arguments
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is not defined
+          - ansible_run_tags | list == ['all']
+          - ansible_skip_tags | length == 0
+        fail_msg: the stack playbook takes no --limit, --tags or --skip-tags; it deploys the environment's file whole
+        quiet: true
+
     - name: Check the variables
       ansible.builtin.assert:
         that:

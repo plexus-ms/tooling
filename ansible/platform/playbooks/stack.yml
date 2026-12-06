@@ -122,6 +122,8 @@
       ansible.builtin.include_role:
         name: plexus.platform.stack
         tasks_from: environment.yml
+        apply: { tags: [always] }
+      tags: [always]
 
 - name: Deploy one environment of a stack
   hosts: stack_host
@@ -129,4 +131,4 @@
   vars_files:
     - ../roles/ingress/defaults/main.yml # ingress_fragments_dir
   roles:
-    - { role: plexus.platform.stack }
+    - { role: plexus.platform.stack, tags: [always] }
