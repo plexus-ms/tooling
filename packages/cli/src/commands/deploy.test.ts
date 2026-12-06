@@ -73,16 +73,32 @@ exit 1
  */
 const ANSIBLE = `printf '%s\\n' "$*" >> "$FAKE/ansible.log"
 check= syntax= name= envfile= file= last=
+# An extra variable as Ansible reads it: a JSON object, else key=value words split on whitespace, which a word with no
+# \`=\` is no variable of.
+extra() {
+  node -e 'const v = process.argv[1]; let o = {};
+    if (v.startsWith("{")) o = JSON.parse(v);
+    else for (const w of v.split(/\\s+/).filter(Boolean)) {
+      const i = w.indexOf("=");
+      if (i < 0) { console.error("ERROR: Invalid extra vars: " + w); process.exit(1); }
+      o[w.slice(0, i)] = w.slice(i + 1);
+    }
+    console.log([o.stack_name ?? "", o.stack_environment_file ?? "", o.stack_compose_file ?? ""].join("\\n"));' "$1"
+}
 for a in "$@"; do
   case "$a" in
     --syntax-check) syntax=1 ;;
     --check) check=1 ;;
   esac
-  case "$last$a" in
-    -estack_name=*) name=\${a#stack_name=} ;;
-    -estack_environment_file=*) envfile=\${a#stack_environment_file=} ;;
-    -estack_compose_file=*) file=\${a#stack_compose_file=} ;;
-  esac
+  if [ "$last" = -e ]; then
+    got=$(extra "$a") || exit 1
+    { read -r n; read -r e; read -r c; } <<EOF
+$got
+EOF
+    [ -n "$n" ] && name=$n
+    [ -n "$e" ] && envfile=$e
+    [ -n "$c" ] && file=$c
+  fi
   last=$a
 done
 if [ -n "$syntax" ]; then
@@ -187,8 +203,8 @@ interface Fixture {
  * A checkout with the apps shop and admin and the stacks shop, admin and docs, which has no app; a file for staging
  * in each, shop and admin on one host, docs on another as a user of its own and on its own port.
  */
-function fixture(): Fixture {
-  const root = mkdtempSync(join(scratch, 'case-'));
+function fixture(prefix = 'case-'): Fixture {
+  const root = mkdtempSync(join(scratch, prefix));
   const repo = join(root, 'repo');
   put(repo, {
     'PLEXUS.md': '---\nrepo: shop\n---\n',
@@ -240,6 +256,11 @@ async function plx(args: string[], fake: string, env: Record<string, string> = {
 /** `plx deploy` for staging in the fixture's checkout, with more arguments. */
 const staging = (f: Fixture, ...more: string[]) => ['deploy', '-e', 'staging', '--commit', SHA, '-C', f.repo, ...more];
 
+/** The one JSON object of variables a call of the playbook was given, as the text it was written in. */
+const varsIn = (call: string): string => /-e (\{.*\})/.exec(call)?.[1] ?? '';
+/** The variables of a call. */
+const varsOf = (call: string): Record<string, string> => JSON.parse(varsIn(call) || '{}');
+
 /** The calls of the stack playbook that deployed, one line each, without the check that it is installed. */
 const runs = (fake: string): string[] =>
   existsSync(join(fake, 'ansible.log'))
@@ -279,17 +300,38 @@ test('plx deploy renders each stack with every app image pinned by the digest it
   ]);
 });
 
+test('the variables go to the playbook as one JSON object, so a checkout whose path has a space and an = deploys', async () => {
+  const f = fixture('sp ace=x-');
+  assert.match(f.repo, /sp ace=x-/);
+  const err = await plx(staging(f), f.fake);
+  assert.deepEqual(summary(err), ['✓ admin-staging: deployed', '✓ docs-staging: deployed', '✓ shop-staging: deployed']);
+  const calls = runs(f.fake);
+  assert.equal(calls.length, 3);
+  for (const call of calls) {
+    assert.equal(call.match(/ -e /g)?.length, 1, 'one -e: a variable of the call is no word of its own');
+    assert.equal(varsOf(call).stack_environment_file?.startsWith(f.repo), true, call);
+  }
+});
+
 test('plx deploy runs the stack playbook once per stack with the environment file of the stack, all stacks at once, and ends with one line per stack', async () => {
   const f = fixture();
   writeFileSync(join(f.fake, 'together'), 'shop\nadmin\ndocs\n');
   const err = await plx(staging(f), f.fake);
   const calls = runs(f.fake);
   assert.equal(calls.length, 3, calls.join('\n'));
-  const call = (name: string) => calls.find((c) => c.includes(`stack_name=${name} `)) ?? '';
+  const call = (name: string) => calls.find((c) => varsOf(c).stack_name === name) ?? '';
   // The host, its user and its port are the file's, which the playbook reads: no inventory, no user, no environment name.
   assert.equal(
-    call('shop').replace(/stack_compose_file=\S+/, 'stack_compose_file=<file>'),
-    `--ssh-common-args -o StrictHostKeyChecking=accept-new -e stack_name=shop -e stack_environment_file=${join(f.repo, 'stacks/shop/staging.yaml')} -e stack_compose_file=<file> plexus.platform.stack`,
+    call('shop').replace(varsIn(call('shop')), '<variables>'),
+    '--ssh-common-args -o StrictHostKeyChecking=accept-new -e <variables> plexus.platform.stack',
+  );
+  assert.deepEqual(
+    { ...varsOf(call('shop')), stack_compose_file: '<file>' },
+    {
+      stack_name: 'shop',
+      stack_environment_file: join(f.repo, 'stacks/shop/staging.yaml'),
+      stack_compose_file: '<file>',
+    },
   );
   for (const call of calls) assert.doesNotMatch(call, /(^| )-[iu] |stack_environment=|ansible_port/);
   assert.doesNotMatch(err, /ran alone/, 'every stack ran while the others did');
@@ -686,7 +728,7 @@ test('without the collection where Ansible looks the run is refused, saying how 
 // --- the dry run and the arguments for ansible-playbook -------------------------------------------
 
 /** The compose file a call of the playbook was handed. */
-const handed = (call: string) => /-e stack_compose_file=(\S+)/.exec(call)?.[1] ?? '';
+const handed = (call: string) => varsOf(call).stack_compose_file ?? '';
 
 test('a dry run is the playbook’s own, --check --diff, after every read; it keeps the files it handed over and names where', async () => {
   const f = fixture();
