@@ -182,6 +182,19 @@ as plexus fresh sudo -n /usr/bin/systemctl reload caddy || fail "the proxy does 
 [[ $(get fresh preview.shop.example.com /) == *'Back in a minute'*' 503' ]] || fail "no maintenance page where nothing answers"
 echo "✓ $case"
 
+case='a proxy configuration that is invalid on disk'
+# Two fragments serve one hostname; the root Caddyfile does not change.
+fragment fresh shop-twice.caddy 'http://shop.example.com {
+	import stack 20001
+}'
+play fresh
+[ "$status" != 0 ] || fail "exit code 0"
+grep -q '"msg": "[^"]*ambiguous site definition: http://shop.example.com' "$work/out" || fail "the failing task does not say what Caddy says"
+as plexus fresh rm /etc/caddy/stacks/shop-twice.caddy
+play fresh
+[ "$status" = 0 ] || fail "exit code $status once the configuration is valid again"
+echo "✓ $case"
+
 case='a host that carries deployments of an earlier version'
 host migrated
 # As the earlier platform playbook left it: the deployment's directory with its
