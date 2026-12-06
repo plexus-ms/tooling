@@ -16,10 +16,10 @@ const servicesOf = async (answers: Record<string, unknown> = {}) => {
 const TAGGED = (app: string) => `ghcr.io/acme/${app}:\${PLEXUS_TAG:?set by the deploy}`;
 const LOOPBACK = '127.0.0.1:${PLEXUS_LOOPBACK_PORT:?set by the platform playbook}:3000';
 
-test('a stack is its compose file and its marker, both its own from birth, with nothing run at birth', async () => {
+test('a stack is its compose file, its marker and a file for each environment the branches deploy, all its own from birth, with nothing run at birth', async () => {
   const result = await render();
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(pathsOf(result), ['PLEXUS.md', 'compose.yaml']);
+  assert.deepEqual(pathsOf(result), ['PLEXUS.md', 'compose.yaml', 'production.yaml', 'staging.yaml']);
   for (const [path, origin] of result.files) assert.equal(origin.policy, 'born-once', path);
   assert.deepEqual(result.birth, []);
 });
@@ -124,13 +124,40 @@ test('an app is named as its directory under apps/ may be, once', async () => {
   }
 });
 
-test('the compose file says it was generated once and is the stack’s own', async () => {
+test('the compose file and the environment files say they were generated once and are the stack’s own', async () => {
   const lines = generatedFrom(await render());
   assert.deepEqual(
     lines.map(([path]) => path),
-    ['compose.yaml'],
+    ['compose.yaml', 'production.yaml', 'staging.yaml'],
   );
-  assert.match(lines[0]?.[1] ?? '', /^# Generated from plexus-ms\/tooling, templates\/stack, once:/);
+  for (const [, line] of lines) assert.match(line, /^# Generated from plexus-ms\/tooling, templates\/stack, once:/);
+});
+
+/** An environment's file as the template renders it, parsed. */
+const environmentOf = async (name: string, answers: Record<string, unknown> = {}) =>
+  parse(textOf(await render(answers), `${name}.yaml`)) as Record<string, unknown>;
+
+test('an environment file names the four keys: the host to replace, a hostname for the first app, no values and no secrets yet', async () => {
+  for (const [name, hostname] of [
+    ['production', 'shop.example.com'],
+    ['staging', 'shop.staging.example.com'],
+  ] as const)
+    assert.deepEqual(await environmentOf(name), { host: 'host.example.com', hostname, env: {}, secrets: {} }, name);
+  // The first of several apps publishes the port, so it names the stack's hostname.
+  assert.equal((await environmentOf('staging', { apps: 'admin,shop' })).hostname, 'admin.staging.example.com');
+});
+
+test('a stack of no app has no hostname to name, for it has no port: its environment files hold the host alone', async () => {
+  const result = await renderBundled(['stack'], { tenant: 'acme' });
+  for (const name of ['production', 'staging'])
+    assert.deepEqual(parse(textOf(result, `${name}.yaml`)), { host: 'host.example.com', env: {}, secrets: {} }, name);
+});
+
+test('the marker says where an environment’s host, hostname, values and secrets go, and that a new environment is a new file', async () => {
+  const marker = textOf(await render(), 'PLEXUS.md');
+  assert.match(marker, /`production\.yaml`/);
+  assert.match(marker, /`host`/);
+  assert.match(marker, /`op:\/\/`/);
 });
 
 test('the marker has no frontmatter, which plx writes, and says how an app joins and how a second stack comes', async () => {
