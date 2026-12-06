@@ -14,6 +14,7 @@ import { overview } from './overview.ts';
 import type { MarkerSite } from './sites.ts';
 import { type Bundled, strayKeys } from './siteTemplates.ts';
 import { parseImage, type RepoStacks, type Stack, type StackProblem } from './stacks.ts';
+import { bundledIndex } from './standardIndex.ts';
 import { templatesRoot } from './templatesRoot.ts';
 import { type FakeExec, fakeIo, link, type Tree, UNREADABLE } from './testing/fakeIo.ts';
 import { UsageError } from './version.ts';
@@ -2788,17 +2789,33 @@ test('a cyclic alias in compose.yaml is reported as a compose file that cannot b
   assert.match(found[0]?.problem ?? '', /aliases form a cycle/);
 });
 
-test('a deviation under a name released in an earlier version is told what it is now, or that it is gone', () => {
-  const stale = new Set([...KNOWN, 'PLX-Stack/NoCommittedValues', 'PLX-Stack/PathPrefix']);
+test('a deviation under a requirement the standard removed is told so, and the index no longer names it', () => {
+  // Joined at run time, as a removed name must not read as a citation of the compendium's.
+  const removed = [['PLX-Stack', 'PathPrefix'].join('/'), ['PLX-Ingress', 'PrefixInRecord'].join('/')];
+  for (const name of removed) {
+    assert.equal(bundledIndex().citable.includes(name), false, `${name} is in the index`);
+    // Also with an index that still names it, as an earlier version's does.
+    for (const index of [KNOWN, new Set([...KNOWN, name])])
+      assert.deepEqual(diagnose([stack('stateless', {}, [name])], index).units[0]?.findings, [
+        {
+          requirement: name,
+          problem:
+            'listed under `deviations`, but this requirement was removed from the standard: the deviation can go',
+        },
+      ]);
+  }
+});
+
+test('a deviation under a name released in an earlier version is told what it is now', () => {
+  // Joined at run time, as the old name must not read as a citation of the compendium's.
   const old = ['PLX-Stack', 'NoCommittedValues'].join('/');
-  const gone = ['PLX-Stack', 'PathPrefix'].join('/');
-  const found = diagnose([stack('stateless', {}, [old, gone])], stale).units[0]?.findings;
+  const stale = new Set([...KNOWN, old]);
+  const found = diagnose([stack('stateless', {}, [old])], stale).units[0]?.findings;
   assert.deepEqual(found, [
     {
       requirement: old,
       problem: 'listed under `deviations`, but no requirement has this name: it is now `PLX-Stack/NoCommittedSecrets`',
     },
-    { requirement: gone, problem: 'listed under `deviations`, but no requirement has this name' },
   ]);
   // The old name silences nothing: the check of the new name still runs.
   const tracked = repo({

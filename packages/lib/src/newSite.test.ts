@@ -409,7 +409,7 @@ test('a repo from repo-turbo with updates beside it, an app from app-nextjs and 
   ]);
 
   const stack = await nested(join(target, 'stack'), ['stack'], { apps: 'web' });
-  assert.deepEqual(stack.files, ['PLEXUS.md', 'compose.yaml']);
+  assert.deepEqual(stack.files, ['PLEXUS.md', 'compose.yaml', 'production.yaml', 'staging.yaml']);
   assert.match(text(target, 'stack/PLEXUS.md'), /^---\ntemplates: \[stack\]\nprofile: stateless\n---\n\n/);
   assert.match(
     text(target, 'stack/compose.yaml'),

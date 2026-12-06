@@ -4,7 +4,7 @@
 // step that installs plx, with the job's environment and what each step leaves the next (GITHUB_ENV and
 // GITHUB_PATH) read as the runner reads them.
 //
-// The job holds the deploy key and the operations repo's token and runs nothing of the repo's code, so
+// The job holds the deploy key and the vault token of its repo's secrets and runs nothing of the repo's code, so
 // the repo's own configuration must reach nothing: a repo's author puts into its mise.toml, beside
 // the pins, everything mise runs or trusts. Each case below is such a repo, and a probe that must not
 // fire (a file the code would write, a request the setting would send); after the steps `plx`, run as a

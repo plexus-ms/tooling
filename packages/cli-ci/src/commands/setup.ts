@@ -10,12 +10,13 @@
 //              repo; `npm` or `github`, a package repo's packages, to npm or
 //              to the forge's package registry; `nothing`, as an operations
 //              repo's.
-//   deploy     plx deploy, of an app repo or of the operations repo. The
-//              checkout the step runs in (the cwd) is the operations repo
-//              where its root marker lists the operations template, by the
-//              rule plx has for it (isOperationsRepo of @plexus-ms/lib); no
-//              marker, or one that cannot be read, is an app repo. In the
-//              operations repo the step therefore follows the checkout.
+//   deploy     plx deploy, of any repo that has stacks: the same for every
+//              repo, since a deploy reads only its own checkout. The step
+//              holds the deploy key, a repository secret, in an SSH agent, and
+//              puts the vault's CLI where the stack playbook finds it; the
+//              playbook resolves the stacks' secrets with the read-only token
+//              of the vault of the tenant, another repository secret, which
+//              the workflow hands the step of `plx deploy` alone.
 //   changeset  the job that commits the changeset a bump of the update bot
 //              owes, and pushes it to the bot's branch.
 //   update     the job that takes a version (plx update): pushes a branch
@@ -42,17 +43,21 @@
 //      and the runner no `op`, as the forge's own runners have none, install
 //      the pinned version into RUNNER_TEMP/op, verified by its signature
 //      (core/op.ts says how, and where the version is stated); a runner that
-//      has `op` is left as it is. A job with nothing to read installs nothing.
+//      has `op` is left as it is. A job with nothing to read installs nothing,
+//      but a deploy job, whose playbook reads the stacks' secrets with `op`
+//      under a token of its own, installs it all the same, and its directory
+//      is put on the PATH of the later steps (step 10).
 //      Where the job has no credential, as the job of a pull request from a
 //      fork has none, a repo job reads nothing from the vault, says so in one
 //      line, a warning annotation of the run, and goes on at step 7 with the
 //      logins, which are its own token's: no server-actions key and no overlay
 //      join, so that the verbs run without the remote cache, except where the
 //      runner itself names cache servers and tokens, as a slot of a runner
-//      host does. A deploy job, a repo job publishing images in the workflow
-//      on_push, whose images carry the repo's one key, and a changeset or
-//      update job without the App on the forge fail there, in one line that
-//      names the credentials missing; the last names both ways to the App.
+//      host does. A repo job publishing images in the workflow on_push, whose
+//      images carry the repo's one key, a deploy job that joins the overlay,
+//      and a changeset or update job without the App on the forge fail there,
+//      in one line that names the credentials missing; the last names both
+//      ways to the App.
 //   4. Read from the vault `<owner>-ci` what the job needs, every read through
 //      the one function of core/vault.ts, which reaches the vault through the
 //      runner's Connect server where the runner carries one and with the
@@ -65,15 +70,16 @@
 //                   turbo-cache/shared-token and turbo-cache/trusted-token.
 //                   Publishing no image, only the latter three, and where
 //                   there is no overlay to join nothing at all.
-//        deploy     deploy-ssh/private key (as OpenSSH); except in the
-//                   operations repo itself, github-app/client-id, which is
-//                   no secret and is not masked, and github-app/private-key;
-//                   on a forge runner with `--overlay netbird`, also
-//                   netbird/setup-key
+//        deploy     on a forge runner with `--overlay netbird`, netbird/setup-key
+//                   and nothing else: the deploy key is no item of the vault
+//                   but the repository secret DEPLOY_SSH_KEY, which a job
+//                   without it fails for in one line, as nothing can be
+//                   deployed
 //        changeset  without the App on the forge: github-app/client-id and
 //        update     github-app/private-key
-//      A key pasted into a one-line field gets its lines back, and each of
-//      them is masked as it is restored.
+//      A key pasted into a one-line field, of the vault or of the repository
+//      secret, gets its lines back, and each of them is masked as it is
+//      restored.
 //   5. update: where the runner has no `gh`, which plx update asks the forge
 //      with, install the pinned version with mise (core/gh.ts), before any
 //      token is minted; a runner without mise either fails in one line.
@@ -82,9 +88,7 @@
 //      never leaves this process: the calls to the forge's API are handed the
 //      JWT on stdin and run without the App's key and the vault's
 //      credentials.
-//        deploy     the operations repo (`--operations-repo`, default
-//                   `operations`), contents read; none in the operations
-//                   repo itself, whose checkout holds the inventory
+//        deploy     none: a deploy reads only its own repo
 //        changeset  the job's own repo, contents write
 //        update     the job's own repo, contents, pull requests and workflows
 //                   write
@@ -105,7 +109,7 @@
 //                   owner's scope, in lower case, to that registry, so that
 //                   `changeset publish` asks it which versions exist
 //      deploy: start an SSH agent on a socket under RUNNER_TEMP and add the
-//      deploy key.
+//      deploy key, DEPLOY_SSH_KEY.
 //   8. On a forge runner, where step 4 read a setup key: join the overlay as
 //      an ephemeral peer named `ci-<run id>-<job>`, and wait until the cache
 //      host resolves (repo) or the network map names a peer (deploy, whose
@@ -126,8 +130,6 @@
 //  10. Hand later steps what they need. As outputs of the step:
 //        repo       server-actions-key, publishing images, for the build and
 //                   publish steps alone
-//        deploy     operations-token, for the checkout of the operations repo,
-//                   except in the operations repo itself
 //        changeset  app-token, for the checkout that pushes and, in update,
 //        update     for gh (GH_TOKEN)
 //        repo and   joined=true, where the job joined the overlay
@@ -137,14 +139,15 @@
 //      PLX_TURBO_TRUSTED_TOKEN where step 4 read them; PLX_TURBO_TRUSTED=local
 //      (step 9); SSH_AUTH_SOCK. No secret of the vault is a variable of the job
 //      but the two cache tokens. First on the job's PATH (GITHUB_PATH): the
-//      directory of the gh installed in step 5.
+//      directory of the gh installed in step 5, and of the op installed in
+//      step 3 for a deploy job.
 //
 // Under --dry-run it reads and masks, calls no API, and writes, installs and
 // starts nothing. Exit code 1 where the refusal, a missing credential,
 // a read, the token, the install of op or gh, or a deploy job's join fails;
 // 2 for a mistake in the arguments, among them an option of another kind of
 // job, before anything is read: `--private-packages` belongs to repo,
-// changeset and update, `--publishes` to repo, `--operations-repo` to deploy.
+// changeset and update, `--publishes` to repo.
 //
 //   plx-ci setup repo --overlay netbird --private-packages
 //   plx-ci setup repo --publishes github
@@ -185,15 +188,10 @@ export function register(program: Command): void {
         .choices(PUBLISHES)
         .default('images'),
     )
-    .option(
-      '--operations-repo <name>',
-      'deploy: the tenant’s operations repo, in the owner’s organisation, which an app repo’s deploy reads',
-      'operations',
-    )
     .action(
       async (
         job: Job,
-        opts: { overlay: Overlay; privatePackages?: boolean; publishes: Publishes; operationsRepo: string },
+        opts: { overlay: Overlay; privatePackages?: boolean; publishes: Publishes },
         command: Command,
       ) => {
         for (const [option, key, kinds] of OWN) {
@@ -211,5 +209,4 @@ export function register(program: Command): void {
 const OWN: [string, string, Job[]][] = [
   ['--private-packages', 'privatePackages', ['repo', 'changeset', 'update']],
   ['--publishes', 'publishes', ['repo']],
-  ['--operations-repo', 'operationsRepo', ['deploy']],
 ];
