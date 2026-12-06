@@ -7,8 +7,9 @@
 // has the repo's name, or several at `stacks/<name>/compose.yaml`, each named
 // after its directory. No compose file of a stack lives at the repo's root or
 // inside an app. A stack's directory may hold `compose.dev.yaml`, which is
-// reported (`dev`) and never read, and a `PLEXUS.md`, whose frontmatter is
-// returned as `marker`. An app is a directory under `apps/` that holds a
+// reported (`dev`) and never read, a `PLEXUS.md`, whose frontmatter is
+// returned as `marker`, and one `<name>.yaml` per environment, returned as
+// `environments` (environments.ts states the file's shape). An app is a directory under `apps/` that holds a
 // `Dockerfile`.
 //
 // The repo's name is the `repo` key (REPO_KEY) of its root `PLEXUS.md`, a non-empty
@@ -54,6 +55,7 @@
 import { join, relative, resolve } from 'node:path';
 import { type Compose, parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
+import { type Environment, readEnvironments } from './environments.ts';
 import { MARKER_FILE, splitFrontmatter } from './marker.ts';
 import { APPS_DIR } from './model.ts';
 import { isDirectory } from './overview.ts';
@@ -93,6 +95,8 @@ export interface Stack {
   apps: StackApp[];
   /** The services that run an image pinned literally, in the file's order. */
   pinned: StackPin[];
+  /** Its environments, by name: the `<name>.yaml` files of the directory (environments.ts). */
+  environments: Environment[];
 }
 
 /** What a repo's stacks are and what is wrong with how they are laid out. */
@@ -228,6 +232,7 @@ async function stackAt(
     dev: entries.has('compose.dev.yaml'),
     ...(marker === undefined ? {} : { marker }),
     ...used,
+    environments: await readEnvironments(ctx, dir),
   };
   return { stack, images, hasCompose: text !== undefined };
 }

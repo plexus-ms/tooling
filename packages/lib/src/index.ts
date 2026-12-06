@@ -77,6 +77,10 @@ export {
 } from './doctor.ts';
 export { body, describe, type Plan, run, type Step, write } from './effects.ts';
 export { envFlag } from './envFlag.ts';
+export {
+  type Environment,
+  readEnvironments,
+} from './environments.ts';
 export { frontmatterField, setFrontmatterField } from './frontmatter.ts';
 export {
   type DirEntry,
