@@ -107,7 +107,14 @@ import {
 } from './compose.ts';
 import { filesWithConflictMarkers } from './conflicts.ts';
 import type { Context } from './context.ts';
-import { type Environment, isReservedName, PLATFORM_VARIABLES, requiredVariables } from './environments.ts';
+import { type DeclaredEnvironments, ENVIRONMENTS_KEY, readDeclaredEnvironments } from './declaredEnvironments.ts';
+import {
+  type Environment,
+  environmentNameProblem,
+  isReservedName,
+  PLATFORM_VARIABLES,
+  requiredVariables,
+} from './environments.ts';
 import { ExecError } from './io.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
 import { type Declaration, MARKER_FILE, parseMarker, reasonGiven } from './marker.ts';
@@ -158,6 +165,8 @@ export interface RepoFacts {
   oldComposeFiles?: string[];
   /** Its stacks and what is wrong with their layout, as the loader reads them; absent where there are none to read. */
   stacks?: RepoStacks;
+  /** The environments its root marker declares, and what is wrong with the declaration; absent reads as none declared. */
+  declared?: DeclaredEnvironments;
   /** The `plx` pin of its `mise.toml`: the Plexus version it is on. */
   pin?: string;
   /** Every tracked marker read as configuration, the root first; undefined outside a git checkout. */
@@ -526,6 +535,8 @@ export const CHECKS: Readonly<Record<string, RepoCheck | AppCheck | StackCheck>>
   'PLX-Stack/EnvironmentFile': { binds: 'stack', check: environmentFile },
   'PLX-Stack/EnvironmentParity': { binds: 'stack', check: environmentParity },
   'PLX-Stack/EnvironmentCoverage': { binds: 'stack', check: onCompose(environmentCoverage) },
+  'PLX-Stack/FileNamesDeclared': { binds: 'repo', check: fileNamesDeclared },
+  'PLX-Stack/DeclaredHasFile': { binds: 'repo', check: declaredHasFile },
   'PLX-Stack/SinglePort': { binds: 'stack', check: onCompose(singlePort) },
   'PLX-Stack/LoopbackPort': { binds: 'stack', check: onCompose(loopbackPort) },
   'PLX-Stack/HostnamePort': { binds: 'stack', check: hostnamePort },
@@ -597,6 +608,43 @@ function environmentCoverage(compose: Compose, stack: StackFacts): string[] {
     );
 }
 
+/** The environment files of the repo's stacks, as the loader read them: the stack's directory, relative to the repo, and the environments in it. */
+const environmentFilesOf = (repo: RepoFacts) =>
+  (repo.stacks?.stacks ?? []).map((s) => ({
+    dir: relative(repo.stacks?.root ?? '', s.dir),
+    environments: s.environments,
+  }));
+
+/**
+ * PLX-Stack/FileNamesDeclared: every environment file of every stack names an
+ * environment the root marker declares, so that a repo that declares none and
+ * has a file has an undeclared environment. A file whose name is no
+ * environment's has its finding in EnvironmentFile already.
+ */
+function fileNamesDeclared(repo: RepoFacts): string[] {
+  const declared = (repo.declared?.environments ?? []).map((e) => e.name);
+  const list = declared.length > 0 ? `declares ${declared.map((n) => `\`${n}\``).join(', ')}` : 'declares none';
+  return environmentFilesOf(repo).flatMap(({ dir, environments }) =>
+    environments
+      .filter((e) => environmentNameProblem(e.name) === undefined && !declared.includes(e.name))
+      .map(
+        (e) =>
+          `${dir}/${e.name}.yaml names the environment \`${e.name}\`, which the root ${MARKER_FILE} does not declare under \`${ENVIRONMENTS_KEY}\`; it ${list}`,
+      ),
+  );
+}
+
+/** PLX-Stack/DeclaredHasFile: every declared environment has a file in at least one stack. */
+function declaredHasFile(repo: RepoFacts): string[] {
+  const files = new Set(environmentFilesOf(repo).flatMap(({ environments }) => environments.map((e) => e.name)));
+  return (repo.declared?.environments ?? [])
+    .filter((e) => !files.has(e.name))
+    .map(
+      (e) =>
+        `the environment \`${e.name}\` is declared in the root ${MARKER_FILE} and no stack has a file \`${e.name}.yaml\``,
+    );
+}
+
 /** The environments whose `hostname`, set or left out, is known: its value is usable. */
 const hostnameKnown = (stack: StackFacts): Environment[] =>
   readEnvironments(stack).filter((e) => !e.invalid.includes('hostname'));
@@ -645,6 +693,14 @@ function markerConfig(repo: RepoFacts): string[] {
     ...(repo.templates ? templateFindings(sites, repo.templates, repo.rootAnswers) : []),
   ];
 }
+
+/**
+ * What is wrong with the declaration of the environments (declaredEnvironments.ts):
+ * a finding of no requirement, one line for each fault, which no deviation
+ * silences. A root marker that cannot be read is reported by PLX-Repo/Marker.
+ */
+const declarationProblems = (repo: RepoFacts): string[] =>
+  repo.marker?.problem ? [] : (repo.declared?.problems ?? []);
 
 /** Stays for the transition, with the old names in the repo templates; the issues labelled Contraction track its removal. */
 const OLD_STRATEGY_NAMES = ['on-prem', 'hybrid'];
@@ -814,6 +870,7 @@ function diagnoseUnit(unit: Facts, known: Set<string>): UnitReport {
     for (const problem of repoNaming(unit)) findings.push({ problem });
     for (const file of unit.conflicted ?? []) findings.push({ problem: `\`${file}\` holds a conflict marker` });
     for (const problem of markerConfig(unit)) findings.push({ problem });
+    for (const problem of declarationProblems(unit)) findings.push({ problem });
   }
   const obsolete = (declaration?.obsolete ?? []).map((k) => `\`${k}\``).join(' and ');
   const hints: string[] = [];
@@ -1051,6 +1108,7 @@ async function readRepo(
   const conflicted = tracked === undefined ? undefined : await filesWithConflictMarkers(ctx, dir.path);
   const sites = tracked !== undefined && crossedOver(tracked) ? await readSites(ctx, dir.path) : undefined;
   const stacks = await loadStacks(ctx, dir.path);
+  const declared = await readDeclaredEnvironments(ctx, dir.path);
   return {
     kind,
     ...(tracked !== undefined && !crossedOver(tracked) ? { uncrossed: true as const } : {}),
@@ -1062,6 +1120,7 @@ async function readRepo(
     ...(conflicted?.length ? { conflicted } : {}),
     apps: [],
     stacks,
+    declared,
     ...(dir.pin ? { pin: dir.pin } : {}),
     ...sites,
     ...(sites?.sites ? await templateFacts(sites.sites, plxVersion) : {}),
