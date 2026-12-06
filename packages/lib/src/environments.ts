@@ -14,7 +14,8 @@
 //             and without it the environment gets no loopback port and no route
 //   env       a map of names to plain values (string, number or boolean, read
 //             as the string compose would see); absent reads as empty
-//   secrets   a map of names to `op://` pointers, strings; absent reads as empty
+//   secrets   a map of names to `op://` pointers, strings; absent reads as empty;
+//             a string that is no pointer is returned and is a problem
 // `readEnvironments` returns one `Environment` per file in the order of their
 // names, and never throws: whatever makes a file unusable is a line of its
 // `problems` that names the file, and the values it could read are returned
@@ -118,8 +119,11 @@ async function readEnvironment(ctx: Context, dir: string, name: string): Promise
       if (key === 'env') {
         if (['string', 'number', 'boolean'].includes(typeof value)) into[variable] = String(value);
         else problem(`\`env\` \`${variable}\` is not a plain value (a string, a number or a boolean)`);
-      } else if (typeof value === 'string' && value.startsWith('op://')) into[variable] = value;
-      else problem(`\`secrets\` \`${variable}\` is no \`op://\` pointer`);
+      } else {
+        if (typeof value === 'string') into[variable] = value;
+        if (typeof value !== 'string' || !value.startsWith('op://'))
+          problem(`\`secrets\` \`${variable}\` is no \`op://\` pointer`);
+      }
     }
   }
   return environment;
