@@ -2602,3 +2602,22 @@ test('PLX-Stack/SinglePort: with environment files a stack that binds two port m
   assert.equal(single.length, 1, found.map((f) => f.problem).join('\n'));
   assert.equal(found.filter((f) => f.requirement === undefined).length, 0);
 });
+
+test('a name the platform supplies, or listed under both maps, is not also reported as missing from the other files', async () => {
+  const platform = await environmentFindings(
+    environmentFiles({ 'staging.yaml': STAGING.replace('env:\n', 'env:\n  PLEXUS_TAG: x\n') }),
+  );
+  assert.deepEqual(platform, ['staging.yaml: `PLEXUS_TAG` is supplied by the platform; remove it']);
+  const both = await environmentFindings(
+    environmentFiles({ 'staging.yaml': `${STAGING}  MODE: op://acme/shop/mode\n` }),
+  );
+  assert.deepEqual(both, ['staging.yaml: `MODE` is listed under both `env` and `secrets`']);
+});
+
+test('a malformed host is one finding of the file', async () => {
+  const found = await environmentFindings(
+    environmentFiles({ 'staging.yaml': STAGING.replace('192.0.2.2', 'ssh://192.0.2.2') }),
+  );
+  assert.equal(found.length, 1);
+  assert.match(found[0] ?? '', /^staging\.yaml: `host` is not `\[user@\]address\[:port\]`/);
+});

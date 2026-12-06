@@ -421,6 +421,7 @@ test("a stack's environments are its `<name>.yaml` files but the compose files, 
       name: 'production',
       file: '/work/shop/stack/production.yaml',
       host: '192.0.2.1',
+      target: { address: '192.0.2.1' },
       hostname: 'shop.example.com',
       env: { MODE: 'production' },
       secrets: { TOKEN: 'op://acme/shop/token' },
@@ -432,6 +433,7 @@ test("a stack's environments are its `<name>.yaml` files but the compose files, 
       name: 'staging',
       file: '/work/shop/stack/staging.yaml',
       host: '192.0.2.2',
+      target: { address: '192.0.2.2' },
       env: { MODE: 'staging', RETRIES: '3', DEBUG: 'true' },
       secrets: {},
       refused: { env: [], secrets: [] },
@@ -562,4 +564,60 @@ test('a `<name>.yml` file in a stack directory is a problem of the stack, naming
     'stack/production.yml: name it production.yaml',
   ]);
   assert.equal(repo.problems[0]?.stack, 'shop');
+});
+
+test('`host` is an SSH destination, `[user@]address[:port]`, returned as written and parsed, absence being absence', async () => {
+  const cases: [string, Record<string, unknown>][] = [
+    ['192.0.2.1', { address: '192.0.2.1' }],
+    ['shop.example.com', { address: 'shop.example.com' }],
+    ['192.0.2.1:22', { address: '192.0.2.1', port: 22 }],
+    ['deploy@192.0.2.10:2222', { address: '192.0.2.10', user: 'deploy', port: 2222 }],
+    ['deploy@shop.example.com', { address: 'shop.example.com', user: 'deploy' }],
+    ['2001:db8::1', { address: '2001:db8::1' }],
+    ['deploy@2001:db8::1', { address: '2001:db8::1', user: 'deploy' }],
+    ['[2001:db8::1]', { address: '2001:db8::1' }],
+    ['[2001:db8::1]:2222', { address: '2001:db8::1', port: 2222 }],
+    ['deploy@[2001:db8::1]:65535', { address: '2001:db8::1', user: 'deploy', port: 65535 }],
+    ['192.0.2.1:1', { address: '192.0.2.1', port: 1 }],
+  ];
+  for (const [host, target] of cases) {
+    const [environment] = await environmentsOf({ 'staging.yaml': `host: "${host}"\n` });
+    assert.deepEqual(environment?.problems, [], host);
+    assert.equal(environment?.host, host);
+    assert.deepEqual(environment?.target, target, host);
+  }
+});
+
+test('a `host` that is no SSH destination is one problem naming the file and showing the form, and no host', async () => {
+  const bad = [
+    '@192.0.2.1',
+    'deploy@',
+    '192.0.2.1:',
+    ':22',
+    '192.0.2.1:0',
+    '192.0.2.1:65536',
+    '192.0.2.1:ab',
+    '192.0.2.1:-1',
+    '192.0.2.1 ',
+    '192.0.2.1 x',
+    'ssh://192.0.2.1',
+    '192.0.2.1/path',
+    'a@b@c',
+    '[2001:db8::1',
+    '[2001:db8::1]x',
+    '[2001:db8::1]:',
+    '[]',
+    'de ploy@192.0.2.1',
+  ];
+  for (const host of bad) {
+    const [environment] = await environmentsOf({ 'staging.yaml': `host: "${host}"\n` });
+    assert.equal(environment?.problems.length, 1, host);
+    assert.match(
+      environment?.problems[0] ?? '',
+      /^staging\.yaml: `host` is not `\[user@\]address\[:port\]`.*deploy@192\.0\.2\.10:2222/,
+      host,
+    );
+    assert.equal(environment?.host, undefined, host);
+    assert.equal(environment?.target, undefined, host);
+  }
 });
