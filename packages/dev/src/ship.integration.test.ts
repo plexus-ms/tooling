@@ -1510,27 +1510,25 @@ test('update --recursive: a repo whose origin says no default branch is skipped,
   git(remote('acme-web'), 'update-ref', '-d', 'refs/heads/develop');
   const { result, error, out } = await runRecursive({ yes: true }, { to: '0.2.0' });
   assert.equal(error, undefined, out);
-  assert.match(out, /⚠ acme\/web: the default branch of origin cannot be determined.*set-head origin -a.* — skipped/);
+  assert.match(
+    out,
+    /⚠ acme\/web: origin's HEAD names no existing branch.*set the default branch on the forge.* — skipped/,
+  );
   assert.equal(result?.skipped.length, 1);
   assert.deepEqual(result?.failed, []);
   assert.equal(result?.pulls.length, 1, 'the other repo takes the version');
 });
 
-test('update --recursive: a repo whose checkout records a default branch that origin lost is skipped, with the reason', async () => {
-  fixture('no-branch');
+test('update --recursive: a clone made while develop was the default lands the version on the default branch origin has now', async () => {
+  fixture('stale-record');
   git(join(WS, 'acme/web'), 'remote', 'set-head', 'origin', 'develop');
-  git(remote('acme-web'), 'update-ref', '-d', 'refs/heads/develop');
+  git(remote('acme-web'), 'branch', '--quiet', 'main', 'develop');
+  git(remote('acme-web'), 'symbolic-ref', 'HEAD', 'refs/heads/main');
   const { result, error, out } = await runRecursive({ yes: true }, { to: '0.2.0' });
   assert.equal(error, undefined, out);
-  const reason =
-    'origin has no branch `develop`, the default branch the version lands on; if the default branch changed on the forge, `git remote set-head origin -a` refreshes what the checkout records';
-  assert.ok(has(out, `⚠ acme/web: ${reason} — skipped`), out);
-  assert.deepEqual(result?.skipped, [{ path: 'acme/web', reason }]);
-  assert.deepEqual(result?.failed, []);
-  assert.equal(result?.pulls.length, 1, 'the other repo takes the version');
-  const alone = await runUpdate({ yes: true }, { repo: join(WS, 'acme/web'), to: '0.2.0' });
-  assert.equal(alone.error, undefined, alone.out);
-  assert.deepEqual(alone.result?.skipped, [{ path: 'web', reason }]);
+  assert.deepEqual(result?.skipped, []);
+  assert.equal(pull('acme-web', '0.2.0', '.base'), 'main');
+  assert.equal(git(remote('acme-web'), 'rev-list', '--count', 'main..plexus/0.2.0'), '1');
 });
 
 test('the confirmation aborts cleanly without a terminal', async () => {
@@ -2768,7 +2766,7 @@ test('the preview reports a consumer without an origin, one whose origin cannot 
   );
   assert.ok(has(out, '⚠ acme/noorigin: no origin remote — not previewed'), out);
   assert.ok(
-    has(out, '⚠ acme/gone: the default branch of origin cannot be determined') && has(out, '— not previewed'),
+    has(out, '⚠ acme/gone: origin did not answer') && has(out, '— not previewed'),
     'an origin that cannot be asked leaves no default branch to clone',
   );
   assert.deepEqual(result?.failed, ['acme/legacy']);

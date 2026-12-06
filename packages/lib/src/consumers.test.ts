@@ -60,11 +60,14 @@ async function consumersWith(
   return findRepos(ctx, dir('/w', {}, repos));
 }
 
-test('a version lands on the default branch of origin that the checkout records, in an app repo and an operations repo alike, with no call to origin', async () => {
+const says = (branch: string) => `ref: refs/heads/${branch}\tHEAD\n0123456789abcdef\tHEAD\n`;
+
+test('a version lands on the default branch origin says, in an app repo and an operations repo alike, whatever the checkout records', async () => {
   const calls: string[][] = [];
   const repos = await consumersWith((args) => {
     calls.push(args);
-    return args[0] === 'symbolic-ref' ? 'origin/trunk' : undefined;
+    if (args[0] === 'ls-remote') return says('trunk');
+    return args[0] === 'symbolic-ref' ? 'origin/develop' : undefined;
   });
   assert.deepEqual(
     repos.map((r) => [r.rel, r.branch, r.skipped]),
@@ -72,30 +75,32 @@ test('a version lands on the default branch of origin that the checkout records,
       ['shop', 'trunk', undefined],
       ['platform', 'trunk', undefined],
     ],
+    'a clone made while develop was the default does not land on develop',
   );
-  assert.ok(!calls.some((c) => c[0] === 'ls-remote'));
+  assert.ok(!calls.some((c) => c[0] === 'symbolic-ref'), 'the checkout’s record is not read');
 });
 
-test('a checkout that records no default branch asks origin for its HEAD', async () => {
-  const repos = await consumersWith((args) =>
-    args[0] === 'ls-remote' ? 'ref: refs/heads/develop\tHEAD\n0123456789abcdef\tHEAD\n' : undefined,
+test('a package repo lands on its origin’s default branch too, and a branch name with a slash is read whole', async () => {
+  const repos = await consumersWith(
+    (args) => (args[0] === 'ls-remote' ? says('release/1') : undefined),
+    { config: { version: '0.2.0', templates: ['repo-turbo'], deviations: [], answers: { publishes_packages: true } } },
+    ['shop'],
   );
-  assert.deepEqual(
-    repos.map((r) => [r.branch, r.skipped]),
-    [
-      ['develop', undefined],
-      ['develop', undefined],
-    ],
-  );
+  assert.deepEqual([repos[0]?.branch, repos[0]?.skipped], ['release/1', undefined]);
 });
 
-test('a repo whose default branch cannot be determined is skipped with why and what to do, never guessed', async () => {
+test('an origin that does not answer skips the repo, saying so and what helps, and none is guessed', async () => {
   const repos = await consumersWith(() => undefined, {}, ['shop']);
   assert.equal(repos[0]?.branch, 'checked-out', 'the branch it is on is no answer');
-  assert.match(repos[0]?.skipped ?? '', /default branch of origin cannot be determined/);
-  assert.match(repos[0]?.skipped ?? '', /git remote set-head origin -a/);
-  const odd = await consumersWith((args) => (args[0] === 'ls-remote' ? 'no symref here\n' : undefined), {}, ['shop']);
-  assert.match(odd[0]?.skipped ?? '', /cannot be determined/);
+  assert.match(repos[0]?.skipped ?? '', /origin did not answer/);
+  assert.match(repos[0]?.skipped ?? '', /check the access/);
+  assert.doesNotMatch(repos[0]?.skipped ?? '', /set-head/);
+});
+
+test('an origin whose HEAD names no existing branch skips the repo, saying so and what helps', async () => {
+  const repos = await consumersWith((args) => (args[0] === 'ls-remote' ? '' : undefined), {}, ['shop']);
+  assert.match(repos[0]?.skipped ?? '', /HEAD names no existing branch/);
+  assert.match(repos[0]?.skipped ?? '', /set the default branch on the forge/);
 });
 
 test('a repo that has not crossed over is taken on the branch its checkout is on, and origin is not asked', async () => {
