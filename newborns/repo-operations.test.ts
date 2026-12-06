@@ -530,7 +530,8 @@ test('the job deploy of a newborn operations repo deploys two stacks of third-pa
   for (const [stack, host] of Object.entries(STACKS))
     put(dir, {
       [`stacks/${stack}/compose.yaml`]: COMPOSE.replace('%STACK%', stack),
-      [`stacks/${stack}/production.yaml`]: `host: ${host}\n`,
+      [`stacks/${stack}/production.yaml`]: `host: ${host}\nhostname: ${stack}.example.com\n`,
+      [`stacks/${stack}/staging.yaml`]: `host: ${host}\nhostname: ${stack}.staging.example.com\n`,
     });
   await assertBuilt(dir);
   // The stacks are deployable as born and written: plx doctor finds nothing.
