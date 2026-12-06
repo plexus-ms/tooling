@@ -177,6 +177,7 @@ export {
   release,
   renderReleased,
 } from './release.ts';
+export { remoteRefs } from './remote.ts';
 export {
   type CompendiumCheck,
   checkCommitMessage,
