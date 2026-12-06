@@ -23,7 +23,10 @@
 // its variable holds, with `_item` bound to the item in its name and its text,
 // each rendering a file of its own at the path its name renders to; an empty
 // list renders it nowhere, and a variable that holds no list is an error
-// naming the file. Its policy is the source's, for every path.
+// naming the file. Its policy is the source's, for every path. An item may name
+// a path below the source's directory, as any rendered part may hold slashes,
+// and one that leaves the output is the error any such path is: the engine
+// checks nothing else of an item, and the caller bounds what its items name.
 //
 // The templates of a render land in one tree, and every path is written once,
 // by one template. Two sources that render to one path are an error naming
