@@ -30,7 +30,7 @@ export {
 } from './changeset.ts';
 export { type Compose, declaresHealthcheck, type Mapping, parseCompose } from './compose.ts';
 export { filesWithConflictMarkers, hasConflictMarkers, hasUnmergedEntries } from './conflicts.ts';
-export { type Consumer, expectedBranch, findRepos } from './consumers.ts';
+export { type Consumer, findRepos } from './consumers.ts';
 export { Context, type Options } from './context.ts';
 export {
   type DeployOptions,

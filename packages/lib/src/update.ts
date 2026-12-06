@@ -17,8 +17,8 @@
 // (`gh api repos/plexus-ms/compendium/releases`): their numbers are the steps,
 // and their dates are what the interval is measured against.
 //
-// The repo is judged by what origin has on the branch the version lands on
-// (consumers.ts), never by the checkout, which may be behind it or on a branch
+// The repo is judged by what origin has on the branch the version lands on, its
+// default branch (consumers.ts), never by the checkout, which may be behind it or on a branch
 // of its own. Its markers there are its configuration (sites.ts): the root
 // marker's `version` is the version the repo is on, and refusing a downgrade,
 // the interval and readiness all read it. A repo that still tracks a copier
@@ -225,7 +225,7 @@ export async function update(ctx: Context, options: UpdateOptions, known?: Known
 
   // Without the branch the version lands on there is nothing to take it on.
   if ((await onOrigin(ctx, repo, consumer.branch)) === false) {
-    const reason = `origin has no branch \`${consumer.branch}\`, the one the version lands on`;
+    const reason = `origin has no branch \`${consumer.branch}\`, the default branch the version lands on; if the default branch changed on the forge, \`git remote set-head origin -a\` refreshes what the checkout records`;
     ctx.say(`⚠ ${name}: ${reason} — skipped`);
     return { repo: name, version: newest, kind: 'skipped', reason };
   }

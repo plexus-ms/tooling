@@ -2736,7 +2736,7 @@ test('update: the dry run says a conflict would be committed with its markers, n
   assert.ok(!has(out, 'CONFLICTS at web/apps/site, committed'), 'nothing is committed in a dry run');
 });
 
-test('the preview reports a consumer without an origin, one that cannot be cloned and one that has not crossed over, and removes its scratch', async () => {
+test('the preview reports a consumer without an origin, one whose origin cannot be asked and one that has not crossed over, and removes its scratch', async () => {
   fixture('dry-others');
   const tmp = join(WS, 'tmp');
   mkdirSync(tmp);
@@ -2762,10 +2762,16 @@ test('the preview reports a consumer without an origin, one that cannot be clone
     else process.env.TMPDIR = outer;
   });
   assert.equal(error, undefined, out);
-  assert.deepEqual(result?.skipped, [{ path: 'acme/noorigin', reason: 'no origin remote' }]);
+  assert.deepEqual(
+    result?.skipped.map((s) => s.path),
+    ['acme/gone', 'acme/noorigin'],
+  );
   assert.ok(has(out, '⚠ acme/noorigin: no origin remote — not previewed'), out);
-  assert.deepEqual([...(result?.failed ?? [])].sort(), ['acme/gone', 'acme/legacy']);
-  assert.ok(has(out, '✗ FAILED — clone'), 'the clone that failed is named');
+  assert.ok(
+    has(out, '⚠ acme/gone: the default branch of origin cannot be determined') && has(out, '— not previewed'),
+    'an origin that cannot be asked leaves no default branch to clone',
+  );
+  assert.deepEqual(result?.failed, ['acme/legacy']);
   assert.ok(has(out, 'acme/legacy: ') && has(out, 'still tracks a .copier-answers.yml'), out);
   assert.deepEqual(result?.clean, ['acme/platform', 'acme/web', 'acme/web/apps/site'], 'the others are previewed');
   assert.ok(has(out, join(tmp, 'plx-preview')), 'the scratch is made where TMPDIR says, on every system');
