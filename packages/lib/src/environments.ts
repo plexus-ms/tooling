@@ -1,9 +1,8 @@
 // The environments of a stack, and the variables the platform supplies: what
 // the loader (stacks.ts) reads of a stack's directory beyond its compose file,
 // and the one list `plx doctor` holds environment files and compose files
-// against. The stack playbook and the deploy verb will read environment files
-// through the loader and take the list from here; nothing outside `lib` reads
-// it yet.
+// against. The stack playbook and the deploy verb read environment files
+// through the loader and take the list from here.
 //
 // An environment is one stack on one host with its full configuration, and its
 // configuration is a file in the stack's directory named after it:
