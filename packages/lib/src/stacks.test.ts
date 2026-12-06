@@ -398,3 +398,95 @@ test("the package's index exports the loader and no longer the special service n
   assert.equal(typeof index.loadStacks, 'function');
   assert.equal('APP_SERVICE' in index, false);
 });
+
+// --- environments --------------------------------------------------------------
+
+/** The environments of the one stack of a repo whose stack/ holds `files`. */
+const environmentsOf = async (files: Tree) => {
+  const repo = await load({ stack: { 'compose.yaml': compose(), ...files }, apps: { shop: dockerfile } });
+  return repo.stacks[0]?.environments ?? [];
+};
+
+test("a stack's environments are its `<name>.yaml` files but the compose files, by name, parsed into host, hostname, env and secrets", async () => {
+  const environments = await environmentsOf({
+    'staging.yaml': 'host: 192.0.2.2\nenv:\n  MODE: staging\n  RETRIES: 3\n  DEBUG: true\n',
+    'production.yaml':
+      'host: 192.0.2.1\nhostname: shop.example.com\nenv:\n  MODE: production\nsecrets:\n  TOKEN: op://acme/shop/token\n',
+    'compose.dev.yaml': 'services: {}\n',
+    'PLEXUS.md': marker(),
+    'notes.txt': 'x',
+  });
+  assert.deepEqual(environments, [
+    {
+      name: 'production',
+      file: '/work/shop/stack/production.yaml',
+      host: '192.0.2.1',
+      hostname: 'shop.example.com',
+      env: { MODE: 'production' },
+      secrets: { TOKEN: 'op://acme/shop/token' },
+      problems: [],
+    },
+    {
+      name: 'staging',
+      file: '/work/shop/stack/staging.yaml',
+      host: '192.0.2.2',
+      env: { MODE: 'staging', RETRIES: '3', DEBUG: 'true' },
+      secrets: {},
+      problems: [],
+    },
+  ]);
+});
+
+test('a stack without environment files has no environments, and the loader reports no problem', async () => {
+  const repo = await load({ stack: { 'compose.yaml': compose() }, apps: { shop: dockerfile } });
+  assert.deepEqual(repo.stacks[0]?.environments, []);
+  assert.deepEqual(repo.problems, []);
+});
+
+test('each stack of several has the environments of its own directory', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile },
+    stacks: {
+      a: { 'compose.yaml': compose(), 'staging.yaml': 'host: 192.0.2.1\n' },
+      b: { 'compose.yaml': compose('postgres:16'), 'production.yaml': 'host: 192.0.2.2\n' },
+    },
+  });
+  assert.deepEqual(
+    repo.stacks.map((s) => s.environments.map((e) => e.name)),
+    [['staging'], ['production']],
+  );
+});
+
+test('an environment file that cannot be used says why in its own problems, and is still returned', async () => {
+  const cases: [string, string, RegExp][] = [
+    ['staging', 'host: 192.0.2.1\nport: 1\n', /unknown key `port`/],
+    ['staging', 'hostname: shop.example.com\n', /no `host`/],
+    ['staging', 'host: 192.0.2.1\nsecrets:\n  TOKEN: plain\n', /`TOKEN`.*op:\/\//],
+    ['staging', 'host: 192.0.2.1\nenv:\n  LIST: [a]\n', /`LIST`.*plain value/],
+    ['staging', 'host: 192.0.2.1\nenv: [a]\n', /`env`.*map/],
+    ['staging', 'host: 192.0.2.1\nsecrets: x\n', /`secrets`.*map/],
+    ['staging', 'host: 3\n', /`host`.*string/],
+    ['staging', 'host: 192.0.2.1\nhostname: 3\n', /`hostname`.*string/],
+    ['staging', '- a\n', /map/],
+    ['staging', 'host: [\n', /not valid YAML/],
+    ['Staging', 'host: 192.0.2.1\n', /one lowercase word/],
+    ['pre-prod', 'host: 192.0.2.1\n', /one lowercase word/],
+    ['a.b', 'host: 192.0.2.1\n', /one lowercase word/],
+  ];
+  for (const [name, text, problem] of cases) {
+    const [environment, ...rest] = await environmentsOf({ [`${name}.yaml`]: text });
+    assert.equal(rest.length, 0, text);
+    assert.equal(environment?.name, name, text);
+    assert.equal(environment?.problems.length, 1, `${text}: ${environment?.problems.join('; ')}`);
+    assert.match(environment?.problems[0] ?? '', problem, text);
+    assert.match(environment?.problems[0] ?? '', new RegExp(`${name.replace('.', '\\.')}\\.yaml`));
+  }
+});
+
+test('an empty environment file lacks its host and nothing else', async () => {
+  const [environment] = await environmentsOf({ 'staging.yaml': '' });
+  assert.deepEqual(environment?.env, {});
+  assert.deepEqual(environment?.secrets, {});
+  assert.equal(environment?.host, undefined);
+  assert.equal(environment?.problems.length, 1);
+});
