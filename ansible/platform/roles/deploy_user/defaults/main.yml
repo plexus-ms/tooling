@@ -1,7 +1,15 @@
 ---
-# The unprivileged user that owns the app directories and runs the deploy
-# verb over SSH (plexus_deploy_user, plexus_deploy_pubkey: shared with
-# apps, so they keep the plexus_ prefix).
+# The unprivileged user that owns the deploy root and as which the stack
+# playbook deploys over SSH. The plexus_ variables are shared with other roles
+# (plexus.host.docker adds the user to the docker group), so they keep that
+# prefix and have no default here; set them in the operations repo's group
+# variables:
+#   plexus_deploy_user    the user's name
+#   plexus_deploy_pubkey  the public key the deployer connects with; unset or
+#                         empty: no key is authorized
+#   plexus_ghcr_user      the registry login the user pulls the stacks' images
+#   plexus_ghcr_token     with, renewed on every run; an unset or empty token:
+#                         no login, the images are public or an earlier login stands
 
 # Further groups for the deploy user, e.g. the group an image's sshd policy
 # admits logins from.

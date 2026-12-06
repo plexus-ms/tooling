@@ -7,7 +7,7 @@
     groups: "{{ deploy_user_groups }}"
     append: true
 
-- name: Authorize the deploy key (CI runs the deploy verb as this user)
+- name: Authorize the deploy key (the stack playbook connects as this user)
   ansible.posix.authorized_key:
     user: "{{ plexus_deploy_user }}"
     key: "{{ plexus_deploy_pubkey }}"
@@ -18,3 +18,15 @@
   ansible.builtin.debug:
     msg: Skipping deploy key authorization as plexus_deploy_pubkey is undefined or empty.
   when: plexus_deploy_pubkey | default('') | length == 0
+
+# The stack playbook pulls on the host, as this user, so the credentials sit in
+# the user's own Docker configuration.
+- name: Log in to GHCR as the deploy user
+  ansible.builtin.command:
+    cmd: "docker login ghcr.io -u {{ plexus_ghcr_user }} --password-stdin"
+    stdin: "{{ plexus_ghcr_token }}"
+  become: true
+  become_user: "{{ plexus_deploy_user }}"
+  when: plexus_ghcr_token | default('') | length > 0
+  no_log: true
+  changed_when: false

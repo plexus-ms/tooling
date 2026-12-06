@@ -1,5 +1,4 @@
-# Managed by Ansible (plexus.platform.ingress). The routes live in apps.caddy,
-# rendered from this host's app records; the options below are host-level
+# Managed by Ansible (plexus.platform.ingress). The options below are host-level
 # (what sits in front of this VM).
 {% set trusted = ingress_cloudflare_ranges if ingress_trusted_proxies == 'cloudflare' else ingress_trusted_proxies %}
 {% if ingress_proxy_protocol_from or trusted %}
@@ -24,4 +23,9 @@
 	}
 }
 {% endif %}
-import apps.caddy
+{% if ingress_earlier_routes.stat.exists %}
+
+# The routes earlier versions rendered from the inventory's records, left as
+# they were until removed by hand.
+import /etc/caddy/apps.caddy
+{% endif %}
