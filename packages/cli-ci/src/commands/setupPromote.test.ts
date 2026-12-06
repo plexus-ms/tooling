@@ -3,8 +3,11 @@
 // of the environment's source; where they differ, it hands the later `plx promote` the variable PLX_DRY_RUN, so that
 // the job ends green with nothing pushed, and says one line that the newer commit's own run promotes.
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { DRY_RUN_VARIABLE } from '@plexus-ms/lib';
 import { runJob } from '../testing/job.ts';
 
 const APP = generateKeyPairSync('rsa', {
@@ -100,4 +103,27 @@ test('the job promote without an environment, and another job with one, is a mis
   assert.equal(other.status, 2, other.log);
   assert.match(other.log, /an environment is an argument of the job promote, not of update/);
   assert.deepEqual([none.calls, other.calls], [[], []]);
+});
+
+/** `plx -y promote staging` in the job's checkout, as the next step of the job runs it: with what setup handed on. */
+const promoteStep = (run: ReturnType<typeof runJob>) =>
+  spawnSync(process.execPath, [join(import.meta.dirname, '../../../cli/src/bin.ts'), '-y', 'promote', 'staging'], {
+    cwd: run.checkout,
+    env: { PATH: process.env.PATH, HOME: run.temp, ...run.env },
+    encoding: 'utf8',
+  });
+const stagingOf = (run: ReturnType<typeof runJob>) =>
+  execFileSync('git', ['ls-remote', run.origin, 'refs/heads/env/staging'], { encoding: 'utf8' }).trim();
+
+test('the variable the skip hands on is the one plx reads, and plx promote with it leaves the remote unmoved', () => {
+  const behind = job(['promote', 'staging'], { main: 3 }, (c) => c.main?.at(-2) ?? '');
+  assert.deepEqual(behind.env, { [DRY_RUN_VARIABLE]: 'true' });
+  const skipped = promoteStep(behind);
+  assert.equal(skipped.status, 0, skipped.stderr);
+  assert.equal(stagingOf(behind), '', 'env/staging was not created');
+  assert.match(skipped.stdout, /^✓ dry run, nothing pushed: env\/staging would be created/);
+  // The same step with nothing handed on promotes, so that the test above can fail.
+  const head = job(['promote', 'staging'], { main: 3 }, (c) => c.main?.at(-1) ?? '');
+  assert.equal(promoteStep(head).status, 0);
+  assert.match(stagingOf(head), /^[0-9a-f]{40}\trefs\/heads\/env\/staging$/);
 });

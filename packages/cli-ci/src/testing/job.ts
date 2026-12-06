@@ -211,6 +211,10 @@ export interface Job {
   calls: Call[];
   /** The job's RUNNER_TEMP. */
   temp: string;
+  /** The job's checkout, the directory the step ran in. */
+  checkout: string;
+  /** The bare remote of `origin`, where the job had one. */
+  origin: string;
   /** The commits of each branch of `origin`, oldest first; none where the job had no origin. */
   commits: Record<string, string[]>;
 }
@@ -342,6 +346,8 @@ export function runJob(
     calls,
     temp,
     commits,
+    checkout,
+    origin: join(dir, 'origin.git'),
   };
 }
 
