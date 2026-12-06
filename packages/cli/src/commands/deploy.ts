@@ -17,7 +17,14 @@
 //   plx deploy --inventory operations/inventory          # in a job, on a push to a declared env/<name> branch
 //   plx deploy -e production --inventory inventory -- -e stack_wait_timeout=180
 import { resolve } from 'node:path';
-import { deploy, describeBranches, environmentOf, readDeclaredEnvironments, UsageError } from '@plexus-ms/lib';
+import {
+  declarationRefusal,
+  deploy,
+  describeBranches,
+  environmentOf,
+  readDeclaredEnvironments,
+  UsageError,
+} from '@plexus-ms/lib';
 import type { Command } from 'commander';
 import { contextOf, version } from '../program.ts';
 
@@ -61,7 +68,7 @@ export function register(program: Command): void {
       );
       if (!environment)
         throw new UsageError(
-          `no environment: pass --environment, or run on a push to ${describeBranches(declared, 'or')}`,
+          `no environment: pass --environment; ${declarationRefusal(declared) ?? `or run on a push to ${describeBranches(declared, 'or')}`}`,
         );
       const result = await deploy(ctx, {
         environment,

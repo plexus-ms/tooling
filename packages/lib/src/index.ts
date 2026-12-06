@@ -37,6 +37,7 @@ export {
   DEFAULT_BRANCH,
   type DeclaredEnvironment,
   type DeclaredEnvironments,
+  declarationRefusal,
   declareEnvironments,
   describeBranches,
   ENVIRONMENTS_KEY,

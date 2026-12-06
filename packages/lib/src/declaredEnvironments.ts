@@ -67,11 +67,21 @@ export const environmentBranch = (name: string): string => `env/${name}`;
 export const environmentOfBranch = (environments: readonly DeclaredEnvironment[], ref: string): string | undefined =>
   environments.find((e) => e.branch === ref)?.name;
 
-/** The branches of the declaration for a refusal, joined by `joiner`, with what is wrong with the declaration after them; a line that says so where it declares none. */
+/** The branches of a valid declaration for a refusal, joined by `joiner`. */
 export const describeBranches = (declared: DeclaredEnvironments, joiner: 'and' | 'or'): string =>
-  (declared.environments.length > 0
-    ? declared.environments.map((e) => e.branch).join(` ${joiner} `)
-    : 'no branch, since the repo declares no environments') + declared.problems.map((p) => `; ${p}`).join('');
+  declared.environments.map((e) => e.branch).join(` ${joiner} `);
+
+/**
+ * Why no branch deploys, for a refusal to put where it would list the branches: the declaration's
+ * problems where it is invalid, where to declare an environment where there is none, and undefined
+ * where branches deploy.
+ */
+export const declarationRefusal = (declared: DeclaredEnvironments): string | undefined =>
+  declared.problems.length > 0
+    ? `the ${code(ENVIRONMENTS_KEY)} of the root marker are invalid: ${declared.problems.join('; ')}`
+    : declared.environments.length === 0
+      ? `the repo declares no environment; declare one under ${code(ENVIRONMENTS_KEY)} in the root marker`
+      : undefined;
 
 /** The declaration from the value of `environments`: undefined, null and an empty map declare nothing. */
 export function declareEnvironments(value: unknown): DeclaredEnvironments {

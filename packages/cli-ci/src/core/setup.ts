@@ -4,6 +4,7 @@ import { appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   type Context,
+  declarationRefusal,
   describeBranches,
   detailOf,
   environmentOf,
@@ -86,7 +87,7 @@ async function refuseOnPushWithoutEnvironment(ctx: Context, env: NodeJS.ProcessE
   const declared = await readDeclaredEnvironments(ctx, '.');
   if (!tag && environmentOf(declared, env.GITHUB_EVENT_NAME ?? '', ref)) return;
   throw new Error(
-    `on_push on ${tag ? 'tag ' : ''}${ref} deploys nowhere: this repo deploys from ${describeBranches(declared, 'and')}; run on_push there`,
+    `on_push on ${tag ? 'tag ' : ''}${ref} deploys nowhere: ${declarationRefusal(declared) ?? `this repo deploys from ${describeBranches(declared, 'and')}; run on_push there`}`,
   );
 }
 
