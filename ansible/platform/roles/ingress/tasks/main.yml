@@ -22,6 +22,21 @@
     group: "{{ plexus_deploy_user }}"
     mode: "0755"
 
+# The deploy user's one privilege: one command, its arguments matched exactly,
+# as root. Ansible's become cannot use it (it wraps every command in a shell);
+# the stack playbook runs `sudo -n /usr/bin/systemctl reload caddy` as a
+# command of its own.
+- name: Let the deploy user reload the proxy, and do nothing else as root
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/reload-caddy
+    content: |
+      # Managed by Ansible (plexus.platform.ingress).
+      {{ plexus_deploy_user }} ALL=(root) NOPASSWD: /usr/bin/systemctl reload caddy
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
+
 - name: Load Cloudflare's ranges
   ansible.builtin.include_vars:
     file: cloudflare.yml
