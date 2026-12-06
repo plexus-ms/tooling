@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Context } from './context.ts';
 import { loadStacks } from './stacks.ts';
-import { fakeIo, type Tree } from './testing/fakeIo.ts';
+import { fakeIo, link, type Tree } from './testing/fakeIo.ts';
 
 const compose = (image = 'ghcr.io/acme/shop:${PLEXUS_TAG}') => `services:\n  web:\n    image: ${image}\n`;
 const marker = (profile = 'stateless') => `---\nprofile: ${profile}\n---\n\nA stack.\n`;
@@ -397,4 +397,301 @@ test("the package's index exports the loader and no longer the special service n
   const index = await import('./index.ts');
   assert.equal(typeof index.loadStacks, 'function');
   assert.equal('APP_SERVICE' in index, false);
+});
+
+// --- environments --------------------------------------------------------------
+
+/** The environments of the one stack of a repo whose stack/ holds `files`. */
+const environmentsOf = async (files: Tree) => {
+  const repo = await load({ stack: { 'compose.yaml': compose(), ...files }, apps: { shop: dockerfile } });
+  return repo.stacks[0]?.environments ?? [];
+};
+
+test("a stack's environments are its `<name>.yaml` files but the compose files, by name, parsed into host, hostname, env and secrets", async () => {
+  const environments = await environmentsOf({
+    'staging.yaml': 'host: 192.0.2.2\nenv:\n  MODE: staging\n  RETRIES: "3"\n  DEBUG: "true"\n',
+    'production.yaml':
+      'host: 192.0.2.1\nhostname: shop.example.com\nenv:\n  MODE: production\nsecrets:\n  TOKEN: op://acme/shop/token\n',
+    'compose.dev.yaml': 'services: {}\n',
+    'PLEXUS.md': marker(),
+    'notes.txt': 'x',
+  });
+  assert.deepEqual(environments, [
+    {
+      name: 'production',
+      file: '/work/shop/stack/production.yaml',
+      host: '192.0.2.1',
+      target: { address: '192.0.2.1' },
+      hostname: 'shop.example.com',
+      env: { MODE: 'production' },
+      secrets: { TOKEN: 'op://acme/shop/token' },
+      refused: { env: [], secrets: [] },
+      invalid: [],
+      unread: false,
+      problems: [],
+    },
+    {
+      name: 'staging',
+      file: '/work/shop/stack/staging.yaml',
+      host: '192.0.2.2',
+      target: { address: '192.0.2.2' },
+      env: { MODE: 'staging', RETRIES: '3', DEBUG: 'true' },
+      secrets: {},
+      refused: { env: [], secrets: [] },
+      invalid: [],
+      unread: false,
+      problems: [],
+    },
+  ]);
+});
+
+test('a stack without environment files has no environments, and the loader reports no problem', async () => {
+  const repo = await load({ stack: { 'compose.yaml': compose() }, apps: { shop: dockerfile } });
+  assert.deepEqual(repo.stacks[0]?.environments, []);
+  assert.deepEqual(repo.problems, []);
+});
+
+test('each stack of several has the environments of its own directory', async () => {
+  const repo = await load({
+    apps: { shop: dockerfile },
+    stacks: {
+      a: { 'compose.yaml': compose(), 'staging.yaml': 'host: 192.0.2.1\n' },
+      b: { 'compose.yaml': compose('postgres:16'), 'production.yaml': 'host: 192.0.2.2\n' },
+    },
+  });
+  assert.deepEqual(
+    repo.stacks.map((s) => s.environments.map((e) => e.name)),
+    [['staging'], ['production']],
+  );
+});
+
+test('a directory named like an environment file is no environment', async () => {
+  assert.deepEqual(await environmentsOf({ 'staging.yaml': { 'host.yaml': 'x' } }), []);
+});
+
+test('an environment file that cannot be used says why in its own problems, one line per bad value, and is still returned', async () => {
+  const cases: [string, string, RegExp][] = [
+    ['staging', 'host: 192.0.2.1\nport: 1\n', /staging\.yaml: unknown key `port`/],
+    ['staging', 'hostname: shop.example.com\n', /staging\.yaml: has no `host`/],
+    ['staging', 'host: ""\n', /staging\.yaml: `host` is not a non-empty string/],
+    ['staging', 'host: 3\n', /`host` is not a non-empty string/],
+    ['staging', 'host: 192.0.2.1\nhostname: 3\n', /`hostname` is not a non-empty string/],
+    ['staging', 'host: 192.0.2.1\nsecrets:\n  TOKEN: plain\n', /`secrets` `TOKEN` is no `op:\/\/` pointer/],
+    ['staging', 'host: 192.0.2.1\nsecrets:\n  TOKEN: 3\n', /`secrets` `TOKEN` is no `op:\/\/` pointer/],
+    ['staging', 'host: 192.0.2.1\nenv: [a]\n', /`env` is not a map/],
+    ['staging', 'host: 192.0.2.1\nsecrets: x\n', /`secrets` is not a map/],
+    [
+      'staging',
+      'host: 192.0.2.1\nenv:\n  A: x\nsecrets:\n  A: op://a/b/c\n',
+      /`A` is listed under both `env` and `secrets`/,
+    ],
+    ['staging', 'host: 192.0.2.1\nenv:\n  PLEXUS_TAG: x\n', /`PLEXUS_TAG` is supplied by the platform; remove it/],
+    [
+      'staging',
+      'host: 192.0.2.1\nsecrets:\n  PLEXUS_COMMIT_SHA: op://a/b/c\n',
+      /`PLEXUS_COMMIT_SHA` is supplied by the platform/,
+    ],
+    [
+      'staging',
+      'host: 192.0.2.1\nenv:\n  COMPOSE_PROJECT_NAME: x\n',
+      /`COMPOSE_PROJECT_NAME` is supplied by the platform/,
+    ],
+    [
+      'staging',
+      'host: 192.0.2.1\nenv:\n  PLEXUS_LOOPBACK_PORT: x\n',
+      /`PLEXUS_LOOPBACK_PORT` is supplied by the platform/,
+    ],
+    ['Staging', 'host: 192.0.2.1\n', /one lowercase word/],
+    ['pre-prod', 'host: 192.0.2.1\n', /one lowercase word/],
+    ['stage2', 'host: 192.0.2.1\n', /one lowercase word/],
+    ['a.b', 'host: 192.0.2.1\n', /one lowercase word/],
+  ];
+  for (const [name, text, problem] of cases) {
+    const [environment, ...rest] = await environmentsOf({ [`${name}.yaml`]: text });
+    assert.equal(rest.length, 0, text);
+    assert.equal(environment?.name, name, text);
+    assert.equal(environment?.problems.length, 1, `${text}: ${environment?.problems.join('; ')}`);
+    assert.match(environment?.problems[0] ?? '', problem, text);
+    assert.match(environment?.problems[0] ?? '', new RegExp(`^${name.replace('.', '\\.')}\\.yaml: `));
+  }
+});
+
+test('a value under env that is no string is refused, naming the file and the key and saying to quote it, and its name stays listed', async () => {
+  for (const value of ['3', 'true', '~', '{a: 1}', '[a]', '1.0']) {
+    const [environment] = await environmentsOf({ 'staging.yaml': `host: 192.0.2.1\nenv:\n  KEY: ${value}\n` });
+    assert.deepEqual(environment?.problems, ['staging.yaml: `env` `KEY` is not a string; quote it'], value);
+    assert.deepEqual(environment?.env, {}, value);
+    assert.deepEqual(environment?.refused, { env: ['KEY'], secrets: [] }, value);
+    assert.equal(environment?.unread, false);
+  }
+});
+
+test('a secret that is no pointer is still listed under its name, so that only its own problem is reported; a non-string one is refused but listed', async () => {
+  const [plain] = await environmentsOf({ 'staging.yaml': 'host: 192.0.2.1\nsecrets:\n  TOKEN: plain\n' });
+  assert.deepEqual(plain?.secrets, { TOKEN: 'plain' });
+  assert.equal(plain?.problems.length, 1);
+  const [number] = await environmentsOf({ 'staging.yaml': 'host: 192.0.2.1\nsecrets:\n  TOKEN: 3\n' });
+  assert.deepEqual(number?.secrets, {});
+  assert.deepEqual(number?.refused, { env: [], secrets: ['TOKEN'] });
+  assert.equal(number?.problems.length, 1);
+});
+
+test('a file that is empty, not YAML, no map or unreadable is unread, with one problem of its own and no host problem on top', async () => {
+  const cases: [string | ReturnType<typeof link>, RegExp][] = [
+    ['', /^staging\.yaml: is empty; it needs a `host`$/],
+    ['# nothing\n', /^staging\.yaml: is empty/],
+    ['host: [\n', /^staging\.yaml: not valid YAML: /],
+    ['- a\n', /^staging\.yaml: is not a map of `host`/],
+    ['x', /^staging\.yaml: is not a map of `host`/],
+    [link('/work/nothing'), /^staging\.yaml: could not be read: ENOENT/],
+  ];
+  for (const [text, problem] of cases) {
+    const [environment, ...rest] = await environmentsOf({ 'staging.yaml': text });
+    assert.equal(rest.length, 0);
+    assert.equal(environment?.unread, true, String(text));
+    assert.equal(environment?.problems.length, 1, `${text}: ${environment?.problems.join('; ')}`);
+    assert.match(environment?.problems[0] ?? '', problem, String(text));
+  }
+});
+
+test('a `<name>.yml` file in a stack directory is a problem of the stack, naming the file it should be, and no environment', async () => {
+  const repo = await load({
+    stack: { 'compose.yaml': compose(), 'production.yml': 'host: 192.0.2.1\n', 'compose.dev.yml': 'services: {}\n' },
+    apps: { shop: dockerfile },
+  });
+  assert.deepEqual(repo.stacks[0]?.environments, []);
+  assert.deepEqual(codes(repo), ['bad-environment-file', 'bad-environment-file']);
+  assert.deepEqual(repo.problems.map((p) => p.message).sort(), [
+    'compose.dev.yml: name it compose.dev.yaml',
+    'production.yml: name it production.yaml',
+  ]);
+  assert.equal(repo.problems[0]?.stack, 'shop');
+});
+
+/** The environment a `host` value gives, written as a YAML scalar by JSON, which quotes whatever it holds. */
+const withHost = async (host: string) =>
+  (await environmentsOf({ 'staging.yaml': `host: ${JSON.stringify(host)}\n` }))[0];
+
+test('`host` is an SSH destination, `[user@]address[:port]`, returned as written and parsed, absence being absence', async () => {
+  const cases: [string, Record<string, unknown>][] = [
+    ['192.0.2.1', { address: '192.0.2.1' }],
+    ['shop.example.com', { address: 'shop.example.com' }],
+    ['localhost', { address: 'localhost' }],
+    ['a-b.c-d.example.com', { address: 'a-b.c-d.example.com' }],
+    ['192.0.2.1:22', { address: '192.0.2.1', port: 22 }],
+    ['255.255.255.255', { address: '255.255.255.255' }],
+    ['deploy@192.0.2.10:2222', { address: '192.0.2.10', user: 'deploy', port: 2222 }],
+    ['deploy@shop.example.com', { address: 'shop.example.com', user: 'deploy' }],
+    ['de.ploy_1@shop.example.com:1', { address: 'shop.example.com', user: 'de.ploy_1', port: 1 }],
+    ['2001:db8::1', { address: '2001:db8::1' }],
+    ['::1', { address: '::1' }],
+    ['deploy@2001:db8::1', { address: '2001:db8::1', user: 'deploy' }],
+    ['[2001:db8::1]', { address: '2001:db8::1' }],
+    ['[2001:db8::1]:2222', { address: '2001:db8::1', port: 2222 }],
+    ['deploy@[2001:db8::1]:65535', { address: '2001:db8::1', user: 'deploy', port: 65535 }],
+  ];
+  for (const [host, target] of cases) {
+    const environment = await withHost(host);
+    assert.deepEqual(environment?.problems, [], host);
+    assert.equal(environment?.host, host);
+    assert.deepEqual(environment?.target, target, host);
+  }
+});
+
+test('a `host` that is no SSH destination is one problem naming the file and showing the form, and no host', async () => {
+  const bad = [
+    // ssh options, in each position
+    '-Jevil.example.com',
+    '-oProxyCommand=x@h',
+    '-u@host',
+    'u@-h',
+    'u@-h:22',
+    'u@[-::1]',
+    '-',
+    '.',
+    '-a.example.com',
+    'a-.example.com',
+    'a.-b.example.com',
+    // names and numbers
+    '999.999.999.999',
+    '1.2.3',
+    '1.2.3.4.5',
+    '01.2.3.256',
+    'a..b',
+    'host.',
+    '.host',
+    // ports
+    '192.0.2.1:',
+    ':22',
+    '192.0.2.1:0',
+    '192.0.2.1:65536',
+    '192.0.2.1:ab',
+    '192.0.2.1:-1',
+    '192.0.2.1:22:33',
+    // user
+    '@192.0.2.1',
+    'deploy@',
+    'a@b@c',
+    'de ploy@192.0.2.1',
+    // brackets
+    '[:]',
+    '[]',
+    '[2001:db8::1',
+    '[2001:db8::1]x',
+    '[2001:db8::1]:',
+    '[2001:db8::1]:ab',
+    '[192.0.2.1]',
+    '[shop.example.com]:22',
+    '2001:db8::1]',
+    // characters no name has
+    '192.0.2.1 ',
+    '192.0.2.1 x',
+    'a b',
+    'h;reboot',
+    'u;x@h',
+    '$(id)',
+    'h$(id).example.com',
+    '`id`',
+    '"x',
+    "'x",
+    'ssh://192.0.2.1',
+    '192.0.2.1/path',
+    'h\\n',
+  ];
+  for (const host of bad) {
+    const environment = await withHost(host);
+    assert.equal(environment?.problems.length, 1, host);
+    assert.match(
+      environment?.problems[0] ?? '',
+      /^staging\.yaml: `host` is not `\[user@\]address\[:port\]`.*deploy@192\.0\.2\.10:2222/,
+      host,
+    );
+    assert.equal(environment?.host, undefined, host);
+    assert.equal(environment?.target, undefined, host);
+  }
+});
+
+test('a value that makes part of a file unusable is named in `invalid`, so that the comparisons leave that part out', async () => {
+  const cases: [string, string][] = [
+    ['hostname: ""\n', 'hostname'],
+    ['hostname: 3\n', 'hostname'],
+    ['env: [a]\n', 'env'],
+    ['secrets: x\n', 'secrets'],
+  ];
+  for (const [text, key] of cases) {
+    const [environment] = await environmentsOf({ 'staging.yaml': `host: 192.0.2.1\n${text}` });
+    assert.deepEqual(environment?.invalid, [key], text);
+    assert.equal(environment?.problems.length, 1, text);
+  }
+  const [fine] = await environmentsOf({ 'staging.yaml': 'host: 192.0.2.1\n' });
+  assert.deepEqual(fine?.invalid, []);
+});
+
+test('a compose file whose aliases form a cycle is a bad compose file, which compose refuses too', async () => {
+  const repo = await load({
+    stack: { 'compose.yaml': 'x-a: &a\n  self: *a\nservices:\n  web:\n    image: ghcr.io/acme/shop:${PLEXUS_TAG}\n' },
+    apps: { shop: dockerfile },
+  });
+  assert.ok(codes(repo).includes('bad-compose'));
+  assert.match(repo.problems.find((p) => p.code === 'bad-compose')?.message ?? '', /aliases form a cycle/);
 });
