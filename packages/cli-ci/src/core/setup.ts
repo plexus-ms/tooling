@@ -174,9 +174,10 @@ async function followsHead(ctx: Context, env: NodeJS.ProcessEnv, name: string): 
   const head = (await remoteRefs(ctx, '.', [ref])).get(ref);
   if (!head) throw new Error(`${source}, the source of ${branch}, is not on the remote: nothing to promote`);
   if (head === followed) return true;
-  ctx.say(
-    `${source} is at ${head.slice(0, 7)}, not at ${followed.slice(0, 7)}, the commit of the run this job follows: nothing is promoted here, the run of the newer commit promotes`,
-  );
+  const line = `${source} is at ${head.slice(0, 7)}, not at ${followed.slice(0, 7)}, the commit of the run this job follows: nothing is promoted here, the run of the newer commit promotes`;
+  // On the forge a notice, which the run's summary shows; elsewhere a plain line.
+  if (env.GITHUB_ACTIONS === 'true') ctx.io.stdout.write(`::notice::${line}\n`);
+  else ctx.say(line);
   return false;
 }
 

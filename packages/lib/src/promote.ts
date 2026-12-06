@@ -117,10 +117,16 @@ export async function promote(ctx: Context, dir: string, name: string): Promise<
   return result;
 }
 
-/** The result line of a promotion. */
-export function renderPromoted(p: Promoted): string {
+/**
+ * The result line of a promotion. A dry run says first that nothing was pushed, and words what the push would have
+ * done in the conditional, as `plx deploy` says `would deploy`.
+ */
+export function renderPromoted(p: Promoted, dryRun = false): string {
   const at = p.to.slice(0, 7);
   if (p.outcome === 'unchanged') return `✓ ${p.branch} is at ${p.source} already (${at})`;
-  const verb = p.outcome === 'created' ? 'created' : 'moved to';
-  return `✓ ${p.branch} ${verb} ${at}, the head of ${p.source} (${p.commits} ${p.commits === 1 ? 'commit' : 'commits'})`;
+  const n = `${p.commits} ${p.commits === 1 ? 'commit' : 'commits'}`;
+  const created = p.outcome === 'created';
+  if (dryRun)
+    return `✓ dry run, nothing pushed: ${p.branch} would be ${created ? 'created at' : 'moved to'} ${at}, the head of ${p.source} (${n})`;
+  return `✓ ${p.branch} ${created ? 'created' : 'moved to'} ${at}, the head of ${p.source} (${n})`;
 }

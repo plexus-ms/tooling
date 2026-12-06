@@ -5,7 +5,8 @@
 // prints the result. It takes no other argument and has no override. Of the
 // checkout it reads the root marker of the repo the directory is in; it
 // changes no file, branch or checked-out branch, only the remote-tracking refs
-// it fetches and their reflogs.
+// it fetches and their reflogs. Under --dry-run (or PLX_DRY_RUN) the result line says that nothing was pushed
+// and what would have been.
 //
 //   plx promote staging
 //   plx -y promote production              # without a terminal
@@ -25,6 +26,6 @@ export function register(program: Command): void {
     .option('-C, --dir <dir>', 'the checkout to read the declaration from', '.')
     .action(async (name: string, opts: { dir: string }, command: Command) => {
       const ctx = contextOf(command);
-      ctx.result(await promote(ctx, resolve(opts.dir), name), renderPromoted);
+      ctx.result(await promote(ctx, resolve(opts.dir), name), (promoted) => renderPromoted(promoted, ctx.dryRun));
     });
 }
