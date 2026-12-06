@@ -78,6 +78,20 @@ test('a higher tag on a commit that is not reachable from it does not count', as
   assert.equal(await commitVersion(ctx, root), '1.0.0');
 });
 
+test('the highest tag wins for numbers of any length, beyond what a floating-point number holds exactly', async () => {
+  for (const [lower, higher] of [
+    ['9007199254740992.0.0', '9007199254740993.0.0'],
+    ['99999999999999999998.0.0', '99999999999999999999.0.0'],
+    ['1.9007199254740992.0', '1.9007199254740993.0'],
+  ]) {
+    // The higher on the older commit, so that git's order of the tags does not decide.
+    const { root, commits } = repo(2);
+    git(root, 'tag', higher as string, commits[0] as string);
+    git(root, 'tag', lower as string, commits[1] as string);
+    assert.equal(await commitVersion(ctx, root), higher);
+  }
+});
+
 test('tags of another form are ignored: changeset tags, a v prefix, a pre-release, leading zeros', async () => {
   const { root } = repo(1);
   for (const tag of ['@acme/shop@3.0.0', 'shop@3.0.0', 'v3.0.0', '3.0.0-rc.1', '03.0.0', '3.0', 'latest'])

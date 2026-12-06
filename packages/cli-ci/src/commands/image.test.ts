@@ -320,15 +320,30 @@ test('an app whose build hash has an image under another version gets one made f
 
 test('an image under the build hash alone that does not carry that hash, as an earlier image step made it, is built again', () => {
   const { root, sha } = checkout();
+  // solver's carries no label at all; website's is labelled with the hash of another build.
   const fake = fakes(root, {
-    holds: [`ghcr.io/acme/solver:build-${SOLVER}`, made('ghcr.io/acme/website', HASH, `build-${HASH}-0.0.0`, '0.0.0')],
+    holds: [
+      `ghcr.io/acme/solver:build-${SOLVER}`,
+      made('ghcr.io/acme/website', 'f'.repeat(16), `build-${HASH}`, '0.0.0'),
+    ],
   });
   const ran = plxCi(root, ['image'], fake.bin, ENV);
   assert.equal(ran.status, 0, ran.stderr);
-  assert.equal(ran.stdout, `ghcr.io/acme/solver:${sha} (built)\nghcr.io/acme/website:${sha} (tagged)\n`);
-  assert.equal(builds(fake.calls()).length, 1);
-  const config = fake.config(`ghcr.io/acme/solver:build-${SOLVER}`);
-  assert.deepEqual(config?.Labels, labels(SOLVER, '0.0.0', sha));
+  assert.equal(ran.stdout, `ghcr.io/acme/solver:${sha} (built)\nghcr.io/acme/website:${sha} (built)\n`);
+  assert.equal(builds(fake.calls()).length, 2);
+  assert.deepEqual(fake.config(`ghcr.io/acme/solver:build-${SOLVER}`)?.Labels, labels(SOLVER, '0.0.0', sha));
+  assert.deepEqual(fake.config(`ghcr.io/acme/website:${sha}`)?.Labels, labels(HASH, '0.0.0', sha));
+});
+
+test('without crane, an image to build or to make for a version is refused before anything is built or pushed', () => {
+  for (const holds of [[], [made('ghcr.io/acme/solver', SOLVER, `build-${SOLVER}`, '0.0.0')]]) {
+    const { root } = checkout();
+    const fake = fakes(root, { holds, crane: false });
+    const ran = plxCi(root, ['image'], fake.bin, ENV);
+    assert.equal(ran.status, 1, ran.stderr);
+    assert.match(ran.stderr, /crane could not run.*mise\.toml pins it/);
+    assert.deepEqual(pushed(fake.calls()), []);
+  }
 });
 
 test('the step does the same on every branch: it reads no branch’s name', () => {

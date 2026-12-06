@@ -63,6 +63,7 @@ const dir = path.dirname(fs.realpathSync(process.argv[1]));
 const state = path.join(dir, 'state.json');
 const s = JSON.parse(fs.readFileSync(state, 'utf8'));
 const args = process.argv.slice(2);
+if (args[0] === 'version' && s.${tool}Missing) { process.stderr.write('${tool}: command not found\\n'); process.exit(127); }
 if (args[0] === 'version') { process.stdout.write('fake\\n'); process.exit(0); }
 const env = Object.fromEntries(${JSON.stringify(SEEN)}.filter((n) => n in process.env).map((n) => [n, process.env[n]]));
 fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ tool: '${tool}', args, env }) + '\\n');
@@ -173,7 +174,8 @@ export function fakeTurbo(dir: string, hashes: Record<string, string> = {}): Fak
  * The fakes in `dir`, with a registry that holds `holds` (each under its own digest; a reference alone holds an image
  * with neither variable nor label) and the builders `builders`; `fails` is the error the registry's every lookup ends
  * in, as buildx prints it; `raced` has another process make the builder a create names just before that create, which
- * then fails; `hashes` is the hash of each package's build, by the package's name, that the dry run answers.
+ * then fails; `crane: false` has crane say that it does not run; `hashes` is the hash of each package's build, by the
+ * package's name, that the dry run answers.
  */
 export function fakeDocker(
   dir: string,
@@ -182,6 +184,7 @@ export function fakeDocker(
     builders?: string[];
     fails?: string;
     raced?: boolean;
+    crane?: boolean;
     hashes?: Record<string, string>;
   } = {},
 ): FakeDocker {
@@ -205,6 +208,7 @@ export function fakeDocker(
       builders: options.builders ?? [],
       fails: options.fails ?? '',
       raced: options.raced ?? false,
+      craneMissing: options.crane === false,
     }),
   );
   executable(bin, 'docker', DOCKER);
