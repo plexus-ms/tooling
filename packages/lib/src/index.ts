@@ -34,6 +34,17 @@ export { filesWithConflictMarkers, hasConflictMarkers, hasUnmergedEntries } from
 export { type Consumer, expectedBranch, findRepos } from './consumers.ts';
 export { Context, type Options } from './context.ts';
 export {
+  DEFAULT_BRANCH,
+  type DeclaredEnvironment,
+  type DeclaredEnvironments,
+  declareEnvironments,
+  describeBranches,
+  ENVIRONMENTS_KEY,
+  environmentBranch,
+  environmentOfBranch,
+  readDeclaredEnvironments,
+} from './declaredEnvironments.ts';
+export {
   type DeployOptions,
   type DeployOutcome,
   type DeployRun,

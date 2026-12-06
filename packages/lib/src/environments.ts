@@ -153,6 +153,12 @@ export interface Environment {
 /** What an environment's name is: one lowercase word. */
 const ENVIRONMENT_NAME = /^[a-z]+$/;
 
+/** Why a name is no environment's, or undefined: the one rule of the files' names and of the declaration's. */
+export const environmentNameProblem = (name: string): string | undefined =>
+  ENVIRONMENT_NAME.test(name)
+    ? undefined
+    : `\`${name}\` is no environment name; a name is one lowercase word (letters only, no \`-\`)`;
+
 const KEYS = ['host', 'hostname', 'env', 'secrets'];
 
 /** The environments in the files `names` (`<name>.yaml`) of the directory `dir`, by name. */
@@ -175,8 +181,8 @@ async function readEnvironment(ctx: Context, dir: string, label: string): Promis
     problems: [],
   };
   const problem = (text: string) => environment.problems.push(`${label}: ${text}`);
-  if (!ENVIRONMENT_NAME.test(name))
-    problem(`\`${name}\` is no environment name; a name is one lowercase word (letters only, no \`-\`)`);
+  const named = environmentNameProblem(name);
+  if (named) problem(named);
   const unread = (text: string): Environment => {
     problem(text);
     environment.unread = true;
