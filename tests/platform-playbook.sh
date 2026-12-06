@@ -196,9 +196,23 @@ case='a proxy configuration that is invalid on disk'
 fragment fresh shop-twice.caddy 'http://shop.example.com {
 	import stack 20001
 }'
+# refused: the run failed with what Caddy says, and the play after the
+# platform's, the lock-down, still ran on the host. Of that play the container
+# runs only its facts (the test runs the platform layer alone), which show
+# that the host was not dropped from it.
+refused() {
+  [ "$status" != 0 ] || fail "exit code 0"
+  grep -q '"msg": "[^"]*ambiguous site definition: http://shop.example.com' "$work/out" || fail "the run does not say what Caddy says"
+  sed -n '/^PLAY \[Lock down the platform hosts\]/,/^PLAY /p' "$work/out" | grep -q '^ok: \[fresh\]' ||
+    fail "the lock-down play did not run on the host"
+}
 play fresh
-[ "$status" != 0 ] || fail "exit code 0"
-grep -q '"msg": "[^"]*ambiguous site definition: http://shop.example.com' "$work/out" || fail "the failing task does not say what Caddy says"
+refused
+# The same where the root changes: its own validation reads the fragments too.
+root=$(on fresh sha256sum /etc/caddy/Caddyfile)
+play fresh -e ingress_maintenance_title=Gone
+refused
+[ "$(on fresh sha256sum /etc/caddy/Caddyfile)" = "$root" ] || fail "the root Caddyfile was replaced"
 as plexus fresh rm /etc/caddy/stacks/shop-twice.caddy
 play fresh
 [ "$status" = 0 ] || fail "exit code $status once the configuration is valid again"
