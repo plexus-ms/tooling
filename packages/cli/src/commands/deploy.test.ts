@@ -374,6 +374,26 @@ test('plx deploy says what each stack came to: unchanged, rolled back, a run tha
   assert.equal(process.exitCode, 1);
 });
 
+test('a checkout or scratch path holding {{ or {% is refused before anything runs, saying why: Ansible would template it', async () => {
+  for (const prefix of ['{{ 7 * 7 }}-', '{% x %}-']) {
+    const f = fixture(prefix);
+    await assert.rejects(
+      plx(staging(f), f.fake),
+      (e: unknown) => e instanceof UsageError && e.message.includes('Ansible') && e.message.includes(prefix),
+    );
+    assert.equal(existsSync(join(f.fake, 'ansible.log')), false, 'no playbook ran');
+    assert.equal(existsSync(join(f.fake, 'docker.log')), false, 'no registry was read');
+  }
+  const f = fixture();
+  const odd = join(f.root, 'tmp {{ x }}');
+  mkdirSync(odd);
+  await assert.rejects(
+    plx(staging(f), f.fake, { TMPDIR: odd }),
+    (e: unknown) => e instanceof UsageError && e.message.includes('Ansible') && e.message.includes(odd),
+  );
+  assert.equal(existsSync(join(f.fake, 'ansible.log')), false);
+});
+
 test('a run that exits 0 and prints no Result line is a failure whatever its exit code', async () => {
   // As ansible-playbook ends when a --limit or --skip-tags leaves it no task to run.
   const f = fixture();
