@@ -2506,3 +2506,55 @@ test('a variable with a default or an alternative is not required, in any of the
   const needed = await requiredBy(compose(ENV_ONLY.replace(/ {4}environment:\n$/, '')) + extra);
   assert.deepEqual(needed, ['MESSAGE', 'MESSAGE_PLAIN', 'PLAIN']);
 });
+
+test('one bad value in an environment file is one finding: no `lists no` line follows from it', async () => {
+  const cases: [string, string, string][] = [
+    ['an empty file', '', 'staging.yaml: is empty; it needs a `host`'],
+    ['no YAML', 'host: [\n', 'staging.yaml: not valid YAML: '],
+    ['no map', '- a\n', 'staging.yaml: is not a map of `host`, `hostname`, `env` and `secrets`'],
+    [
+      'an env value that is no string',
+      STAGING.replace('MODE: staging', 'MODE: 3'),
+      'staging.yaml: `env` `MODE` is not a string; quote it',
+    ],
+    [
+      'a null env value',
+      STAGING.replace('MODE: staging', 'MODE:'),
+      'staging.yaml: `env` `MODE` is not a string; quote it',
+    ],
+    [
+      'a secret that is no string',
+      STAGING.replace('op://acme/shop-staging/token', '3'),
+      'staging.yaml: `secrets` `API_TOKEN` is no `op://` pointer',
+    ],
+  ];
+  for (const [what, text, expected] of cases) {
+    const found = await environmentFindings(environmentFiles({ 'staging.yaml': text }));
+    assert.equal(found.length, 1, `${what}: ${found.join('\n')}`);
+    assert.ok(found[0]?.startsWith(expected), `${what}: ${found[0]}`);
+  }
+});
+
+test('a name under both env and secrets, and a name the platform supplies, are findings of the file', async () => {
+  const both = await environmentFindings(
+    environmentFiles({ 'staging.yaml': `${STAGING}  MODE: op://acme/shop/mode\n` }),
+  );
+  assert.ok(both.includes('staging.yaml: `MODE` is listed under both `env` and `secrets`'), both.join('\n'));
+  const platform = await environmentFindings(
+    environmentFiles({ 'staging.yaml': STAGING.replace('env:\n', 'env:\n  PLEXUS_TAG: x\n') }),
+  );
+  assert.ok(
+    platform.includes('staging.yaml: `PLEXUS_TAG` is supplied by the platform; remove it'),
+    platform.join('\n'),
+  );
+});
+
+test('a `<name>.yml` file in a stack directory is a finding of the stack', async () => {
+  const found = await environmentFindings(environmentFiles({ 'preview.yml': 'host: 192.0.2.3\n' }));
+  assert.deepEqual(found, ['stack/preview.yml: name it preview.yaml']);
+});
+
+test('an environment that could not be read is left out of the comparisons with the others', async () => {
+  const found = await environmentFindings(environmentFiles({ 'staging.yaml': '' }));
+  assert.equal(found.length, 1, found.join('\n'));
+});
