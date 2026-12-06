@@ -294,7 +294,7 @@ export const policiesOf = (dir: string): string => `${resolve(dir)}.plx-template
 /** The version of the policies file `render` writes and `readRender` reads. */
 export const POLICIES_VERSION = 1;
 
-const POLICIES: readonly string[] = ['merge', 'born-once'] satisfies Policy[];
+const POLICIES: readonly string[] = ['merge', 'born-once', 'birth-only'] satisfies Policy[];
 
 /** Whether `value` is a JSON object: not null, not a list. */
 export function isObject(value: unknown): value is Record<string, unknown> {
@@ -337,7 +337,7 @@ async function readPolicies(dir: string, tree: Tree): Promise<Policies> {
   if (!isObject(parsed.files)) return fail('has no files: a map of path to { template, policy }');
   const files = Object.entries(parsed.files);
   const bad = files.filter(([, v]) => !isObject(v) || !POLICIES.includes(v.policy as string)).map(([path]) => path);
-  if (bad.length > 0) return fail(`gives no policy, merge or born-once, to ${bad.join(', ')}`);
+  if (bad.length > 0) return fail(`gives no policy, merge, born-once or birth-only, to ${bad.join(', ')}`);
   const lacking = [...tree.keys()].filter((path) => !(path in (parsed.files as object)));
   if (lacking.length > 0) return fail(`lacks ${lacking.join(', ')}, which its render holds`);
   const extra = files.map(([path]) => path).filter((path) => !tree.has(path));

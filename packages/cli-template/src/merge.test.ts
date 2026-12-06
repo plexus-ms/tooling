@@ -311,7 +311,7 @@ test('merge writes a birth-only path where the old render holds nothing, a birth
     current: { 'compose.txt': 'c\n', 'env.txt': 'mine\n' },
     birthOnly: ['env.txt'],
   });
-  assert.deepEqual(had, { tree: { 'compose.txt': 'c\n', 'env.txt': 'mine\n' }, report: [], calls: [] });
+  assert.deepEqual(had, { tree: { 'compose.txt': 'c\n', 'env.txt': 'mine\n' }, report: ['env.txt: kept'], calls: [] });
 });
 
 // Ported from tests/test_updatediff.py, test_skip_update_deleted, where our

@@ -31,7 +31,7 @@
 //     colour:                     # required: an error when nothing supplies it
 //     size: {default: small}      # optional: the default when nothing supplies it
 //   policies:                     # by source path below files/, as written there
-//     "notes.md.jinja": born-once # merge (every path not listed) or born-once
+//     "notes.md.jinja": born-once # merge (every path not listed), born-once or birth-only
 //   birth:                        # commands for whoever creates a directory from the
 //     - [git, init]               # template, each an argument vector; never run here
 //
@@ -79,7 +79,7 @@ export const VARIABLES = 'variables.json';
 const KEYS = ['name', 'questions', 'reads', 'policies', 'birth'];
 const FIELDS = ['type', 'default', 'help', 'when', 'validator', 'choices'];
 const TYPES: readonly string[] = ['str', 'int', 'float', 'bool', 'yaml', 'json'] satisfies QuestionType[];
-const POLICIES: readonly string[] = ['merge', 'born-once'] satisfies Policy[];
+const POLICIES: readonly string[] = ['merge', 'born-once', 'birth-only'] satisfies Policy[];
 /** What a template is called: lowercase letters, digits and hyphens, from a letter. */
 export const TEMPLATE_NAME = /^[a-z][a-z0-9-]*$/;
 const VARIABLE = /^[A-Za-z][A-Za-z0-9_]*$/;
