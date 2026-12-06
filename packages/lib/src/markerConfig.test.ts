@@ -27,10 +27,13 @@ test('parseMarkerConfig reads version, templates and deviations, and every other
 
 test('parseMarkerConfig: a marker without version or templates is valid, and profile and major are answers', () => {
   assert.deepEqual(parseMarkerConfig('---\n---\n\n- A repo.\n'), { deviations: [], answers: {} });
-  assert.deepEqual(parseMarkerConfig('---\nprofile: stateful\nmajor: 1\ndeviations: [PLX-App/Stateful/Seed]\n---\n'), {
-    deviations: ['PLX-App/Stateful/Seed'],
-    answers: { profile: 'stateful', major: 1 },
-  });
+  assert.deepEqual(
+    parseMarkerConfig('---\nprofile: stateful\nmajor: 1\ndeviations: [PLX-Stack/Stateful/Seed]\n---\n'),
+    {
+      deviations: ['PLX-Stack/Stateful/Seed'],
+      answers: { profile: 'stateful', major: 1 },
+    },
+  );
   assert.deepEqual(
     parseMarkerConfig('---\ntemplates:\ndeviations:\n---\n'),
     { templates: [], deviations: [], answers: {} },

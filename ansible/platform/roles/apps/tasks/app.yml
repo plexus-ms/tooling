@@ -35,7 +35,7 @@
 # invoked from. The loopback port is the one assigned
 # in the inventory, interpolated by compose as ${PLEXUS_LOOPBACK_PORT:?…}, so a
 # directory without this file refuses to start instead of publishing on a
-# random port (PLX-App/LoopbackPort). This
+# random port (PLX-Stack/LoopbackPort). This
 # playbook is the file's only writer and always overwrites — the inventory is
 # the truth.
 - name: "{{ app.name }} | write .env (compose setting, platform bindings, values)"
