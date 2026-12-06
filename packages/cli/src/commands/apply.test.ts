@@ -193,3 +193,32 @@ test('apply takes a repo given relatively as the repo it is, not as a directory 
     process.chdir(cwd);
   }
 });
+
+test('apply brings the files in line with a hand-edited declaration of environments and leaves the marker as written', async () => {
+  const templates = join(dir, 'fleet-templates');
+  put(join(templates, 'fleet'), {
+    'template.yml': 'name: fleet\nquestions:\n  environments:\n    type: yaml\n    default: {}\n',
+    'files/branches.txt.jinja':
+      '{% for name, e in environments.items() %}env/{{ name }} from {{ e.promotes_from }}{% if e.auto_promote is defined and e.auto_promote %} (auto){% endif %}\n{% endfor %}',
+  });
+  const marker = (environments: string) =>
+    `---\nversion: ${version}\ntemplates: [fleet]\nenvironments:\n${environments}---\n\nThe prose.\n`;
+  const staging = '  staging:\n    promotes_from: main\n';
+  const repo = join(dir, 'fleet-repo');
+  mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  put(repo, { 'PLEXUS.md': marker(staging), 'branches.txt': 'env/staging from main\n' });
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'init');
+  const edited = marker(
+    `${staging}    auto_promote: true # promotes itself\n  production:\n    promotes_from: staging\n`,
+  );
+  put(repo, { 'PLEXUS.md': edited });
+  const { code } = await plx('-y', 'apply', '--templates', templates, repo);
+  assert.equal(code, 0);
+  assert.equal(
+    readFileSync(join(repo, 'branches.txt'), 'utf8'),
+    'env/staging from main (auto)\nenv/production from staging\n',
+  );
+  assert.equal(readFileSync(join(repo, 'PLEXUS.md'), 'utf8'), edited);
+});

@@ -20,6 +20,16 @@ questions:
     help: "Does this repo publish npm packages from its trunk (changesets, § 5 PLX-Delivery) instead of deploying apps from environment branches?"
     default: false
 
+  # The repo's environments (§ 3 PLX-Delivery): a map from each environment's name to where it promotes from, `main` or
+  # another declared name, and optionally `auto_promote`. The answer is structured and the engine hands it on as given;
+  # it is read and validated in one place, lib's declaredEnvironments.ts, which `plx doctor` runs over it, so no
+  # validator is written here a second time. Empty by default: a repo that declares none deploys nothing.
+  environments:
+    type: yaml
+    help: "The environments of the repo's stacks, as a map of each name (one lowercase word, never main) to promotes_from (main, or another declared name) and optionally auto_promote (true or false), as in {staging: {promotes_from: main, auto_promote: true}, production: {promotes_from: staging}}; each deploys from its branch env/<name>"
+    default: {}
+    when: "{{ not publishes_packages }}"
+
   package_registry:
     type: str
     help: "Where the packages are published (§ 5 PLX-Delivery): npm, the public registry, through OIDC trusted publishing; github, the forge's package registry, private to the tenant, with the workflow's own token"
@@ -115,7 +125,8 @@ policies:
   PLEXUS.md.jinja: born-once
 
 birth:
-  - [git, init]
+  # --initial-branch needs git 2.28 or newer; an older git refuses the flag here.
+  - [git, init, --initial-branch=main]
   - [mise, trust]
   - [mise, install]
   # The two pins the toolchain needs exact, written at birth only (§ 3 PLX-Updates).

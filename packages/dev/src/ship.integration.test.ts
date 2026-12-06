@@ -2288,7 +2288,7 @@ for (const [template, answers, edits] of [
     const end = snapshot(human);
     const expected = { ...start };
     expected['PLEXUS.md'] = {
-      // The questions the templates have gained since the move are spliced into the marker, as their defaults, and the
+      // The questions the templates have gained since the move are spliced into the marker, as their defaults (an empty declaration of environments among them), and the
       // answer to ci_registry, which the version no longer asks, leaves it (the package repo was never asked it).
       text: removeMarkerKeys(
         setMarkerKeys(start['PLEXUS.md']?.text ?? '', {
@@ -2296,7 +2296,7 @@ for (const [template, answers, edits] of [
           templates: [template, 'updates'],
           ...(template === 'repo-turbo'
             ? { postgres: '', repo: '', turbo_cache_host: '' }
-            : { housekeeping: false, repo: '' }),
+            : { environments: {}, housekeeping: false, repo: '' }),
         }),
         template === 'repo-operations' ? ['ci_registry'] : [],
       ),

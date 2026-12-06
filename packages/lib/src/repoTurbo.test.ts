@@ -68,6 +68,7 @@ test('the answers of a plain app repo are the questions’ defaults', async () =
     ci_service_account: true,
     postgres: '',
     turbo_cache_host: '',
+    environments: {},
   });
 });
 
@@ -167,7 +168,7 @@ test('a new repo is born with git, mise and the two exact toolchain pins', async
   assert.deepEqual(
     (await render()).birth.map((b) => b.command),
     [
-      ['git', 'init'],
+      ['git', 'init', '--initial-branch=main'],
       ['mise', 'trust'],
       ['mise', 'install'],
       ['mise', 'exec', '--', 'npx', 'corepack', 'use', 'pnpm@12'],

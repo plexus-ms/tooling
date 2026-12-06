@@ -501,6 +501,16 @@ test('an environment file that cannot be used says why in its own problems, one 
       'host: 192.0.2.1\nenv:\n  PLEXUS_LOOPBACK_PORT: x\n',
       /`PLEXUS_LOOPBACK_PORT` is supplied by the platform/,
     ],
+    [
+      'staging',
+      'host: 192.0.2.1\nenv:\n  PLEXUS_OWN: x\n',
+      /`PLEXUS_OWN` is under the reserved prefix `PLEXUS_`; remove it/,
+    ],
+    [
+      'staging',
+      'host: 192.0.2.1\nsecrets:\n  PLEXUS_OWN: op://a/b/c\n',
+      /`PLEXUS_OWN` is under the reserved prefix `PLEXUS_`; remove it/,
+    ],
     ['Staging', 'host: 192.0.2.1\n', /one lowercase word/],
     ['pre-prod', 'host: 192.0.2.1\n', /one lowercase word/],
     ['stage2', 'host: 192.0.2.1\n', /one lowercase word/],

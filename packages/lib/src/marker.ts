@@ -9,9 +9,11 @@
 // that a verb can say they can go.
 //
 // The configuration (`parseMarkerConfig`) is the frontmatter as the
-// templates' answers: the frontmatter
-// is flat, `version`, `templates` and `deviations` are reserved, and every
-// other key is an answer, `profile` among them. `version` is the
+// templates' answers: `version`, `templates` and `deviations` are reserved, and
+// every other key is an answer, `profile` among them. An answer may be
+// structured: `environments`, the repo's declaration (declaredEnvironments.ts,
+// which reads and validates it), is a map of maps, and the writers below keep
+// a value they do not set as it was. `version` is the
 // Plexus version the repo's sites were last rendered at and belongs in the
 // repo's root marker only, which a reader of one marker cannot tell; that is
 // sites.ts's to enforce. A marker without `templates` is valid and renders

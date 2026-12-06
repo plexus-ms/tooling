@@ -34,8 +34,9 @@
 //             with another YAML parser, and only a string reads the same in both
 //   secrets   a map of names to `op://` pointers, strings; absent reads as empty;
 //             a string that is no pointer is returned and is a problem
-// No name stands in both maps, and none is one `PLATFORM_VARIABLES` lists: the
-// platform supplies those, so no file does.
+// No name stands in both maps, none is one `PLATFORM_VARIABLES` lists (the
+// platform supplies those, so no file does), and none is under `RESERVED_PREFIX`,
+// which belongs to the platform, the deployer and the pipeline.
 // `readEnvironments` returns one `Environment` per file in the order of their
 // names, and never throws: whatever makes a file unusable is a line of its
 // `problems` that names the file, one line per bad value, and the values it
@@ -66,6 +67,13 @@ export const PLATFORM_VARIABLES: readonly string[] = [
   'PLEXUS_TAG',
   'PLEXUS_COMMIT_SHA',
 ];
+
+/** The prefix of the names the platform, the deployer and the pipeline bind: no environment file lists a name under it. */
+export const RESERVED_PREFIX = 'PLEXUS_';
+
+/** Whether an environment file may not list the name: one the platform supplies, or one under `RESERVED_PREFIX`. */
+export const isReservedName = (name: string): boolean =>
+  PLATFORM_VARIABLES.includes(name) || name.startsWith(RESERVED_PREFIX);
 
 /** An SSH destination, parsed. */
 export interface SshTarget {
@@ -145,6 +153,12 @@ export interface Environment {
 /** What an environment's name is: one lowercase word. */
 const ENVIRONMENT_NAME = /^[a-z]+$/;
 
+/** Why a name is no environment's, or undefined: the one rule of the files' names and of the declaration's. */
+export const environmentNameProblem = (name: string): string | undefined =>
+  ENVIRONMENT_NAME.test(name)
+    ? undefined
+    : `\`${name}\` is no environment name; a name is one lowercase word (letters only, no \`-\`)`;
+
 const KEYS = ['host', 'hostname', 'env', 'secrets'];
 
 /** The environments in the files `names` (`<name>.yaml`) of the directory `dir`, by name. */
@@ -167,8 +181,8 @@ async function readEnvironment(ctx: Context, dir: string, label: string): Promis
     problems: [],
   };
   const problem = (text: string) => environment.problems.push(`${label}: ${text}`);
-  if (!ENVIRONMENT_NAME.test(name))
-    problem(`\`${name}\` is no environment name; a name is one lowercase word (letters only, no \`-\`)`);
+  const named = environmentNameProblem(name);
+  if (named) problem(named);
   const unread = (text: string): Environment => {
     problem(text);
     environment.unread = true;
@@ -228,6 +242,8 @@ async function readEnvironment(ctx: Context, dir: string, label: string): Promis
     if (listed('env').includes(variable) && listed('secrets').includes(variable))
       problem(`\`${variable}\` is listed under both \`env\` and \`secrets\``);
     else if (PLATFORM_VARIABLES.includes(variable)) problem(`\`${variable}\` is supplied by the platform; remove it`);
+    else if (isReservedName(variable))
+      problem(`\`${variable}\` is under the reserved prefix \`${RESERVED_PREFIX}\`; remove it`);
   }
   return environment;
 }
