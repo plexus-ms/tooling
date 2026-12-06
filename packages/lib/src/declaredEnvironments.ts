@@ -109,6 +109,16 @@ export const declarationRefusal = (declared: DeclaredEnvironments): string | und
       ? `the repo declares no environment; declare one under ${code(ENVIRONMENTS_KEY)} in the root marker`
       : undefined;
 
+/**
+ * Why `name` is no environment a run may deploy into: the declaration's refusal where no branch deploys, that the
+ * repo does not declare it, naming those it does, and undefined where it declares it.
+ */
+export const environmentRefusal = (declared: DeclaredEnvironments, name: string): string | undefined =>
+  declarationRefusal(declared) ??
+  (declared.environments.some((e) => e.name === name)
+    ? undefined
+    : `the repo declares no environment ${code(name)}; it declares ${declared.environments.map((e) => e.name).join(' and ')}`);
+
 /** The declaration from the value of `environments`: undefined, null and an empty map declare nothing. */
 export function declareEnvironments(value: unknown): DeclaredEnvironments {
   if (value === undefined || value === null) return { environments: [], problems: [] };
