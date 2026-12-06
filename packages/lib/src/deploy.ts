@@ -215,6 +215,7 @@ export async function deploy(ctx: Context, options: DeployOptions): Promise<Depl
   const named = repo.stacks.map((s) => ({ stack: s, file: s.environments.find((e) => e.name === environment) }));
   refuseFiles(repo.root, named, environment);
   refuseMissingToken(repo.root, named);
+  refuseTemplated([repo.root, ...named.flatMap(({ file }) => (file ? [file.file] : [])), tmpdir()]);
   const legs = named.flatMap(({ stack, file }): Leg[] =>
     file ? [{ stack: stack.name, file: file.file, host: file.host as string }] : [],
   );
@@ -342,6 +343,18 @@ function refuseFiles(
   );
   if (lines.length > 0)
     throw new UsageError(`${lines.join('\n')}\nno stack was deployed into ${environment}; plx doctor reports the same`);
+}
+
+/**
+ * Ansible templates a path it is given that holds `{{` or `{%`, on the deployer, so that the file it looks for is
+ * not the one named: a checkout, a file or the scratch directory with either in its path is refused.
+ */
+function refuseTemplated(paths: string[]): void {
+  const bad = paths.filter((path) => /\{[{%]/.test(path));
+  if (bad.length > 0)
+    throw new UsageError(
+      `${bad.join(', ')} holds \`{{\` or \`{%\`, which Ansible would template on this machine, so the playbook would read another path: move the checkout, or set TMPDIR elsewhere; nothing ran`,
+    );
 }
 
 /**
