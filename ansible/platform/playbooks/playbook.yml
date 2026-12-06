@@ -13,10 +13,10 @@
 # host (the deploy user, the deploy root, the proxy with its directory of route
 # fragments, and the one rule by which the deploy user reloads the proxy), and
 # the stack playbook (plexus.platform.stack) does everything one environment
-# needs. It starts, re-creates and removes no container, and changes nothing
-# below the deploy root but the root's own owner. `plexus_apps`, the records of
-# earlier versions, is not read; a host that still sets it is told so, and the
-# run goes on.
+# needs. It starts, re-creates and removes no container, changes nothing below
+# the deploy root, and writes no route. `plexus_apps`, the records of earlier
+# versions, is not read; a host that still sets records in it is told so, and
+# the run goes on.
 #
 # A fresh host is reached as root once (`-u root`), which creates the admins;
 # every later run connects as an admin, and the first of those closes root
