@@ -39,6 +39,10 @@ hk = "latest"
 # allow_low_downloads only waives npm's young-package heuristics.
 "npm:@plexus-ms/cli" = { version = "{{ _plexus_version }}", allow_low_downloads = true }
 "npm:@plexus-ms/cli-ci" = { version = "{{ _plexus_version }}", allow_low_downloads = true }
+{%- if not publishes_packages %}
+# What plx-ci image makes the image of a version with, in the registry, from the image of its build: no build, no layer moved.
+crane = "0.22"
+{%- endif %}
 {%- if postgres %}
 # The database of test and e2e: a real server from a binary, never a container or an emulation.
 "conda:postgresql" = "{{ postgres }}"

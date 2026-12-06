@@ -28,6 +28,7 @@ export {
   readChangeset,
   workspaceGlobs,
 } from './changeset.ts';
+export { commitVersion } from './commitVersion.ts';
 export { type Compose, declaresHealthcheck, type Mapping, parseCompose } from './compose.ts';
 export { filesWithConflictMarkers, hasConflictMarkers, hasUnmergedEntries } from './conflicts.ts';
 export { type Consumer, expectedBranch, findRepos } from './consumers.ts';
