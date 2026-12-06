@@ -3,12 +3,15 @@
 # plexus.platform.stack mounts; its header says what it does, in order.
 #
 # Given on every run, with no default (`-e`, as `plx deploy` passes them):
-#   stack_name          the stack's name, as in `shop`
-#   stack_environment   the environment's name, one lowercase word, as in `staging`
-#   stack_compose_file  the stack's rendered compose file on the machine that
-#                       runs the playbook, every app's image pinned by digest
+#   stack_name              the stack's name, as in `shop`
+#   stack_environment_file  the environment's file on the machine that runs
+#                           the playbook, as in `stack/staging.yaml`; the
+#                           environment is named after it
+#   stack_compose_file      the stack's rendered compose file on that machine,
+#                           every app's image pinned by digest
 
-# Where the environments live on the host, each in <stack_root>/<stack>-<environment>.
+# Where the environments live on the host, each in <stack_root>/<stack>-<environment>
+# (PLX-Stack/HostDirectory; the role deploy_user gives the deploy user the same path).
 stack_root: /opt/stacks
 
 # How long, in seconds, the deploy waits for every service that declares a

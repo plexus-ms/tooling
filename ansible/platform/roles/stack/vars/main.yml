@@ -1,0 +1,11 @@
+---
+# The forms tasks/environment.yml holds an environment's file to.
+# host: [user@]address[:port], an IPv6 address in brackets where a port
+# follows; the groups are the user, a bracketed address, its port, an address
+# without a colon, its port, and a bare IPv6 address.
+stack_host_form: "^(?:([A-Za-z0-9_][A-Za-z0-9._-]*)@)?\
+  (?:\\[([0-9A-Fa-f:.]+)\\](?::([0-9]+))?\
+  |([A-Za-z0-9][A-Za-z0-9.-]*)(?::([0-9]+))?\
+  |([0-9A-Fa-f.]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*))$"
+# hostname, lowercased: a DNS name, labels of letters, digits and -.
+stack_hostname_form: '^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?$'

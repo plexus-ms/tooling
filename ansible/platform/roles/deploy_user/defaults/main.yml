@@ -5,14 +5,18 @@
 # stack contract names for every environment (PLX-Stack/HostDirectory).
 #
 # The plexus_ variables are shared with other roles (plexus.host.docker adds
-# the user to the docker group), so they keep that prefix and have no default
-# here; set them in the operations repo's group variables:
-#   plexus_deploy_user    the user's name
+# the user to the docker group), so they keep that prefix; set them in the
+# operations repo's group variables:
 #   plexus_deploy_pubkey  the public key the deployer connects with; unset or
 #                         empty: no key is authorized
 #   plexus_ghcr_user      the registry login the user pulls the stacks' images
 #   plexus_ghcr_token     with, renewed on every run; an unset or empty token:
 #                         no login, the images are public or an earlier login stands
+
+# The user's name, by convention the same on every host: the stack playbook
+# reads it from this file and connects as it where an environment's host names
+# no user.
+plexus_deploy_user: plexus # noqa: var-naming[no-role-prefix]
 
 # Further groups for the deploy user, e.g. the group an image's sshd policy
 # admits logins from.
