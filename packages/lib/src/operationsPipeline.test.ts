@@ -122,10 +122,10 @@ test('the job repo of on_commit and on_pr asks for a repo slot under byom and th
   }
 });
 
-test('the triggers, the Markdown filter, the permissions and the cancelling of a newer push are those of the reusable form', async () => {
+test('the triggers, the Markdown filter of on_pr alone, the permissions and the cancelling of a newer push are those of the reusable form', async () => {
   const { on_commit, on_pr } = await operations();
   assert.deepEqual(on_commit.workflow.on, {
-    push: { 'branches-ignore': ['env/qa', 'env/live'], 'paths-ignore': ['**/*.md'] },
+    push: { 'branches-ignore': ['env/qa', 'env/live'] },
   });
   assert.deepEqual(on_pr.workflow.on, { pull_request: { 'paths-ignore': ['**/*.md'] } });
   for (const { workflow } of [on_commit, on_pr]) {
@@ -252,7 +252,7 @@ test('an operations repo that declares no environment has no deploy.yml and no p
   const workflows = pathsOf(result).filter((path) => path.startsWith('.github/workflows/'));
   assert.deepEqual(workflows, ['.github/workflows/on_commit.yml', '.github/workflows/on_pr.yml']);
   const on_commit = parse(textOf(result, '.github/workflows/on_commit.yml')) as Workflow;
-  assert.deepEqual(on_commit.on, { push: { branches: ['**'], 'paths-ignore': ['**/*.md'] } });
+  assert.deepEqual(on_commit.on, { push: { branches: ['**'] } });
 });
 
 test('an environment of an operations repo that promotes itself has the app repo’s promotion workflow, after a green run of on_commit or deploy', async () => {

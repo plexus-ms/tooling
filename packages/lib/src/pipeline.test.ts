@@ -368,10 +368,10 @@ test('a newer push to the same ref cancels the job repo in all three workflows; 
   assert.notEqual(deploy?.concurrency?.group, repo?.concurrency?.group);
 });
 
-test('on_commit and on_pr start no run for a change to nothing but Markdown; on_push has no filter', async () => {
+test('on_pr starts no run for a change to nothing but Markdown; on_commit and on_push have no filter, so that every push has a run to promote from', async () => {
   const { on_commit, on_pr, on_push } = await appRepo();
   assert.deepEqual(on_commit.workflow.on, {
-    push: { 'branches-ignore': ['env/qa', 'env/live'], 'paths-ignore': ['**/*.md'] },
+    push: { 'branches-ignore': ['env/qa', 'env/live'] },
   });
   assert.deepEqual(on_pr.workflow.on, { pull_request: { 'paths-ignore': ['**/*.md'] } });
   assert.deepEqual(on_push.workflow.on, { push: { branches: ['env/qa', 'env/live'] }, workflow_dispatch: null });
@@ -397,7 +397,7 @@ test('a repo that declares no environment, or whose declaration is invalid, has 
     const workflows = pathsOf(result).filter((path) => path.startsWith('.github/workflows/'));
     assert.deepEqual(workflows, ['.github/workflows/on_commit.yml', '.github/workflows/on_pr.yml']);
     const on_commit = parse(textOf(result, '.github/workflows/on_commit.yml')) as Workflow;
-    assert.deepEqual(on_commit.on, { push: { branches: ['**'], 'paths-ignore': ['**/*.md'] } });
+    assert.deepEqual(on_commit.on, { push: { branches: ['**'] } });
     for (const path of workflows) assert.doesNotMatch(textOf(result, path), /env\//, path);
   }
 });
