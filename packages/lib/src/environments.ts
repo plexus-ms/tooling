@@ -36,8 +36,10 @@
 //             a string that is no pointer is returned and is a problem
 // No name stands in both maps, none is one `PLATFORM_VARIABLES` lists (the
 // platform supplies those, so no file does), and none is under `RESERVED_PREFIX`,
-// which belongs to the platform, the deployer and the pipeline: that holds for
-// a name no stack is given as well (`UNPROVIDED_VARIABLES`).
+// which belongs to the platform, the deployer and the pipeline.
+// `unprovidedFindings` tells a compose file that interpolates a name under
+// `RESERVED_PREFIX` that the platform does not provide, or `PLEXUS_TAG` but
+// at the end of a service's image.
 // `readEnvironments` returns one `Environment` per file in the order of their
 // names, and never throws: whatever makes a file unusable is a line of its
 // `problems` that names the file, one line per bad value, and the values it
@@ -51,7 +53,10 @@
 // environment to give: those it interpolates without a default (`${NAME}`,
 // `$NAME`, `${NAME:?message}`, `${NAME?message}`), not the ones with a
 // default or an alternative (`${NAME:-x}`, `${NAME-x}`, `${NAME:+x}`,
-// `${NAME+x}`); `$$` is compose's escape and no variable. It reads every
+// `${NAME+x}`); `$$` is compose's escape and no variable. A reference inside
+// a default or an alternative is read as compose reads it: `${NAME:?m}` and
+// `${NAME?m}` there are required, since compose fails where the default is
+// taken and the name is unset, and any other reference there is not. It reads every
 // value of the document, as compose does (services, top-level `volumes` and
 // `networks`, `x-` fields, lists), and no key. Compose fills them from `.env`,
 // that is from `env`, and never from `.env.secret`.
@@ -259,9 +264,10 @@ function closeOf(text: string, from: number): number {
 
 /**
  * Every variable of every string of the compose file, once each, with whether
- * some reference gives it no default or alternative. A reference inside the
- * default or alternative of another is read, as compose reads it, and needs
- * nothing of the environment.
+ * some reference gives it no default or alternative, or an error message. A
+ * reference inside the default or alternative of another is read, as compose
+ * reads it, and needs something of the environment only with an error
+ * message.
  */
 function references(document: unknown): Map<string, { required: boolean }> {
   const found = new Map<string, { required: boolean }>();
@@ -276,9 +282,10 @@ function references(document: unknown): Map<string, { required: boolean }> {
         const inDefault = defaults.some((until) => index < until);
         if (bare !== undefined) note(bare, !inDefault);
         else if (braced !== undefined) {
-          const withDefault = /^:?[-+]/.test(value.slice(end, end + 2));
+          const after = value.slice(end, end + 2);
+          const withDefault = /^:?[-+]/.test(after);
           if (withDefault) defaults.push(closeOf(value, end));
-          note(braced, !withDefault && !inDefault);
+          note(braced, /^:?\?/.test(after) || (!withDefault && !inDefault));
         }
       }
     } else if (Array.isArray(value)) value.forEach(visit);
@@ -325,11 +332,11 @@ export function unprovidedFindings(compose: Compose): string[] {
   return [...references(withoutTaggedImages(compose.document)).keys()].flatMap((name) => {
     if (name === 'PLEXUS_TAG')
       return [
-        `compose.yaml interpolates \`${name}\` outside the \`image\` of a service: the commit of a deploy reaches no container; ${IMAGE_KNOWS}`,
+        `compose.yaml interpolates \`${name}\` anywhere but at the end of a service's \`image\`, with nothing after it and no default: the commit of a deploy reaches no container; ${IMAGE_KNOWS}`,
       ];
     if (name.startsWith(RESERVED_PREFIX) && !PLATFORM_VARIABLES.includes(name))
       return [
-        `compose.yaml interpolates \`${name}\`: a name under \`${RESERVED_PREFIX}\` is provided by the platform or not at all, and no environment file can list it; ${IMAGE_KNOWS}, and the compose file interpolates none of them`,
+        `compose.yaml interpolates \`${name}\`: a compose file can interpolate only the names under \`${RESERVED_PREFIX}\` that the platform provides to it (\`PLEXUS_LOOPBACK_PORT\`, and \`PLEXUS_TAG\` at the end of an image), and no environment file can list another; an image carries its own variables to its container, not to the compose file; ${IMAGE_KNOWS}, and the compose file interpolates none of them`,
       ];
     return [];
   });

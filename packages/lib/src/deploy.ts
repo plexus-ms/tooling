@@ -39,13 +39,11 @@
 //      app reads no registry. An app's image that does not resolve refuses
 //      the whole run before any host is reached, and a registry that refuses
 //      the client names `docker login <registry>`; a read of a digest that
-//      takes more than two minutes is stopped and does not resolve. So does a
-//      service the loader names as running an app whose image in the rendered
-//      file, read again, is not pinned by its digest: one that takes its image
-//      through a merge key, or is an alias of a whole mapping, named with
-//      where its image comes from. Each rendered file is
-//      written into a directory of the run's own under the system's temporary
-//      directory.
+//      takes more than two minutes is stopped and does not resolve. An image
+//      an app's service takes through a merge key or an alias of an `x-` field
+//      puts the tag variable outside a service's image, which the first step
+//      refuses. Each rendered file is written into a directory of the run's
+//      own under the system's temporary directory.
 //   4. Ansible: `ansible-playbook --syntax-check plexus.platform.stack` once;
 //      ansible-playbook not on the PATH, or a playbook it cannot load (the
 //      collection, or its dependency community.docker, not where Ansible
@@ -115,7 +113,7 @@ import { rmSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { type Document, isAlias, isMap, isScalar, isSeq, parseDocument } from 'yaml';
+import { isAlias, isScalar, parseDocument } from 'yaml';
 import { parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
 import { write } from './effects.ts';
@@ -432,46 +430,7 @@ async function renderStack(
   if (unresolved.length > 0) return { unresolved };
   const pinnedOf = new Map(pins.map((p) => [p.image, p.pinned]));
   const text = pinImages(original, stack, pinnedOf);
-  const unpinned = unpinnedApps(text, original, stack);
-  return unpinned.length > 0 ? { unresolved: unpinned } : { text };
-}
-
-/** A digest-pinned image reference. */
-const BY_DIGEST = /@sha256:[0-9a-f]{64}$/;
-
-/**
- * Every service the loader names as running an app whose image in the
- * rendered file, merge keys and same-file `extends` resolved, is not pinned by
- * its digest, with where its image comes from in the file as written: the
- * pin rewrites only a service's own `image:`, so an image it takes through a
- * merge key, or as an alias of a whole mapping, would run the commit's tag.
- */
-function unpinnedApps(text: string, original: string, stack: Stack): string[] {
-  const { services } = parseCompose(text, stack.compose);
-  const doc = parseDocument(original);
-  return stack.apps
-    .filter(({ service }) => !BY_DIGEST.test(String(services[service]?.image ?? '')))
-    .map(({ service }) => {
-      const image = services[service]?.image;
-      const runs = image === undefined ? 'an image this file does not name' : `\`${String(image)}\``;
-      return `${stack.name}: the service \`${service}\` would run ${runs}, not an image pinned by its digest: ${whence(doc, service)}, which plx deploy does not rewrite; write the image in the service itself, \`image: <name>:\${PLEXUS_TAG}\``;
-    });
-}
-
-/** Where a service's image comes from, as the file is written. */
-function whence(doc: Document, service: string): string {
-  const node = doc.getIn(['services', service], true);
-  if (isAlias(node)) return `the service is the alias \`*${node.source}\``;
-  const merge = isMap(node) ? node.items.find((pair) => isScalar(pair.key) && pair.key.value === '<<') : undefined;
-  if (merge) return `its image comes through the merge key \`<<: ${aliasesOf(merge.value)}\``;
-  return 'it has no `image:` of its own';
-}
-
-/** A merge key's value as written: an alias, or a list of them. */
-function aliasesOf(node: unknown): string {
-  if (isAlias(node)) return `*${node.source}`;
-  if (isSeq(node)) return `[${node.items.map(aliasesOf).join(', ')}]`;
-  return String(isScalar(node) ? node.value : node);
+  return { text };
 }
 
 /**
