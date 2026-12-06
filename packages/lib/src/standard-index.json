@@ -249,6 +249,11 @@
     "PLX-Updates/LocalConfig",
     "PLX-Updates/UpdateBot",
     "PLX-Updates/FromTemplates",
-    "PLX-Updates/Interval"
+    "PLX-Updates/Interval",
+    "PLX-Stack/NoCommittedSecrets",
+    "PLX-Stack/EnvironmentFile",
+    "PLX-Stack/EnvironmentParity",
+    "PLX-Stack/EnvironmentCoverage",
+    "PLX-Stack/HostnamePort"
   ]
 }
