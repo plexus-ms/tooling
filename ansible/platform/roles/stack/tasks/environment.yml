@@ -54,10 +54,24 @@
     # Each pointer resolved where the playbook runs, by the vault's CLI and the
     # session or token it finds there; the value as the vault holds it, a
     # trailing newline included. Read in a dry run too, to tell whether
-    # .env.secret would change.
+    # .env.secret would change. Each read is given stack_secret_timeout seconds
+    # by the Python that runs Ansible, which kills op where it does not answer
+    # and exits 124.
     - name: Resolve the secrets
       ansible.builtin.command:
-        argv: [op, read, --no-newline, "{{ item.value }}"]
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - |
+            import subprocess, sys
+            try:
+                sys.exit(subprocess.run(['op', 'read', '--no-newline', sys.argv[2]], timeout=float(sys.argv[1])).returncode)
+            except subprocess.TimeoutExpired:
+                sys.exit(124)
+            except FileNotFoundError:
+                sys.exit('op, the vault\'s CLI, is not on the PATH')
+          - "{{ stack_secret_timeout }}"
+          - "{{ item.value }}"
         strip_empty_ends: false
       loop: "{{ stack_file.secrets | default({}, true) | dict2items }}"
       register: stack_reads
@@ -66,14 +80,22 @@
       check_mode: false
       no_log: true
 
+    # A value that is empty in the vault is refused: it is never a secret, and
+    # mostly a field that was never filled. The line names the pointer, never
+    # a value.
     - name: Check that every secret was read
-      when: stack_failed_reads | length > 0
+      when: (stack_failed_reads + stack_empty_reads) | length > 0
       vars:
         stack_failed_reads: "{{ stack_reads.results | default([]) | rejectattr('rc', 'equalto', 0) | list }}"
+        stack_empty_reads: "{{ stack_reads.results | default([]) | selectattr('rc', 'equalto', 0) | selectattr('stdout', 'equalto', '') | list }}"
+        stack_failed: "{{ (stack_failed_reads + stack_empty_reads) | first }}"
       ansible.builtin.fail:
         msg: >-
-          the secret {{ stack_failed_reads[0].item.key }} ({{ stack_failed_reads[0].item.value }}) could not be read:
-          {{ (stack_failed_reads[0].stderr | default('', true) or stack_failed_reads[0].msg | default('no message')).splitlines() | last }}
+          the secret {{ stack_failed.item.key }} ({{ stack_failed.item.value }})
+          {{ 'is empty in the vault' if stack_failed.rc == 0
+             else ('could not be read: op read did not answer within ' ~ stack_secret_timeout ~ ' seconds, mostly because it waits'
+                   ~ ' for an unlock nobody answers: a locked app or an expired session where it runs') if stack_failed.rc == 124
+             else ('could not be read: ' ~ (stack_failed.stderr | default('', true) or stack_failed.msg | default('no message')).splitlines() | last) }}
 
     - name: Add the environment's host
       vars:
