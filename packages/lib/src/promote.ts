@@ -93,8 +93,11 @@ export async function promote(ctx: Context, dir: string, name: string): Promise<
     outcome: from === null ? 'created' : 'fast-forwarded',
   };
 
+  const n = `${commits} ${commits === 1 ? 'commit' : 'commits'}`;
   ctx.say(
-    `${from === null ? `create ${branch} on ${REMOTE}` : `move ${branch} on ${REMOTE} from ${from.slice(0, 7)}`} at ${to.slice(0, 7)}, the head of ${source}: ${commits} ${commits === 1 ? 'commit' : 'commits'}`,
+    from === null
+      ? `create ${branch} on ${REMOTE} at ${to.slice(0, 7)}, the head of ${source}: ${n}`
+      : `move ${branch} on ${REMOTE} from ${from.slice(0, 7)} to ${to.slice(0, 7)}, the head of ${source}: ${n}`,
   );
   if (!(await ctx.confirm(`push ${branch}?`))) throw new Error('aborted; nothing was pushed');
   await ctx.apply([run('git', ['push', '--no-verify', REMOTE, `${to}:refs/heads/${branch}`], { cwd: dir })]);

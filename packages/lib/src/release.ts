@@ -32,6 +32,7 @@ import { commitVersion } from './commitVersion.ts';
 import type { Context } from './context.ts';
 import { DEFAULT_BRANCH } from './declaredEnvironments.ts';
 import { run } from './effects.ts';
+import { detailOf } from './io.ts';
 import { preflightForge } from './version.ts';
 
 /** How far the version moves. */
@@ -114,7 +115,7 @@ export async function release(ctx: Context, dir: string, step: ReleaseStep): Pro
   });
   const url = await ctx.effect(create).catch((error: unknown) => {
     throw new Error(
-      `the tag ${version} is pushed and its release is not (${error instanceof Error ? error.message : String(error)}): create it with \`gh release create ${version} --verify-tag --title ${version}\` and the notes of the commits since ${previous ?? 'the start'}`,
+      `the tag ${version} is pushed and its release is not (${detailOf(error)}): create it with \`gh release create ${version} --verify-tag --title ${version}\` and the notes of the commits since ${previous ?? 'the start'}`,
     );
   });
   return { version, previous, commit, commits, url: url?.trim() || null };
