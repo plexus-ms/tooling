@@ -185,6 +185,13 @@ export {
 } from './pull.ts';
 export { type RecursiveOptions, updateRecursive } from './recursive.ts';
 export {
+  RELEASE_STEPS,
+  type Released,
+  type ReleaseStep,
+  release,
+  renderReleased,
+} from './release.ts';
+export {
   type CompendiumCheck,
   checkCommitMessage,
   checkCompendium,

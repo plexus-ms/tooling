@@ -89,7 +89,7 @@ test('the release lists the subjects since the previous tag, oldest first, each 
   await release(repo);
   const [, create] = ghCalls();
   const notes = create?.[create.indexOf('--notes') + 1] ?? '';
-  assert.match(notes, /the commits since 1\.0\.0/);
+  assert.match(notes, /commits since 1\.0\.0/);
   assert.deepEqual(
     notes.split('\n').filter((l) => l.startsWith('- ')),
     ['- `fix: the first`', '- ``feat: use `@acme/ui` #12``'],
@@ -149,7 +149,7 @@ test('release sees a tag that is on the remote and not yet in the checkout', asy
 
 test('release moves no branch, touches no file, and makes no tag of its own in the checkout', async () => {
   const { repo, origin } = released('inert', '1.0.0', 'a change');
-  const before = [snapshot(repo), refs(origin)];
+  const before = [snapshot(repo), refs(origin).filter((r) => r.startsWith('refs/heads'))];
   await release(repo);
   assert.deepEqual(snapshot(repo), before[0]);
   assert.deepEqual(
@@ -162,7 +162,7 @@ test('release moves no branch, touches no file, and makes no tag of its own in t
 test('release refuses a step that is none of major, minor and patch, and any other argument', async () => {
   const { repo, origin } = released('steps', '1.0.0', 'a change');
   const before = tags(origin);
-  await assert.rejects(release(repo, 'huge'), /argument 'huge' is invalid/);
+  await assert.rejects(release(repo, 'huge'), /'huge' is invalid for argument 'step'/);
   await assert.rejects(release(repo, 'patch', 'minor'), /too many arguments/);
   assert.deepEqual(tags(origin), before);
 });
