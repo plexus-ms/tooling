@@ -273,8 +273,10 @@ test('the notes of a release reach gh on its standard input, whatever their leng
   execFileSync('git', ['fast-import', '--quiet'], { cwd: repo, input });
   git(repo, 'push', '-q', 'origin', 'main');
   ghCalls();
-  const { code } = await release(repo);
+  const { code, stderr } = await release(repo);
   assert.equal(code, 0);
+  assert.ok(stderr.split('\n').length < 60, 'the narration shows some of the subjects and counts the rest');
+  assert.match(stderr, /and 2980 more/);
   const notes = ghStdin();
   assert.ok(notes.length > 300_000, `${notes.length} bytes`);
   assert.ok(notes.includes(subject(2999)));
