@@ -149,6 +149,10 @@ test('promote --dry-run prints what it would push and pushes nothing', async () 
   const before = refs(origin);
   const { code, stderr } = await plx('--dry-run', 'promote', 'staging', '-C', repo);
   assert.equal(code, 0);
+  assert.match(
+    stderr,
+    /^dry run, nothing will be pushed: create env\/staging on origin at [0-9a-f]{7}, the head of main: 1 commit$/m,
+  );
   assert.match(stderr, /\[dry-run\] \$ \(cd .*git push --no-verify origin [0-9a-f]{40}:refs\/heads\/env\/staging/);
   assert.deepEqual(refs(origin), before);
 });
