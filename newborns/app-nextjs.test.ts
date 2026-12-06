@@ -310,7 +310,7 @@ for (const profile of PROFILES) {
   });
 }
 
-test("publish pushes every app's image under build-<hash> and the commit, and a commit that changes no input of the builds only tags them", async () => {
+test("publish pushes every app's image under build-<hash>, build-<hash>-<version> and the commit, and a commit that changes no input of the builds only tags them", async () => {
   // The forge's registry: one on loopback, and a Docker config of the test's own, which holds no login.
   const limits = ['--cpus', '4', '--memory', '6g', '--pids-limit', '1000'];
   const started = await sh('docker', ['run', '-d', '--rm', ...limits, '-p', '127.0.0.1::5000', 'registry:2'], here);

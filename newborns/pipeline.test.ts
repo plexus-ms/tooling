@@ -23,9 +23,9 @@
 //
 // The repo has two apps from app-nextjs: `web`, with two E2E suites, and `site`,
 // without one. The first run passes every step and pushes each app's image
-// under build-<hash> and the commit. A second run on the same content replays
-// check, test, build and e2e from the caches and only tags each image with the
-// new commit. A run on a machine that names no cache server builds each app
+// under build-<hash>, build-<hash>-<version> and the commit. A second run on
+// the same content replays check, test, build and e2e from the caches and only
+// tags each image with the new commit. A run on a machine that names no cache server builds each app
 // once, in the step build: e2e and publish replay that build from the job's
 // local cache, and the image holds the very directory e2e ran against. Where
 // a suite fails, the step after e2e finds in the checkout, at the path it
@@ -219,7 +219,7 @@ const VERBS = ['mise run test', 'mise run build', 'mise run e2e'];
 let firstSha = '';
 const hashes: Record<string, string> = {};
 
-test('the first run passes every step of the job repo, setup handing the key on, and pushes each app’s image under build-<hash> and the commit', async () => {
+test('the first run passes every step of the job repo, setup handing the key on, and pushes each app’s image under build-<hash>, build-<hash>-<version> and the commit', async () => {
   put(here, { 'docker-config/config.json': {} });
   firstSha = await gitOk(origin, 'rev-parse', 'HEAD');
   const run = await repoJob(firstSha);
