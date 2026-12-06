@@ -13,8 +13,13 @@
 //      remote's is git's refusal, shown as git words it
 //   3. find the head of `origin/main` and its version among the tags the
 //      remote has (0.0.0 where there is none): a tag made here and not pushed
-//      does not count; refuse where `origin/main` holds no commit since that
-//      tag, a release listing nothing
+//      does not count. Where `origin/main` holds no commit since that tag,
+//      there is nothing to release, unless the tag sits on the head and GitHub
+//      has no release for it (`gh release view`), as after a `gh` that failed
+//      in step 6: the run says the tag has no release yet and, after the same
+//      question, creates that release with the notes the first run wrote (the
+//      commits since the newest of the other tags), whatever the step, and
+//      tags nothing
 //   4. compute the next version, a step of that version (`minor` by default;
 //      the first release of a repo without tags is 0.1.0 whichever the step),
 //      and refuse where its tag exists already
@@ -105,38 +110,34 @@ export async function release(ctx: Context, dir: string, step: ReleaseStep): Pro
   );
   const last = await commitVersion(ctx, root, main, remoteTags);
   const previous = last === NONE ? null : last;
-  const since = previous === null ? commit : `refs/tags/${previous}..${commit}`;
-  const commits = Number(await read(['rev-list', '--count', since]));
-  if (previous !== null && commits === 0)
-    throw new Error(`nothing to release: ${main} is at ${previous} already, with no commit since`);
+  const { commits, subjects } = await since(ctx, root, previous, commit);
+  if (previous !== null && commits === 0) {
+    const tagged = await read(['rev-parse', `refs/tags/${previous}^{commit}`]);
+    const released = await ctx.read('gh', ['release', 'view', previous], { cwd: root }).then(
+      () => true,
+      () => false,
+    );
+    if (tagged !== commit || released)
+      throw new Error(`nothing to release: ${main} is at ${previous} already, with no commit since`);
+    return finishRelease(ctx, root, previous, commit, new Set([...remoteTags].filter((t) => t !== previous)));
+  }
   const version = nextVersion(last, step);
   const held = await read(['rev-parse', '-q', '--verify', `refs/tags/${version}^{commit}`]).catch(() => null);
   if (held !== null)
     throw new Error(
       `${version} exists already, at ${held.slice(0, 7)}: ${step} would reuse it; move or delete that tag, or take a larger step`,
     );
-  const subjects =
-    previous === null ? [] : (await read(['log', '--reverse', '--format=%s', since])).split('\n').filter(Boolean);
   const notes = releaseNotes(previous, subjects);
 
   ctx.say(
     `tag ${main} (${commit.slice(0, 7)}) as ${version}${previous === null ? ', the first version' : `, ${step} of ${previous}`}: ${commits} ${commits === 1 ? 'commit' : 'commits'}`,
   );
-  for (const subject of subjects.slice(0, SHOWN)) ctx.say(`  ${subject}`);
-  if (subjects.length > SHOWN) ctx.say(`  … and ${subjects.length - SHOWN} more`);
+  listed(ctx, subjects);
   if (!(await ctx.confirm(`tag ${main} as ${version}, push the tag and create its release?`)))
     throw new Error('aborted; nothing was pushed');
   await ctx.apply([run('git', ['push', '--no-verify', REMOTE, `${commit}:refs/tags/${version}`], { cwd: root })]);
-  const create = run('gh', ['release', 'create', version, '--verify-tag', '--title', version, '--notes-file', '-'], {
-    cwd: root,
-    input: notes,
-  });
-  const url = await ctx.effect(create).catch((error: unknown) => {
-    throw new Error(
-      `the tag ${version} is pushed and its release is not (${detailOf(error)}): create it with \`${finish(version, previous)}\``,
-    );
-  });
-  return { version, previous, commit, commits, url: url?.trim() || null };
+  const url = await createRelease(ctx, root, version, notes);
+  return { version, previous, commit, commits, url };
 }
 
 /** The result line of a release. */
@@ -145,8 +146,51 @@ export function renderReleased(r: Released): string {
   return `✓ ${r.version} tagged on ${r.commit.slice(0, 7)} (${n}${r.previous === null ? '' : ` since ${r.previous}`})${r.url === null ? '' : `: ${r.url}`}`;
 }
 
-/** A command that finishes a release whose tag is pushed, with its notes from a pipe or short enough to type. */
-const finish = (version: string, previous: string | null): string =>
-  previous === null
-    ? `gh release create ${version} --verify-tag --title ${version} --notes 'The first release.'`
-    : `git log --reverse --format='- %s' ${previous}..${version} | gh release create ${version} --verify-tag --title ${version} --notes-file -`;
+/** The commits of `commit` since the version `previous` (all of them, none listed, where there is none). */
+async function since(ctx: Context, root: string, previous: string | null, commit: string) {
+  const read = (args: string[]) => ctx.read('git', args, { cwd: root }).then((out) => out.trim());
+  const range = previous === null ? commit : `refs/tags/${previous}..${commit}`;
+  const commits = Number(await read(['rev-list', '--count', range]));
+  const subjects =
+    previous === null ? [] : (await read(['log', '--reverse', '--format=%s', range])).split('\n').filter(Boolean);
+  return { commits, subjects };
+}
+
+/** The first subjects of a release to the narration, and the count of the rest. */
+function listed(ctx: Context, subjects: string[]): void {
+  for (const subject of subjects.slice(0, SHOWN)) ctx.say(`  ${subject}`);
+  if (subjects.length > SHOWN) ctx.say(`  … and ${subjects.length - SHOWN} more`);
+}
+
+/** `gh release create` for a tag the remote has; the tag is pushed and the release is not where it fails. */
+async function createRelease(ctx: Context, root: string, version: string, notes: string): Promise<string | null> {
+  const create = run('gh', ['release', 'create', version, '--verify-tag', '--title', version, '--notes-file', '-'], {
+    cwd: root,
+    input: notes,
+  });
+  const url = await ctx.effect(create).catch((error: unknown) => {
+    throw new Error(`the tag ${version} is pushed and its release is not (${detailOf(error)}); run plx release again`);
+  });
+  return url?.trim() || null;
+}
+
+/**
+ * Create the release of the newest tag, which sits on the head of `origin/main` and has none: the notes are those
+ * the run that pushed the tag wrote (the commits since the newest of the other tags), and nothing is tagged.
+ */
+async function finishRelease(
+  ctx: Context,
+  root: string,
+  version: string,
+  commit: string,
+  others: ReadonlySet<string>,
+): Promise<Released> {
+  const last = await commitVersion(ctx, root, `${REMOTE}/${DEFAULT_BRANCH}`, others);
+  const previous = last === NONE ? null : last;
+  const { commits, subjects } = await since(ctx, root, previous, commit);
+  ctx.say(`the tag ${version} has no release yet: create it, with the commits since ${previous ?? 'the start'}`);
+  listed(ctx, subjects);
+  if (!(await ctx.confirm(`create the release of ${version}?`))) throw new Error('aborted; nothing was created');
+  const url = await createRelease(ctx, root, version, releaseNotes(previous, subjects));
+  return { version, previous, commit, commits, url };
+}

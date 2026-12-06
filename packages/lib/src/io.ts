@@ -219,8 +219,11 @@ export function realIo(prompt?: Io['prompt']): Io {
           else reject(new ExecError(render(command, args), code, stderr, stdout));
         });
         if (options.input !== undefined) {
-          // A process that exits without reading its input fails by its exit code; the broken pipe is no error of ours.
-          child.stdin?.on('error', () => {});
+          // A process that exits without reading its input fails by its exit code; its broken pipe is no error of ours,
+          // and any other failure to write fails the call.
+          child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
+            if (error.code !== 'EPIPE') reject(error);
+          });
           child.stdin?.end(options.input);
         }
       }),
