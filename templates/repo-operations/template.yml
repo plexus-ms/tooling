@@ -22,6 +22,15 @@ questions:
     help: "GitHub org of the tenant (image registry owner and forge org)"
     default: "{{ tenant }}"
 
+  # The repo's environments (§ 3 PLX-Delivery): a map from each environment's name to where it promotes from, `main` or
+  # another declared name, and optionally `auto_promote`. The answer is structured and the engine hands it on as given;
+  # it is read and validated in one place, lib's declaredEnvironments.ts, which `plx doctor` runs over it, so no
+  # validator is written here a second time. Empty by default: a repo that declares none deploys nothing.
+  environments:
+    type: yaml
+    help: "The environments of the repo's stacks, as a map of each name (one lowercase word, never main) to promotes_from (main, or another declared name) and optionally auto_promote (true or false), as in {staging: {promotes_from: main, auto_promote: true}, production: {promotes_from: staging}}; each deploys from its branch env/<name>"
+    default: {}
+
   infrastructure:
     type: bool
     help: "Does this tenant build its own infrastructure layer (Proxmox hypervisor, backup server, ingress VM) instead of buying hosts from a provider? Adds infrastructure.yml, the mount of plexus.infrastructure.playbook"
@@ -123,6 +132,6 @@ policies:
   "{% if ci_jobs_strategy == 'byom' %}ci{% endif %}/hosts.auto.tfvars": born-once
 
 birth:
-  - [git, init]
+  - [git, init, --initial-branch=main]
   - [mise, trust]
   - [mise, install]
