@@ -28,7 +28,7 @@
       when: stack_hostname | length > 0
       ansible.builtin.script:
         cmd: >-
-          route.sh {{ stack_root | quote }} {{ ingress_fragments_dir | quote }} {{ stack_project }} {{ stack_hostname }}
+          route.sh {{ stack_root | quote }} {{ ingress_fragments_dir | quote }} {{ stack_project | quote }} {{ stack_hostname | quote }}
           {{ stack_port_range | quote }} {{ 'check' if ansible_check_mode else '' }}
       register: stack_route
       changed_when: "'route=changed' in stack_route.stdout"
@@ -57,9 +57,10 @@
              | combine({'PLEXUS_LOOPBACK_PORT': stack_route.stdout | regex_findall('port=([0-9]+)') | first}
                        if stack_route is not skipped else {})}) }}
 
+    # The lookup gives no string, but none, for an environment without secrets.
     - name: Render .env.secret
       ansible.builtin.set_fact:
-        stack_secret_text: "{{ lookup('ansible.builtin.template', 'dotenv.j2', template_vars={'variables': stack_secrets}) }}"
+        stack_secret_text: "{{ lookup('ansible.builtin.template', 'dotenv.j2', template_vars={'variables': stack_secrets}) or '' }}"
       no_log: true
 
     - name: Look for the files in place
@@ -191,9 +192,9 @@
     # file the run replaced from its previous copy, and one it created removed.
     # After a first deploy, to no compose.yaml: its containers and networks go,
     # its volumes stay, and .env and .env.secret stay with the port the route
-    # names.
+    # names. A dry run has written nothing to undo.
     - name: Undo the writes
-      when: stack_written | default([]) | length > 0
+      when: stack_written | default([]) | length > 0 and not ansible_check_mode
       block:
         - name: Restore the files the run replaced
           when: stack_existed['compose.yaml'] and stack_existed[item]

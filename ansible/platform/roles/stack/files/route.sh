@@ -6,10 +6,14 @@
 #      serves it;
 #   2. takes the environment's loopback port from its .env, and where that
 #      names none, the lowest port of the range that neither another
-#      directory's .env nor another environment's fragment names;
+#      directory's .env nor another environment's fragment names, and that
+#      nothing on the host listens on (TCP, IPv4 and IPv6, as /proc/net/tcp
+#      and /proc/net/tcp6 list it, which every Linux host has);
 #   3. writes the fragment <fragments>/<project>.caddy where its text changes,
 #      and reloads the proxy through the deploy user's one sudo rule; where the
-#      proxy refuses the reload, it puts back what was there.
+#      proxy refuses the reload, it puts back what was there, and says what
+#      `caddy validate` says of the configuration with the new fragment, which
+#      the deploy user can run (the ingress role's header).
 # It prints `port=<port> route=changed|unchanged`, or why it refuses, and then
 # exits 1. With `check` last it takes no lock, writes and reloads nothing, and
 # prints what it would do. The fragment's shape and the reload rule are the
@@ -21,6 +25,7 @@ root=$1 fragments=$2 project=$3 hostname=$4 first=${5%-*} last=${5#*-} check=${6
 fragment=$fragments/$project.caddy
 
 if [ "$check" != check ]; then
+  command -v flock >/dev/null || { echo "flock, of util-linux, is not on this host; the deploy takes its lock with it"; exit 1; }
   exec 9>>"$root/.lock"
   flock -w 300 9 || { echo "$root/.lock is held by another deploy and was not released within 300 seconds"; exit 1; }
 fi
@@ -49,6 +54,10 @@ if [ -z "$port" ]; then
     [ -f "$other" ] && [ "$other" != "$fragment" ] &&
       taken="$taken$(sed -n 's/^[[:space:]]*import stack \([0-9][0-9]*\).*/\1/p' "$other" | tr '\n' ' ')"
   done
+  # The local port, in hex, of each socket in state 0A, LISTEN.
+  for hex in $(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | sed -n 's/^ *[0-9]*: [0-9A-Fa-f]*:\([0-9A-Fa-f]*\) [0-9A-Fa-f]*:[0-9A-Fa-f]* 0A .*/\1/p'); do
+    taken="$taken$((0x$hex)) "
+  done
   port=$first
   while case "$taken" in *" $port "*) true ;; *) false ;; esac; do port=$((port + 1)); done
   [ "$port" -le "$last" ] || { echo "no port from $first to $last is free on this host for $project"; exit 1; }
@@ -62,9 +71,12 @@ fi
 if [ "$check" != check ]; then
   previous=$(cat "$fragment" 2>/dev/null) && had=1 || had=0
   printf '%s\n' "$text" >"$fragment.new" && mv "$fragment.new" "$fragment"
-  if ! said=$(sudo -n /usr/bin/systemctl reload caddy 2>&1); then
+  if ! sudo -n /usr/bin/systemctl reload caddy >/dev/null 2>&1; then
+    # Its error, as a line `Error: …` or a log line of level error.
+    why=$(caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1 |
+      sed -n -e 's/^Error: //p' -e 's/.*"level":"error".*"msg":"\([^"]*\)".*/\1/p' | tail -1)
     if [ "$had" = 1 ]; then printf '%s\n' "$previous" >"$fragment.new" && mv "$fragment.new" "$fragment"; else rm -f "$fragment"; fi
-    echo "the proxy refused the route of $hostname, which is as it was; caddy validate on the host says why: $(printf '%s' "$said" | head -1)"
+    echo "the proxy refused to reload with the route of $hostname, which is as it was${why:+: caddy validate says $why}"
     exit 1
   fi
 fi

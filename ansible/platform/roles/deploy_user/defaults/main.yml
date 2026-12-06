@@ -1,8 +1,7 @@
 ---
 # The unprivileged user that owns the deploy root and as which the stack
 # playbook deploys over SSH; the role creates both, and changes nothing below
-# the root. The deploy root is /opt/stacks and no variable: it is the path the
-# stack contract names for every environment (PLX-Stack/HostDirectory).
+# the root. The deploy root is no setting: vars/main.yml names it.
 #
 # The plexus_ variables are shared with other roles (plexus.host.docker adds
 # the user to the docker group), so they keep that prefix; set them in the

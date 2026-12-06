@@ -10,7 +10,7 @@
 # Not recursive: what lies below is the stack playbook's.
 - name: Give the deploy user the deploy root
   ansible.builtin.file:
-    path: /opt/stacks
+    path: "{{ deploy_user_root }}"
     state: directory
     owner: "{{ plexus_deploy_user }}"
     group: "{{ plexus_deploy_user }}"

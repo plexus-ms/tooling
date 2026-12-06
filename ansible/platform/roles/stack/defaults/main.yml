@@ -10,13 +10,18 @@
 #   stack_compose_file      the stack's rendered compose file on that machine,
 #                           every app's image pinned by digest
 
-# Where the environments live on the host, each in <stack_root>/<stack>-<environment>
-# (PLX-Stack/HostDirectory; the role deploy_user gives the deploy user the same path).
-stack_root: /opt/stacks
+# Where the environments live on the host, each in <stack_root>/<stack>-<environment>:
+# the deploy root, which the playbook reads from the role deploy_user's vars.
+stack_root: "{{ deploy_user_root }}"
 
 # The ports an environment's loopback port is taken from, <first>-<last>: the
 # lowest that no other environment on the host holds, taken once and kept.
 stack_port_range: 20000-20999
+
+# How long, in seconds, each `op read` may take where the playbook runs
+# before the deploy fails; a read that hangs waits mostly for an unlock
+# nobody answers.
+stack_secret_timeout: 30
 
 # How long, in seconds, the deploy waits for every service that declares a
 # healthcheck to turn healthy: the whole wait, which a healthcheck's

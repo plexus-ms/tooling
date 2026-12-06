@@ -73,10 +73,12 @@ fail() {
 }
 
 # The vault's CLI as the playbook calls it: `op read --no-newline op://<path>`
-# prints the file $work/vault/<path> as it is.
+# prints the file $work/vault/<path> as it is; a path ending in /locked waits,
+# as op does for an unlock nobody answers.
 cat >"$work/bin/op" <<'EOF'
 #!/bin/sh
 [ "$1 $2" = 'read --no-newline' ] || { echo "op: the stand-in reads, with --no-newline, and does not $*" >&2; exit 2; }
+case $3 in */locked) exec sleep 599 ;; esac
 [ -f "$VAULT/${3#op://}" ] || { echo "[ERROR] could not read secret '$3': no such item" >&2; exit 1; }
 cat "$VAULT/${3#op://}"
 EOF
@@ -269,13 +271,24 @@ hostname: "qa.example.com {"' 'host: localhost
 env: {PLEXUS_LOOPBACK_PORT: "3000"}' 'host: localhost
 env: {TOKEN: a}
 secrets: {TOKEN: op://acme/shop/qa/token}' 'host: localhost
-domain: qa.example.com' '- host: localhost'; do
+domain: qa.example.com' '- host: localhost' 'host: "localhost\n"' 'host: localhost
+hostname: "qa.example.com\n"'; do
   printf '%s\n' "$file" >"$work/env/qa.yaml"
   deploy qa "$work/v1.yaml"
   [ "$status" != 0 ] || fail "$file: exit code 0"
   [[ $line == "$run-shop-qa: failed: 'Check the environment's file' failed: $work/env/qa.yaml is not an environment"* ]] ||
     fail "$file: last line: $line"
   [ ! -e "$stacks/$run-shop-qa" ] || fail "$file: the directory was laid out"
+done
+echo "✓ $case"
+
+case='a run narrowed by --limit, --tags or --skip-tags'
+# Each would leave out the deploy, or the line that says how it ended.
+for narrowed in '--limit localhost' '--tags deploy' '--skip-tags deploy'; do
+  deploy staging "$work/v2.yaml" $narrowed
+  [ "$status" != 0 ] || fail "$narrowed: exit code 0"
+  [ "$line" = "the stack: failed: 'Check the arguments' failed: the stack playbook takes no --limit, --tags or --skip-tags; it deploys the environment's file whole" ] ||
+    fail "$narrowed: last line: $line"
 done
 echo "✓ $case"
 
@@ -441,7 +454,7 @@ done
 [ "$(image_of staging web)" = "$web_v2" ] || fail "web does not run $web_v2"
 echo "✓ $case"
 
-case='a secret that cannot be read'
+case='a secret that cannot be read, is empty, or does not answer'
 snapshot() { find "$stacks/$run-shop-staging" -type f -exec sha256sum {} + | sort; }
 before=$(snapshot)
 environment staging 'env:' '  GREETING: hello' 'secrets:' '  DB_PASSWORD: op://acme/shop/staging/missing'
@@ -450,6 +463,20 @@ deploy staging "$work/no-worker.yaml"
 [[ $line == "$run-shop-staging: failed: "*"the secret DB_PASSWORD (op://acme/shop/staging/missing) could not be read: "*"no such item" ]] ||
   fail "last line: $line"
 [ "$(snapshot)" = "$before" ] || fail "a file of the environment changed"
+secret op://acme/shop/staging/empty ''
+environment staging 'env:' '  GREETING: hello' 'secrets:' '  DB_PASSWORD: op://acme/shop/staging/empty'
+deploy staging "$work/no-worker.yaml"
+[ "$status" != 0 ] || fail "an empty secret: exit code 0"
+[ "$line" = "$run-shop-staging: failed: 'Check that every secret was read' failed: the secret DB_PASSWORD (op://acme/shop/staging/empty) is empty in the vault" ] ||
+  fail "an empty secret: last line: $line"
+[ "$(snapshot)" = "$before" ] || fail "an empty secret: a file of the environment changed"
+environment staging 'env:' '  GREETING: hello' 'secrets:' '  DB_PASSWORD: op://acme/shop/staging/locked'
+deploy staging "$work/no-worker.yaml" -e stack_secret_timeout=2
+[ "$status" != 0 ] || fail "a read that does not answer: exit code 0"
+[[ $line == "$run-shop-staging: failed: "*"the secret DB_PASSWORD (op://acme/shop/staging/locked) could not be read: op read did not answer within 2 seconds"*unlock* ]] ||
+  fail "a read that does not answer: last line: $line"
+[ "$(snapshot)" = "$before" ] || fail "a read that does not answer: a file of the environment changed"
+! pgrep -f 'sleep 599' >/dev/null || fail "the read that did not answer is still running"
 echo "✓ $case"
 
 case='a deploy of the files in place that fails'
@@ -466,6 +493,28 @@ deploy staging "$work/no-worker.yaml"
 [[ $line == "$run-shop-staging: failed: "*unhealthy* ]] || fail "last line: $line"
 [ "$(snapshot)" = "$before" ] || fail "a file of the environment changed"
 docker run --rm --name "$run-probe" -v "$run-shop-staging_data:/data" busybox:1.37 sh -c 'echo ran >> /data/migrated'
+echo "✓ $case"
+
+case='an environment whose secrets are all dropped'
+# .env.secret stays, empty: the services that loaded it are re-created without
+# the values.
+web_id=$(container staging web)
+environment staging 'env:' '  GREETING: hello' "  ODD: '${value//\'/\'\'}'"
+deploy staging "$work/no-worker.yaml" --check --diff
+[ "$status" = 0 ] || fail "a dry run: exit code $status"
+[ "$line" = "$run-shop-staging: would deploy" ] || fail "a dry run: last line: $line"
+deploy staging "$work/no-worker.yaml"
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-shop-staging: deployed" ] || fail "last line: $line"
+[ -f "$stacks/$run-shop-staging/.env.secret" ] && [ ! -s "$stacks/$run-shop-staging/.env.secret" ] || fail ".env.secret is not there and empty"
+[ "$(stat -c %a "$stacks/$run-shop-staging/.env.secret")" = 600 ] || fail ".env.secret is not 0600"
+[ "$(container staging web)" != "$web_id" ] || fail "web was not re-created"
+[ -z "$(value_of staging API_TOKEN)" ] || fail "web still sees API_TOKEN"
+[ "$(health_of staging web)" = healthy ] || fail "web is not healthy"
+deploy staging "$work/no-worker.yaml"
+[ "$line" = "$run-shop-staging: unchanged" ] || fail "run again: last line: $line"
+deploy staging "$work/no-worker.yaml" --check
+[ "$line" = "$run-shop-staging: unchanged" ] || fail "a dry run, run again: last line: $line"
 echo "✓ $case"
 
 case='a first deploy whose migrate fails, beside a container of the project'
@@ -584,13 +633,17 @@ status=0
 timeout 600 ansible-playbook -i "$work/host.yml" --tags platform --skip-tags caddy plexus.platform.playbook </dev/null >"$work/out" 2>&1 || status=$?
 [ "$status" = 0 ] || fail "the platform playbook: exit code $status"
 # Beyond what the platform playbook does: this daemon's socket for the deploy
-# user, in place of a daemon of the host's own, and the proxy on 127.0.0.1 and
-# the run's ports, with certificates from its own CA.
+# user, in place of a daemon of the host's own; the proxy on 127.0.0.1 and the
+# run's ports, with certificates from its own CA; and a route of an earlier
+# version, in /etc/caddy/apps.caddy as a host in migration has it, which the
+# root imports as the ingress role writes it where the file is there.
 gid=$(stat -c %g /var/run/docker.sock)
 on sh -c "ln -s /docker.sock /run/docker.sock && { getent group $gid >/dev/null || groupadd -g $gid docker; } &&
   usermod -aG \$(getent group $gid | cut -d: -f1) plexus"
 on sh -c "printf '{\n\thttp_port $http\n\thttps_port $https\n\tdefault_bind 127.0.0.1\n\tlocal_certs\n\tskip_install_trust\n}\n' |
-  cat - /etc/caddy/Caddyfile >/etc/caddy/Caddyfile.run && mv /etc/caddy/Caddyfile.run /etc/caddy/Caddyfile && systemctl reload caddy" ||
+  cat - /etc/caddy/Caddyfile >/etc/caddy/Caddyfile.run && mv /etc/caddy/Caddyfile.run /etc/caddy/Caddyfile" &&
+  printf 'legacy.example.com {\n\trespond "legacy"\n}\n' | docker exec -i "$host" sh -c 'cat >/etc/caddy/apps.caddy' &&
+  on sed -i 's|^import /etc/caddy/stacks/|import /etc/caddy/apps*.caddy\n&|' /etc/caddy/Caddyfile && on systemctl reload caddy ||
   fail "the proxy does not take the run's ports"
 echo "✓ $case"
 
@@ -712,12 +765,50 @@ deploy_on "$run-docs" qa -e stack_port_range="$first-$first"
 on test ! -e "/etc/caddy/stacks/$run-docs-qa.caddy" || fail "a fragment was written"
 echo "✓ $case"
 
+case='a port of the range that something on the host listens on'
+docker run -d --rm --name "$run-listener" --network host busybox:1.37 httpd -f -p "127.0.0.1:$((first + 3))" >/dev/null
+for _ in $(seq 50); do curl -s -o /dev/null -m 1 "http://127.0.0.1:$((first + 3))/" && break; sleep 0.2; done
+site "$run-docs" listened 'hostname: listened.docs.example.com' 'env:' '  GREETING: docs listened'
+deploy_on "$run-docs" listened
+docker rm -f "$run-listener" >/dev/null
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-docs-listened: deployed" ] || fail "last line: $line"
+[ "$(port_of "$run-docs-listened")" = "$((first + 4))" ] || fail "the port is $(port_of "$run-docs-listened"), not $((first + 4))"
+[ "$(get listened.docs.example.com /)" = 'docs listened 200' ] || fail "the route: $(get listened.docs.example.com /)"
+echo "✓ $case"
+
+case='a hostname the routes of an earlier version serve'
+# The new environment's: refused by the proxy, its fragment gone and nothing
+# else written; an environment's fragment that changes to it: put back as it was.
+site "$run-docs" older 'hostname: legacy.example.com' 'env:' '  GREETING: docs older'
+deploy_on "$run-docs" older
+[ "$status" != 0 ] || fail "a new environment: exit code 0"
+[[ $line == "$run-docs-older: failed: "*"the proxy refused to reload with the route of legacy.example.com, which is as it was: caddy validate says "*legacy.example.com* ]] ||
+  fail "a new environment: last line: $line"
+on test ! -e "/etc/caddy/stacks/$run-docs-older.caddy" || fail "a new environment: the refused fragment is still there"
+on test ! -e "/opt/stacks/$run-docs-older" || fail "a new environment: the directory was laid out"
+[ "$(get legacy.example.com /)" = 'legacy 200' ] || fail "the earlier version's route: $(get legacy.example.com /)"
+fragment_before=$(on cat "/etc/caddy/stacks/$run-shop-staging.caddy") env_before=$(on cat "/opt/stacks/$run-shop-staging/.env")
+site "$run-shop" staging 'hostname: legacy.example.com' 'env:' '  GREETING: shop staging'
+deploy_on "$run-shop" staging
+[ "$status" != 0 ] || fail "a changed fragment: exit code 0"
+[[ $line == "$run-shop-staging: failed: "*"the proxy refused to reload with the route of legacy.example.com, which is as it was: caddy validate says "*legacy.example.com* ]] ||
+  fail "a changed fragment: last line: $line"
+[ "$(on cat "/etc/caddy/stacks/$run-shop-staging.caddy")" = "$fragment_before" ] || fail "a changed fragment: it was not put back"
+[ "$(on cat "/opt/stacks/$run-shop-staging/.env")" = "$env_before" ] || fail "a changed fragment: .env changed"
+[ "$(get staging.shop.example.com /)" = 'shop staging 200' ] || fail "a changed fragment: the route: $(get staging.shop.example.com /)"
+site "$run-shop" staging 'hostname: staging.shop.example.com' 'env:' '  GREETING: shop staging'
+echo "✓ $case"
+
 case='a route the proxy refuses'
+# A fragment that does not parse, written by hand; Caddy names the file where
+# the parse fails, which can be the one after it.
 printf 'broken.example.com {\n' | docker exec -i -u plexus "$host" sh -c "cat >/etc/caddy/stacks/$run-broken.caddy"
 site "$run-docs" preview 'hostname: preview.docs.example.com' 'env:' '  GREETING: docs preview'
 deploy_on "$run-docs" preview
 [ "$status" != 0 ] || fail "exit code 0"
-[[ $line == "$run-docs-preview: failed: "*"the proxy refused the route of preview.docs.example.com"* ]] || fail "last line: $line"
+[[ $line == "$run-docs-preview: failed: "*"the proxy refused to reload with the route of preview.docs.example.com, which is as it was: caddy validate says adapting config"* ]] ||
+  fail "last line: $line"
 on test ! -e "/etc/caddy/stacks/$run-docs-preview.caddy" || fail "the refused fragment is still there"
 as_deploy rm "/etc/caddy/stacks/$run-broken.caddy"
 as_deploy sudo -n /usr/bin/systemctl reload caddy || fail "the proxy does not reload once the broken fragment is gone"
