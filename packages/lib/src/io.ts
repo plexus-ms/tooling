@@ -218,7 +218,11 @@ export function realIo(prompt?: Io['prompt']): Io {
           else if (code === 0) resolve(stdout);
           else reject(new ExecError(render(command, args), code, stderr, stdout));
         });
-        if (options.input !== undefined) child.stdin?.end(options.input);
+        if (options.input !== undefined) {
+          // A process that exits without reading its input fails by its exit code; the broken pipe is no error of ours.
+          child.stdin?.on('error', () => {});
+          child.stdin?.end(options.input);
+        }
       }),
     readFile: (path) => readFile(path, 'utf8'),
     writeFile: (path, content) => writeFile(path, content),
