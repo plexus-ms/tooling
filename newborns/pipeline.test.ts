@@ -38,7 +38,18 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { parse } from 'yaml';
 import { type Caches, startCaches } from './caches.ts';
-import { born, bornStacks, close, freePort, open, put, relock, sh, tryRun } from './helpers.ts';
+import {
+  born,
+  bornStacks,
+  close,
+  freePort,
+  open,
+  put,
+  relock,
+  STACK_FILE_ENVIRONMENTS,
+  sh,
+  tryRun,
+} from './helpers.ts';
 import { type Done, gitOk, of, type Step, walk } from './jobs.ts';
 
 const BROWSERS = join(import.meta.dirname, '..', 'node_modules', '.cache', 'ms-playwright');
@@ -96,7 +107,7 @@ before(async () => {
     tenant: 'acme',
     repo: 'web',
     ci_strategy: 'byom',
-    environments: ENVIRONMENTS,
+    environments: STACK_FILE_ENVIRONMENTS,
   });
   await born(join(repo, 'apps', 'web'), ['app-nextjs'], { name: '@acme/web' });
   await born(join(repo, 'e2e', 'web'), ['e2e-playwright'], { app: '@acme/web' });
@@ -219,9 +230,6 @@ async function push(name: string, edit: (dir: string) => void | Promise<void>): 
   await gitOk(clone, 'push', '-q', 'origin', 'HEAD');
   return gitOk(clone, 'rev-parse', 'HEAD');
 }
-
-/** What the stack template's two environment files stand for, declared as the doctor requires. */
-const ENVIRONMENTS = '{staging: {promotes_from: main}, production: {promotes_from: staging}}';
 
 const VERBS = ['mise run test', 'mise run build', 'mise run e2e'];
 let firstSha = '';

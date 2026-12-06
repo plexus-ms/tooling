@@ -321,17 +321,24 @@ test('a directory inside a repo whose root has no marker is a new repo of its ow
 // The two sites the verb exists for, from the bundled templates.
 const bundled = createRequire(import.meta.url)('../package.json') as { version: string };
 
-/** The environments the stack template's two files stand for, declared as the doctor requires. */
+/**
+ * The `stack` template writes `production.yaml` and `staging.yaml` by name while the repo declares no environment,
+ * so a newborn with a stack fails `PLX-Stack/FileNamesDeclared`: the repos that must pass the doctor declare the
+ * two names. The stack template is to render the files from the declaration, which removes this.
+ */
 const FILE_ENVIRONMENTS = { staging: { promotes_from: 'main' }, production: { promotes_from: 'staging' } };
 
-/** A newborn of repo-turbo with updates beside it, named `shop`, its birth faked and git made by hand: the app finds its repo by git. */
-async function bornTurbo() {
+/**
+ * A newborn of repo-turbo with updates beside it, named `shop`, its birth faked and git made by hand: the app finds its
+ * repo by git. It declares the two environments of the stack template's files, unless `declared` is false.
+ */
+async function bornTurbo(declared = true) {
   const target = scratch.fresh('turbo');
   const { ctx, ran } = recording();
   const created = await newSite(ctx, {
     dir: target,
     templates: ['repo-turbo', 'updates'],
-    answers: { tenant: 'acme', repo: 'shop', environments: FILE_ENVIRONMENTS },
+    answers: { tenant: 'acme', repo: 'shop', ...(declared ? { environments: FILE_ENVIRONMENTS } : {}) },
     plxVersion: bundled.version,
     root: templatesRoot(),
   });
@@ -360,7 +367,7 @@ async function doctorOf(target: string): Promise<{ findings: string[]; units: nu
   }
 }
 
-test('a repo from repo-turbo with updates beside it, an app from app-nextjs and a stack from stack in it: the trees and the markers, and the newborn repo passes the doctor', async () => {
+test('a repo from repo-turbo with updates beside it, an app from app-nextjs and a stack from stack in it: the trees and the markers, and the newborn repo that declares the stack files’ two environments passes the doctor', async () => {
   const { target, ran, created: repo } = await bornTurbo();
   assert.equal(repo.kind, 'repo');
   assert.deepEqual(repo.files, [
@@ -469,6 +476,17 @@ test('a repo born with environments holds the declaration in its marker, read ba
   // Without a file for one of them, or with a file for one that is not declared, it fails.
   write(target, { 'stack/qa.yaml': file('192.0.2.3', 'qa.shop.example.com') });
   assert.deepEqual((await doctorOf(target)).findings.length, 1);
+});
+
+test('a newborn repo with a stack and no declaration fails the doctor for both files the stack template writes', async () => {
+  const { target } = await bornTurbo(false);
+  await nested(join(target, 'apps', 'web'), ['app-nextjs'], { name: 'web' });
+  await nested(join(target, 'stack'), ['stack'], { apps: 'web' });
+  assert.deepEqual(
+    (await doctorOf(target)).findings.map((f) => f.replace(/ names the environment.*/, '')),
+    ['.: stack/production.yaml', '.: stack/staging.yaml'],
+  );
+  assert.ok((await doctorOf(target)).findings.every((f) => f.includes('does not declare under `environments`')));
 });
 
 test('a stateful stack whose app carries the migration passes the doctor as born', async () => {

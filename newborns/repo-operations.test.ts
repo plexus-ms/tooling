@@ -28,7 +28,20 @@ import {
 import { join, relative } from 'node:path';
 import { after, before, test } from 'node:test';
 import { parse } from 'yaml';
-import { assertBuilt, born, bornStacks, close, git, mise, open, pass, put, sh, tryRun } from './helpers.ts';
+import {
+  assertBuilt,
+  born,
+  bornStacks,
+  close,
+  git,
+  mise,
+  open,
+  pass,
+  put,
+  STACK_FILE_ENVIRONMENTS,
+  sh,
+  tryRun,
+} from './helpers.ts';
 
 let here = '';
 before(async () => {
@@ -524,7 +537,7 @@ interface DeployStep {
 test('the job deploy of a newborn operations repo deploys two stacks of third-party software through its own steps, and one that fails leaves the other deployed', async () => {
   const dir = await born(join(here, 'deploy-job'), ['repo-operations', 'updates'], {
     tenant: 'acme',
-    environments: '{staging: {promotes_from: main}, production: {promotes_from: staging}}',
+    environments: STACK_FILE_ENVIRONMENTS,
   });
   const root = join(here, 'deploy-run');
   const bin = runnerTools(root);
