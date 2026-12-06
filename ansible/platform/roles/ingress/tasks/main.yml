@@ -1,12 +1,41 @@
 ---
 # Counterpart of caddy (PLX-Ingress): caddy installs and enables the server;
 # this role owns its configuration and runs after it in the platform playbook,
-# since validating the configuration needs the binary.
+# since validating the configuration needs the binary. It knows no stack: it
+# writes the root Caddyfile and prepares what the stack playbook writes routes
+# with, and writes no route itself.
 #
-# The routes of earlier versions: they rendered every route of the host from
-# plexus_apps into /etc/caddy/apps.caddy. This role no longer writes that file
-# and never removes it: the root configuration imports it for as long as it is
-# there.
+# What the stack playbook uses, by these names:
+#   - The directory of route fragments, ingress_fragments_dir
+#     (/etc/caddy/stacks), owned by the deploy user. One file per environment
+#     that has a hostname, <stack>-<environment>.caddy, and exactly
+#       <hostname> {
+#       	import stack <loopback port>
+#       }
+#     The root Caddyfile imports every *.caddy there and defines the snippet
+#     `stack`: the proxy to 127.0.0.1:<port>, the refusal of /healthz and the
+#     maintenance page, the same for every stack.
+#   - The reload rule, /etc/sudoers.d/reload-caddy, exactly
+#       <deploy user> ALL=(root) NOPASSWD: /usr/bin/systemctl reload caddy
+#     run as `sudo -n /usr/bin/systemctl reload caddy`. The reload reads the
+#     whole configuration again; where it is invalid (a fragment that does not
+#     parse, a hostname that two files serve), the reload fails, the proxy goes
+#     on serving what it served, and every later reload, of any stack's, and
+#     this role's validation fail too until the file is mended or removed. The
+#     deploy user can run `caddy validate --config /etc/caddy/Caddyfile` first.
+#
+# While a host migrates, the routes of earlier versions and the fragments
+# coexist. Earlier versions rendered every route of the host from plexus_apps
+# into /etc/caddy/apps.caddy; this role no longer writes that file and never
+# removes it, and the root Caddyfile imports it, where it was there when the
+# root was written, beside the fragments. The proxy refuses a hostname that
+# both serve, so a person takes an environment's hostname out of apps.caddy
+# before the environment's first deploy that writes its fragment: the old
+# route goes on being served until that deploy's reload moves the hostname to
+# the fragment. A fragment serves a hostname whole: a hostname apps.caddy
+# splits by path prefix among several deployments moves to one environment,
+# or each deployment takes a hostname of its own. Once apps.caddy holds no
+# route, the person deletes it; the next run of this role drops its import.
 
 - name: Look for the routes of earlier versions
   ansible.builtin.stat:

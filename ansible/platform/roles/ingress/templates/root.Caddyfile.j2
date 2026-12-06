@@ -62,8 +62,11 @@
 {% if ingress_earlier_routes.stat.exists %}
 
 # The routes earlier versions rendered from the inventory's records, left as
-# they were until removed by hand.
-import /etc/caddy/apps.caddy
+# they were until removed by hand. A pattern, not the path: Caddy imports
+# nothing for a pattern that matches no file but refuses a missing path, so
+# apps.caddy can be deleted without a run of the platform playbook. Keep no
+# other file here whose name begins with apps and ends in .caddy.
+import /etc/caddy/apps*.caddy
 {% endif %}
 
 # The stacks' routes, one fragment per environment, written by the stack playbook.
