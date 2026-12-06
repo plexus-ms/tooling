@@ -2353,7 +2353,6 @@ ${SITE_SERVICES}    ports: ["127.0.0.1:\${PLEXUS_LOOPBACK_PORT:?set}:3000"]
       REGION: \${REGION:-eu}
       SHA: \${PLEXUS_COMMIT_SHA:-}
       PROJECT: \${COMPOSE_PROJECT_NAME}
-      TOKEN: \${API_TOKEN:?the token}
       ESCAPED: $\${NOT_A_VARIABLE}
 `;
 const PRODUCTION =
@@ -2422,8 +2421,8 @@ test("a variable the compose file requires that an environment lists nowhere fai
     }),
   );
   assert.deepEqual(missing.sort(), [
-    'compose.yaml requires `MODE`, which production.yaml lists under neither `env` nor `secrets`',
-    'compose.yaml requires `MODE`, which staging.yaml lists under neither `env` nor `secrets`',
+    'compose.yaml requires `MODE`, which production.yaml does not list under `env`',
+    'compose.yaml requires `MODE`, which staging.yaml does not list under `env`',
   ]);
   const alone = await environmentFindings(
     environmentFiles({
@@ -2435,14 +2434,19 @@ test("a variable the compose file requires that an environment lists nowhere fai
   assert.deepEqual(alone, []);
 });
 
-test('a variable listed under secrets covers the compose file as one under env does', async () => {
+test('a variable the compose file requires and an environment lists only under secrets is not covered: compose fills it from .env', async () => {
   const swapped = environmentFiles({
     'production.yaml':
       'host: 192.0.2.1\nhostname: shop.example.com\nsecrets:\n  API_TOKEN: op://a/b/c\n  MODE: op://a/b/mode\n',
-    'staging.yaml':
-      'host: 192.0.2.2\nhostname: s.example.com\nsecrets:\n  API_TOKEN: op://a/b/c\n  MODE: op://a/b/mode\n',
+    'staging.yaml': STAGING,
   });
-  assert.deepEqual(await environmentFindings(swapped), []);
+  const found = await environmentFindings(swapped);
+  assert.ok(
+    found.includes(
+      'compose.yaml requires `MODE`, which production.yaml lists under `secrets` only; compose fills `${…}` from `.env`, and a secret reaches a container through `env_file`, so list it under `env`',
+    ),
+    found.join('\n'),
+  );
 });
 
 test('a compose file that binds PLEXUS_LOOPBACK_PORT needs a hostname in every environment, and one that does not needs none', async () => {
@@ -2458,4 +2462,47 @@ test('a compose file that binds PLEXUS_LOOPBACK_PORT needs a hostname in every e
     'production.yaml has a `hostname`, but compose.yaml binds no `PLEXUS_LOOPBACK_PORT`, so the environment gets no port and no route',
     'staging.yaml has a `hostname`, but compose.yaml binds no `PLEXUS_LOOPBACK_PORT`, so the environment gets no port and no route',
   ]);
+});
+
+/** The variables the compose file requires, as production.yaml is told, over the compose file `text`. */
+async function requiredBy(text: string): Promise<string[]> {
+  const found = await environmentFindings(environmentFiles({ 'compose.yaml': text }));
+  return found.flatMap((p) => /^compose\.yaml requires `(\w+)`, which production\.yaml/.exec(p)?.[1] ?? []).sort();
+}
+const ENV_ONLY = FROM_ENV.replace(/ {6}MODE: .*\n/, '');
+
+test('every value of the compose file is read for the variables it requires, as compose reads it: top-level volumes, networks, x- fields and lists, not keys', async () => {
+  const extra = `  extra:
+    image: postgres:16
+    command: ["run", "\${IN_LIST}"]
+    environment:
+      BARE: $BARE_VARIABLE
+    labels:
+      "\${IN_KEY}": value
+x-note: \${IN_X_FIELD}
+volumes:
+  data:
+    name: \${IN_VOLUME}
+networks:
+  back:
+    name: \${IN_NETWORK}
+`;
+  const needed = await requiredBy(compose(ENV_ONLY.replace(/ {4}environment:\n$/, '')) + extra);
+  assert.deepEqual(needed, ['BARE_VARIABLE', 'IN_LIST', 'IN_NETWORK', 'IN_VOLUME', 'IN_X_FIELD']);
+});
+
+test('a variable with a default or an alternative is not required, in any of the four forms; one with an error message is', async () => {
+  const extra = `  extra:
+    image: postgres:16
+    environment:
+      A: \${DEFAULT_DASH-x}
+      B: \${DEFAULT_COLON_DASH:-x}
+      C: \${ALT_PLUS+x}
+      D: \${ALT_COLON_PLUS:+x}
+      E: \${MESSAGE:?say}
+      F: \${MESSAGE_PLAIN?say}
+      G: \${PLAIN}
+`;
+  const needed = await requiredBy(compose(ENV_ONLY.replace(/ {4}environment:\n$/, '')) + extra);
+  assert.deepEqual(needed, ['MESSAGE', 'MESSAGE_PLAIN', 'PLAIN']);
 });
