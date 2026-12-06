@@ -45,6 +45,7 @@ test('release of a repo without tags is 0.1.0: it tags origin/main, pushes the t
     commit: head,
     commits: 1,
     url: 'https://example.com/acme/shop/releases/tag/0.1.0',
+    finished: false,
   });
   const calls = ghCalls();
   assert.deepEqual(calls[0], ['auth', 'status']);
@@ -250,12 +251,15 @@ test('plx release run again after a refused release creates the release of the p
   const { code, stdout, stderr } = await release(repo, 'major');
   assert.equal(code, 0);
   assert.match(stderr, /the tag 1\.1\.0 has no release yet/);
+  assert.match(stderr, /the tag exists on the remote and was not made by this run/);
+  assert.match(stderr, /the step is not used/);
   assert.deepEqual(JSON.parse(stdout), {
     version: '1.1.0',
     previous: '1.0.0',
     commit: git(origin, 'rev-parse', 'main'),
     commits: 2,
     url: 'https://example.com/acme/shop/releases/tag/1.1.0',
+    finished: true,
   });
   assert.equal(ghStdin(), notes, 'the notes of the first run');
   assert.match(notes, /- `fix: one @acme\/ui`/);
@@ -447,5 +451,31 @@ test('release in a clone that fetches another branch than main still tags the re
   assert.deepEqual(
     tags(origin).filter((t) => t.startsWith('1.1.0')),
     [`1.1.0 ${head}`],
+  );
+});
+
+test('a run that only finishes a release says so in its result line, and not that it tagged', async () => {
+  const { repo } = released('finish-line', '1.0.0', 'a change');
+  await refused(repo);
+  const { stdout } = await plx('-y', 'release', '-C', repo);
+  assert.match(stdout, /^✓ 1\.1\.0 released on [0-9a-f]{7} \(1 commit since 1\.0\.0\): https:/);
+  assert.doesNotMatch(stdout, /tagged/);
+});
+
+test('a run whose gh release view fails for any reason but "release not found" stops with gh’s words and creates nothing', async () => {
+  const { repo, origin } = released('view-fails', '1.0.0', 'a change');
+  await refused(repo);
+  const before = tags(origin);
+  ghCalls();
+  process.env.FAKE_GH_VIEW_FAIL = '1';
+  try {
+    await assert.rejects(release(repo), /gh release view 1\.1\.0 failed: error connecting to api\.github\.com/);
+  } finally {
+    delete process.env.FAKE_GH_VIEW_FAIL;
+  }
+  assert.deepEqual(tags(origin), before);
+  assert.deepEqual(
+    ghCalls().filter((c) => c[1] === 'create'),
+    [],
   );
 });

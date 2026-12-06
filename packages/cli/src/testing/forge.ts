@@ -75,7 +75,9 @@ printf '\\036' >> "$FAKE_GH_LOG"
 case "$1 $2" in
   "repo view") [ -z "$FAKE_GH_NOREPO" ] || { echo "none of the git remotes point to a known GitHub host" >&2; exit 1; } ;;
   "auth status") [ -z "$FAKE_GH_LOGGED_OUT" ] || { echo "not logged in" >&2; exit 1; } ;;
-  "release view") grep -qx "$3" "$FAKE_GH_LOG.releases" 2>/dev/null || { echo "release not found" >&2; exit 1; } ;;
+  "release view")
+    [ -z "$FAKE_GH_VIEW_FAIL" ] || { echo "error connecting to api.github.com" >&2; exit 1; }
+    grep -qx "$3" "$FAKE_GH_LOG.releases" 2>/dev/null || { echo "release not found" >&2; exit 1; } ;;
   "release create")
     case " $* " in *" --notes-file - "*) cat > "$FAKE_GH_LOG.stdin" ;; esac
     [ -z "$FAKE_GH_REFUSE" ] || { echo "refused" >&2; exit 1; }
