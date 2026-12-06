@@ -4,14 +4,12 @@
 // branch of its origin, whatever kind of repo it is. A repo without a marker,
 // or that has not crossed over, is taken on the branch its checkout is on.
 //
-// The default branch is read from `origin/HEAD` of the checkout, which costs
-// no call, and failing that from origin's own HEAD (`git ls-remote --symref`),
-// which works in a fresh CI checkout, where git records no `origin/HEAD`, and
-// with any forge. The checkout's record goes stale when the default branch
-// changes on the forge, until `git remote set-head origin -a` is run; `update`
-// notices when the recorded branch is gone from origin and skips the repo,
-// saying so. A repo whose default branch neither tells is skipped, never
-// guessed from the branch it is on or from a name.
+// The default branch is what origin says its HEAD is, asked with
+// `git ls-remote --symref origin HEAD`: one call per repo, which works in a
+// fresh CI checkout and with any forge, and never reads what the checkout
+// remembers of origin. A repo whose origin does not answer, or whose HEAD names
+// no existing branch, is skipped, never guessed from the branch it is on or
+// from a name.
 //
 // `findRepos` finds them for `plx update`: every git repo whose root marker
 // names a version or lists templates, and every one that carries a marker and
@@ -19,12 +17,12 @@
 // the crossover runbook.
 import { relative } from 'node:path';
 import type { Context } from './context.ts';
-import { type Directory, hasMarker, isOperations } from './model.ts';
+import { type Directory, hasMarker } from './model.ts';
 
 export interface Consumer {
   path: string;
   rel: string;
-  /** The branch the version lands on: origin's default branch, or the checkout's own when the marker names none. */
+  /** The branch the version lands on: origin's default branch, or the checkout's own for a repo that has not crossed over. */
   branch: string;
   /** The URL of `origin`, which the scratch clone is made from. */
   origin?: string;
@@ -43,17 +41,20 @@ const consumerOf = (root: Directory, dir: Directory): Consumer & { onDefault: bo
   onDefault: landsOnDefault(dir),
 });
 
-/** What `git remote set-head origin -a` does, to be told to whoever is skipped. */
-const SET_HEAD = '`git remote set-head origin -a` records it';
-
-/** The default branch of origin: as the checkout records it, else as origin says; undefined when neither does. */
-async function defaultBranch(ctx: Context, cwd: string): Promise<string | undefined> {
-  const recorded = (
-    await ctx.read('git', ['symbolic-ref', '--short', '-q', 'refs/remotes/origin/HEAD'], { cwd }).catch(() => '')
-  ).trim();
-  if (recorded.startsWith('origin/')) return recorded.slice('origin/'.length);
-  const said = await ctx.read('git', ['ls-remote', '--symref', 'origin', 'HEAD'], { cwd }).catch(() => '');
-  return /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(said)?.[1];
+/** The default branch origin says, or why it cannot be told. */
+async function defaultBranch(ctx: Context, cwd: string): Promise<{ branch: string } | { why: string }> {
+  let said: string;
+  try {
+    said = await ctx.read('git', ['ls-remote', '--symref', 'origin', 'HEAD'], { cwd });
+  } catch {
+    return { why: 'origin did not answer when asked for its default branch; check the access to it, then re-run' };
+  }
+  const branch = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(said)?.[1];
+  return branch
+    ? { branch }
+    : {
+        why: "origin's HEAD names no existing branch, so it has no default branch; set the default branch on the forge, then re-run",
+      };
 }
 
 /** Each consumer's origin, which the scratch clone is made from, and the default branch it lands on; one without either is skipped. */
@@ -65,10 +66,9 @@ async function withOrigins(ctx: Context, consumers: (Consumer & { onDefault: boo
     else {
       c.origin = origin;
       if (onDefault) {
-        const branch = await defaultBranch(ctx, c.path);
-        if (branch) c.branch = branch;
-        else
-          c.skipped = `the default branch of origin cannot be determined: the checkout records none and origin does not say (is it reachable?); ${SET_HEAD}, or fix the access, then re-run`;
+        const answer = await defaultBranch(ctx, c.path);
+        if ('branch' in answer) c.branch = answer.branch;
+        else c.skipped = answer.why;
       }
     }
     found.push(c);
