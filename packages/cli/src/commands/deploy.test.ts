@@ -390,12 +390,17 @@ test('a repo that declares no environment deploys from no branch, and a declarat
   put(f.repo, { 'PLEXUS.md': '---\nrepo: shop\n---\n' });
   await assert.rejects(
     plx(args, f.fake, { GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'env/staging' }),
-    (e: unknown) => e instanceof UsageError && e.message.includes('declares no environments'),
+    (e: unknown) =>
+      e instanceof UsageError &&
+      e.message.includes('the repo declares no environment; declare one under `environments` in the root marker'),
   );
   put(f.repo, { 'PLEXUS.md': '---\nrepo: shop\nenvironments:\n  staging:\n    promotes_from: develop\n---\n' });
   await assert.rejects(
     plx(args, f.fake, { GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'env/staging' }),
-    (e: unknown) => e instanceof UsageError && e.message.includes('`promotes_from` names `develop`'),
+    (e: unknown) =>
+      e instanceof UsageError &&
+      e.message.includes('are invalid: `staging`: `promotes_from` names `develop`') &&
+      !e.message.includes('run on a push'),
   );
   assert.deepEqual(runs(f.fake), []);
 });

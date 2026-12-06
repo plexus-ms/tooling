@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Context } from './context.ts';
 import {
+  declarationRefusal,
   declareEnvironments,
   describeBranches,
   environmentBranch,
@@ -150,15 +151,18 @@ test('the branch of an environment is env/<name>, and the environment of a branc
   assert.equal(environmentOfBranch([], 'env/staging'), undefined);
 });
 
-test('the branches that deploy are listed for a refusal, what is wrong with the declaration after them, and a repo that declares none says so', () => {
+test('the branches that deploy are listed for a refusal', () => {
   assert.equal(describeBranches(declareEnvironments(TWO), 'or'), 'env/staging or env/production');
   assert.equal(describeBranches(declareEnvironments(TWO), 'and'), 'env/staging and env/production');
+});
+
+test('a refusal says the repo declares no environment and where one is declared, or that the declaration is invalid and its problems, and names no branch as deploying', () => {
+  assert.equal(declarationRefusal(declareEnvironments(TWO)), undefined);
   assert.equal(
-    describeBranches(declareEnvironments(undefined), 'or'),
-    'no branch, since the repo declares no environments',
+    declarationRefusal(declareEnvironments(undefined)),
+    'the repo declares no environment; declare one under `environments` in the root marker',
   );
-  assert.equal(
-    describeBranches(declareEnvironments({ staging: { promotes_from: 'main' }, b: {} }), 'or'),
-    'env/staging; `b` has no `promotes_from`',
-  );
+  const invalid = declarationRefusal(declareEnvironments({ staging: { promotes_from: 'main' }, b: {} }));
+  assert.equal(invalid, 'the `environments` of the root marker are invalid: `b` has no `promotes_from`');
+  assert.doesNotMatch(String(invalid), /env\//);
 });

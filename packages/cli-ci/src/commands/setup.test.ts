@@ -620,7 +620,7 @@ test('a run of on_push in a repo that declares no environment is refused, and th
     assert.equal(run.status, 1, run.log);
     assert.match(
       run.log,
-      /on_push on main deploys nowhere: this repo deploys from no branch, since the repo declares no environments; run on_push there/,
+      /on_push on main deploys nowhere: the repo declares no environment; declare one under `environments` in the root marker/,
     );
   }
 });
@@ -632,7 +632,11 @@ test('a run of on_push in a repo whose declaration is invalid is refused with th
     marker: '---\nenvironments:\n  staging:\n    promotes_from: develop\n---\n',
   });
   assert.equal(run.status, 1, run.log);
-  assert.match(run.log, /`staging`: `promotes_from` names `develop`/);
+  assert.match(
+    run.log,
+    /on_push on env\/staging deploys nowhere: the `environments` of the root marker are invalid: `staging`: `promotes_from` names `develop`/,
+  );
+  assert.doesNotMatch(run.log, /deploys from/);
 });
 
 for (const [workflow, event] of [
