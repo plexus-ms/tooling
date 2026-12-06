@@ -67,11 +67,11 @@ export const environmentBranch = (name: string): string => `env/${name}`;
 export const environmentOfBranch = (environments: readonly DeclaredEnvironment[], ref: string): string | undefined =>
   environments.find((e) => e.branch === ref)?.name;
 
-/** The branches of the declaration for a refusal, joined by `joiner`; a line that says so where there are none. */
-export const describeBranches = (environments: readonly DeclaredEnvironment[], joiner: 'and' | 'or'): string =>
-  environments.length > 0
-    ? environments.map((e) => e.branch).join(` ${joiner} `)
-    : 'no branch, since the repo declares no environments';
+/** The branches of the declaration for a refusal, joined by `joiner`, with what is wrong with the declaration after them; a line that says so where it declares none. */
+export const describeBranches = (declared: DeclaredEnvironments, joiner: 'and' | 'or'): string =>
+  (declared.environments.length > 0
+    ? declared.environments.map((e) => e.branch).join(` ${joiner} `)
+    : 'no branch, since the repo declares no environments') + declared.problems.map((p) => `; ${p}`).join('');
 
 /** The declaration from the value of `environments`: undefined, null and an empty map declare nothing. */
 export function declareEnvironments(value: unknown): DeclaredEnvironments {

@@ -14,10 +14,10 @@
 // absent one, so a mount can always pass the flag.
 //
 //   plx deploy --environment staging --inventory ../operations/inventory
-//   plx deploy --inventory operations/inventory          # in a job, on a push to main or develop
+//   plx deploy --inventory operations/inventory          # in a job, on a push to a declared env/<name> branch
 //   plx deploy -e production --inventory inventory -- -e stack_wait_timeout=180
 import { resolve } from 'node:path';
-import { deploy, ENVIRONMENT_BRANCHES, environmentOf, UsageError } from '@plexus-ms/lib';
+import { deploy, describeBranches, environmentOf, readDeclaredEnvironments, UsageError } from '@plexus-ms/lib';
 import type { Command } from 'commander';
 import { contextOf, version } from '../program.ts';
 
@@ -52,10 +52,16 @@ export function register(program: Command): void {
       if (opts.commit && !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(opts.commit))
         throw new UsageError(`--commit ${opts.commit}: a full commit hash, 40 or 64 hex digits in lower case`);
       const env = process.env;
-      const environment = environmentOf(env.GITHUB_EVENT_NAME ?? '', env.GITHUB_REF_NAME ?? '', opts.environment);
+      const declared = await readDeclaredEnvironments(ctx, resolve(opts.dir));
+      const environment = environmentOf(
+        declared,
+        env.GITHUB_EVENT_NAME ?? '',
+        env.GITHUB_REF_NAME ?? '',
+        opts.environment,
+      );
       if (!environment)
         throw new UsageError(
-          `no environment: pass --environment, or run on a push to ${Object.keys(ENVIRONMENT_BRANCHES).join(' or ')}`,
+          `no environment: pass --environment, or run on a push to ${describeBranches(declared, 'or')}`,
         );
       const result = await deploy(ctx, {
         environment,

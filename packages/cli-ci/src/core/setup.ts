@@ -4,12 +4,13 @@ import { appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   type Context,
+  describeBranches,
   detailOf,
-  ENVIRONMENT_BRANCHES,
   environmentOf,
   isOperationsRepo,
   orAbsent,
   type Plan,
+  readDeclaredEnvironments,
   run,
   write,
 } from '@plexus-ms/lib';
@@ -78,13 +79,14 @@ const cacheHostOf = (env: NodeJS.ProcessEnv): string | undefined => env.PLX_TURB
  * in the deploy: it fails here, before anything is read, built or pushed. The
  * workflow is told by its name, which the forge hands every step.
  */
-function refuseOnPushWithoutEnvironment(env: NodeJS.ProcessEnv): void {
+async function refuseOnPushWithoutEnvironment(ctx: Context, env: NodeJS.ProcessEnv): Promise<void> {
   if (env.GITHUB_WORKFLOW !== 'on_push') return;
   const ref = env.GITHUB_REF_NAME ?? '';
   const tag = env.GITHUB_REF_TYPE === 'tag';
-  if (!tag && environmentOf(env.GITHUB_EVENT_NAME ?? '', ref)) return;
+  const declared = await readDeclaredEnvironments(ctx, '.');
+  if (!tag && environmentOf(declared, env.GITHUB_EVENT_NAME ?? '', ref)) return;
   throw new Error(
-    `on_push on ${tag ? 'tag ' : ''}${ref} deploys nowhere: only the branches ${Object.keys(ENVIRONMENT_BRANCHES).join(' and ')} deploy; run on_push there`,
+    `on_push on ${tag ? 'tag ' : ''}${ref} deploys nowhere: this repo deploys from ${describeBranches(declared, 'and')}; run on_push there`,
   );
 }
 
@@ -145,7 +147,7 @@ async function vaultFor(
 export async function setup(ctx: Context, options: SetupOptions, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   // The job repo of an app repo, whose publish pushes the apps' images.
   const images = options.job === 'repo' && (options.publishes ?? 'images') === 'images';
-  if (images || options.job === 'deploy') refuseOnPushWithoutEnvironment(env);
+  if (images || options.job === 'deploy') await refuseOnPushWithoutEnvironment(ctx, env);
   const repository = need('GITHUB_REPOSITORY', env);
   const owner = ownerOf(repository);
   const repo = repository.split('/')[1] ?? repository;
