@@ -2684,6 +2684,13 @@ test('PLX-Stack/SinglePort: with environment files a stack that binds two port m
   assert.equal(found.length, 1);
 });
 
+test('a name under the reserved prefix is one finding of its file, and not also reported as missing from the other files', async () => {
+  const found = await environmentFindings(
+    environmentFiles({ 'staging.yaml': STAGING.replace('env:\n', 'env:\n  PLEXUS_OWN: x\n') }),
+  );
+  assert.deepEqual(found, ['staging.yaml: `PLEXUS_OWN` is under the reserved prefix `PLEXUS_`; remove it']);
+});
+
 test('a name the platform supplies, or listed under both maps, is not also reported as missing from the other files', async () => {
   const platform = await environmentFindings(
     environmentFiles({ 'staging.yaml': STAGING.replace('env:\n', 'env:\n  PLEXUS_TAG: x\n') }),
