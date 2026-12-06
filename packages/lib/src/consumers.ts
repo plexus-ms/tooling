@@ -80,7 +80,8 @@ async function withOrigins(ctx: Context, consumers: (Consumer & { onDefault: boo
  * The repos under a scanned workspace (`overview` with git facets) that take a
  * version, in tree order: each git repo whose root marker names a version or
  * lists templates, or which carries a marker and tracks an answers file at its
- * root. A repo without an origin is skipped.
+ * root. A repo without an origin, or whose origin does not say a default
+ * branch, is skipped.
  */
 export async function findRepos(ctx: Context, root: Directory): Promise<Consumer[]> {
   const found: (Consumer & { onDefault: boolean })[] = [];
