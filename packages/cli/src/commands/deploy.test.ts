@@ -374,6 +374,19 @@ test('plx deploy says what each stack came to: unchanged, rolled back, a run tha
   assert.equal(process.exitCode, 1);
 });
 
+test('a run that exits 0 and prints no Result line is a failure whatever its exit code', async () => {
+  // As ansible-playbook ends when a --limit or --skip-tags leaves it no task to run.
+  const f = fixture();
+  writeFileSync(join(f.fake, 'outcome.docs'), 'exit 0 skipping: no hosts matched\n');
+  const err = await plx(staging(f), f.fake);
+  assert.ok(
+    summary(err).includes('✗ docs-staging: failed: ansible-playbook exited 0: skipping: no hosts matched'),
+    err,
+  );
+  assert.ok(summary(err).includes('✓ admin-staging: deployed'), 'the others ran');
+  assert.equal(process.exitCode, 1);
+});
+
 test('a stack whose deploy fails in the playbook is a failure with the playbook’s own line', async () => {
   const f = fixture();
   writeFileSync(join(f.fake, 'outcome.docs'), "failed: 'Pull the images' failed (rc 1): pull access denied\n");
