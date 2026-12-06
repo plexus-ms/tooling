@@ -159,7 +159,13 @@ test('an app repo’s three workflows each hold the job repo in full: checkout, 
   }
 });
 
-test('on_push deploys after the job repo, in a job of its own: checkout, mise, setup, the operations repo, Ansible, plx deploy', async () => {
+/** The repository secrets of a deploy: the key it reaches the hosts with, and the read-only token of the vault of the stacks' secrets. */
+const DEPLOY_KEY = '${{ secrets.DEPLOY_SSH_KEY }}';
+const DEPLOY_TOKEN = '${{ secrets.DEPLOY_VAULT_TOKEN }}';
+/** The verb in the job deploy: the Connect server of a slot reads another vault, so the verb's `op` never sees it. */
+const VERB = 'env -u OP_CONNECT_HOST -u OP_CONNECT_TOKEN plx deploy';
+
+test('on_push deploys after the job repo, in a job of its own: checkout, mise, setup, Ansible, plx deploy, and no other repo is checked out', async () => {
   for (const answers of SHAPES) {
     const deploy = (await appRepo(answers)).on_push.workflow.jobs.deploy;
     assert.deepEqual(needsOf(deploy), ['repo']);
@@ -168,22 +174,38 @@ test('on_push deploys after the job repo, in a job of its own: checkout, mise, s
       'jdx/mise-action',
       `mise use -g node@24 'npm:@plexus-ms/cli[allow_low_downloads=true]@${CURRENT}' 'npm:@plexus-ms/cli-ci[allow_low_downloads=true]@${CURRENT}'`,
       'plx-ci setup deploy --overlay none',
-      'actions/checkout',
       ...ansibleSteps(CURRENT),
-      'plx deploy --inventory operations/inventory',
+      VERB,
     ]);
     // Ansible is installed outside the checkout, as plx is, and the collection where the verb's Ansible looks.
-    const [plx, ansible, collection, verb] = [2, 5, 6, 7].map((i) => deploy?.steps?.[i]);
+    const [plx, ansible, collection, verb] = [2, 4, 5, 6].map((i) => deploy?.steps?.[i]);
     for (const step of [plx, ansible, collection]) assert.equal(step?.['working-directory'], '${{ runner.temp }}');
-    assert.deepEqual([plx?.env, ansible?.env, collection?.env, verb?.env], [SHIMS, SHIMS, COLLECTIONS, COLLECTIONS]);
+    assert.deepEqual(
+      [plx?.env, ansible?.env, collection?.env, verb?.env],
+      [SHIMS, SHIMS, COLLECTIONS, { ...COLLECTIONS, OP_SERVICE_ACCOUNT_TOKEN: DEPLOY_TOKEN }],
+    );
     assert.equal(deploy?.steps?.[3]?.id, 'setup');
-    // The tenant's operations repo, with the token that setup minted for it alone.
-    assert.deepEqual(deploy?.steps?.[4]?.with, {
-      repository: '${{ github.repository_owner }}/operations',
-      token: '${{ steps.setup.outputs.operations-token }}',
-      path: 'operations',
-    });
+    // The deploy key is a repository secret handed to setup, which holds it in an agent.
+    assert.equal(deploy?.steps?.[3]?.env?.DEPLOY_SSH_KEY, DEPLOY_KEY);
+    assert.equal((deploy?.steps ?? []).filter((s) => s.uses?.startsWith('actions/checkout')).length, 1);
+    assert.doesNotMatch(JSON.stringify(deploy), /operations/);
   }
+});
+
+test('the vault of the stacks’ secrets is read with the deploy token, which only the step of plx deploy holds; setup holds the CI vault’s token only to join the overlay', async () => {
+  for (const ci_service_account of [true, false])
+    for (const ci_overlay of ['none', 'netbird']) {
+      const text = (await appRepo({ ci_service_account, ci_overlay })).on_push;
+      const deploy = text.workflow.jobs.deploy;
+      const setup = deploy?.steps?.find((s) => s.id === 'setup');
+      const ci = ci_service_account && ci_overlay === 'netbird' ? '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}' : undefined;
+      assert.equal(setup?.env?.OP_SERVICE_ACCOUNT_TOKEN, ci, JSON.stringify({ ci_service_account, ci_overlay }));
+      for (const step of deploy?.steps ?? [])
+        if (step.id !== 'setup')
+          assert.equal(step.env?.OP_SERVICE_ACCOUNT_TOKEN, step.run === VERB ? DEPLOY_TOKEN : undefined, what(step));
+      // No job but the deploy holds either repository secret of the deploy.
+      assert.doesNotMatch(JSON.stringify(text.workflow.jobs.repo), /DEPLOY_/);
+    }
 });
 
 test('the job repo asks for a repo slot under byom and the job deploy for a delivery slot, both for the forge’s runner under github', async () => {
@@ -260,11 +282,19 @@ test('setup alone is handed the service account token where the repo answers ci_
       for (const job of Object.values(handed[name].workflow.jobs))
         for (const step of job.steps ?? []) {
           const token = step.env?.OP_SERVICE_ACCOUNT_TOKEN;
-          if (step.id === 'setup') assert.equal(token, '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}', name);
+          if (step.id === 'setup' && job === handed[name].workflow.jobs.repo)
+            assert.equal(token, '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}', name);
+          else if (step.run === VERB) assert.equal(token, DEPLOY_TOKEN, name);
           else assert.equal(token, undefined, `${name}: ${what(step)}`);
         }
     const unhanded = await appRepo({ ci_strategy, ci_service_account: false });
-    for (const name of APP) assert.doesNotMatch(unhanded[name].text, /service.account|OP_SERVICE/i, name);
+    // The deploy token is the verb's own, and not the CI vault's.
+    for (const name of APP)
+      assert.doesNotMatch(
+        unhanded[name].text.replace(/^.*DEPLOY_VAULT_TOKEN.*$/m, ''),
+        /service.account|OP_SERVICE/i,
+        name,
+      );
   }
 });
 
@@ -418,8 +448,8 @@ test('a step of an app repo’s workflows is one command, and the only expressio
       '${{ github.token }}',
       '${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}',
       '${{ steps.setup.outputs.server-actions-key }}',
-      '${{ steps.setup.outputs.operations-token }}',
-      '${{ github.repository_owner }}',
+      DEPLOY_KEY,
+      DEPLOY_TOKEN,
       '${{ github.run_attempt }}',
       "${{ failure() && steps.e2e.conclusion == 'failure' }}",
       "${{ always() && steps.setup.outputs.joined == 'true' }}",
