@@ -24,11 +24,8 @@
 }
 {% endif %}
 
-# What every stack's route does but its hostname and port, stated here once. A
-# route fragment is exactly
-#   <hostname> {
-#   	import stack <loopback port>
-#   }
+# What every stack's route does but its hostname and port, imported by each
+# route fragment (its shape: the header of the ingress role's tasks).
 # /healthz is refused from outside, for every stack: defence in depth for
 # stacks whose healthcheck answers on that conventional path, which publicly
 # would tell anyone whether their dependencies are up. The deploy does not
@@ -69,5 +66,5 @@
 import /etc/caddy/apps*.caddy
 {% endif %}
 
-# The stacks' routes, one fragment per environment, written by the stack playbook.
+# The stacks' route fragments.
 import {{ ingress_fragments_dir }}/*.caddy

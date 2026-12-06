@@ -17,12 +17,24 @@
 #     maintenance page, the same for every stack.
 #   - The reload rule, /etc/sudoers.d/reload-caddy, exactly
 #       <deploy user> ALL=(root) NOPASSWD: /usr/bin/systemctl reload caddy
-#     run as `sudo -n /usr/bin/systemctl reload caddy`. The reload reads the
-#     whole configuration again; where it is invalid (a fragment that does not
-#     parse, a hostname that two files serve), the reload fails, the proxy goes
-#     on serving what it served, and every later reload, of any stack's, and
-#     this role's validation fail too until the file is mended or removed. The
-#     deploy user can run `caddy validate --config /etc/caddy/Caddyfile` first.
+#     run as `sudo -n /usr/bin/systemctl reload caddy`, a command of its own:
+#     Ansible's become cannot use the rule, since it wraps every command in a
+#     shell. The reload reads the whole configuration again; where it is
+#     invalid (a fragment that does not parse, a hostname that two files
+#     serve), the reload fails, the proxy goes on serving what it served, and
+#     every later reload, of any stack's, and this role's validation fail too
+#     until the file is mended or removed. The deploy user can run
+#     `caddy validate --config /etc/caddy/Caddyfile` first.
+#
+# What a fragment can do: whoever writes one configures the proxy whole, as
+# the proxy's user. A fragment can serve any file that user reads, listen on
+# another port, and reach the proxy's admin API; a global block in it, such
+# as `{ admin off }`, is taken by the reload and makes every later reload fail
+# until root restarts the proxy. The refusal of /healthz reaches a route only
+# because its fragment imports the snippet `stack`. That is the deployer's
+# trust by another path, since a key that deploys to a host is root on it
+# through Docker anyway; the stack playbook writes fragments of the one shape
+# above and nothing else.
 #
 # While a host migrates, the routes of earlier versions and the fragments
 # coexist. Earlier versions rendered every route of the host from plexus_apps
@@ -42,19 +54,8 @@
     path: /etc/caddy/apps.caddy
   register: ingress_earlier_routes
 
-# Not recursive: the fragments in it are the stack playbook's.
-- name: Give the deploy user the directory of route fragments
-  ansible.builtin.file:
-    path: "{{ ingress_fragments_dir }}"
-    state: directory
-    owner: "{{ plexus_deploy_user }}"
-    group: "{{ plexus_deploy_user }}"
-    mode: "0755"
-
-# The deploy user's one privilege: one command, its arguments matched exactly,
-# as root. Ansible's become cannot use it (it wraps every command in a shell);
-# the stack playbook runs `sudo -n /usr/bin/systemctl reload caddy` as a
-# command of its own.
+# The deploy user's one privilege, the reload rule of the header. Before the
+# fragment directory: a rule its validation refuses fails the run here.
 - name: Let the deploy user reload the proxy, and do nothing else as root
   ansible.builtin.copy:
     dest: /etc/sudoers.d/reload-caddy
@@ -65,6 +66,15 @@
     group: root
     mode: "0440"
     validate: visudo -cf %s
+
+# Not recursive: the fragments in it are the stack playbook's.
+- name: Give the deploy user the directory of route fragments
+  ansible.builtin.file:
+    path: "{{ ingress_fragments_dir }}"
+    state: directory
+    owner: "{{ plexus_deploy_user }}"
+    group: "{{ plexus_deploy_user }}"
+    mode: "0755"
 
 - name: Load Cloudflare's ranges
   ansible.builtin.include_vars:

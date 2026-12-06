@@ -1,7 +1,6 @@
 ---
-# Where the stacks' routes live: one file per environment that has a hostname,
-# <stack>-<environment>.caddy, written by the stack playbook as the deploy
-# user, who owns the directory; the root Caddyfile imports every *.caddy in it.
+# The directory of route fragments, owned by the deploy user; what a fragment
+# is, and who writes it, is the header of tasks/main.yml.
 ingress_fragments_dir: /etc/caddy/stacks
 
 # The maintenance page a stack's route serves while the stack does not
