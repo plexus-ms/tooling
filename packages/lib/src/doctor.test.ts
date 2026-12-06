@@ -2505,10 +2505,11 @@ test('a variable the compose file requires and an environment lists only under s
   const found = await environmentFindings(swapped);
   assert.ok(
     found.includes(
-      'compose.yaml requires `MODE`, which production.yaml lists under `secrets` only; compose fills `${…}` from `.env`, and a secret reaches a container through `env_file`, so list it under `env`',
+      'compose.yaml requires `MODE`, which production.yaml lists under `secrets` only; a secret is not interpolated: a service reads it from its environment, which `env_file` fills, so interpolate no secret',
     ),
     found.join('\n'),
   );
+  assert.ok(!found.some((p) => p.includes('list it under `env`')), 'never to commit a secret as a plain value');
 });
 
 test('PLX-Stack/HostnamePort: the environment files of a stack all set hostname or all leave it out, said once', async () => {
@@ -2611,7 +2612,7 @@ test('a name under both env and secrets, and a name the platform supplies, are f
 
 test('a `<name>.yml` file in a stack directory is a finding of the stack', async () => {
   const found = await environmentFindings(environmentFiles({ 'preview.yml': 'host: 192.0.2.3\n' }));
-  assert.deepEqual(found, ['stack/preview.yml: name it preview.yaml']);
+  assert.deepEqual(found, ['preview.yml: name it preview.yaml']);
 });
 
 test('an environment that could not be read is left out of the comparisons with the others', async () => {
@@ -2747,4 +2748,63 @@ test('the findings on environment files cite their requirements, and a deviation
       name,
     );
   }
+});
+
+test('one fault, one finding: env that is no map, an empty hostname, and hostnames that differ', async () => {
+  const noMap = await environmentFindings(
+    environmentFiles({ 'staging.yaml': STAGING.replace(/env:\n {2}MODE: staging\n/, 'env: [a]\n') }),
+  );
+  assert.equal(noMap.length, 1, noMap.join('\n'));
+  assert.match(noMap[0] ?? '', /^staging\.yaml: `env` is not a map/);
+  const noSecretsMap = await environmentFindings(
+    environmentFiles({ 'staging.yaml': STAGING.replace(/secrets:\n.*\n/, 'secrets: x\n') }),
+  );
+  assert.equal(noSecretsMap.length, 1, noSecretsMap.join('\n'));
+  const empty = await stackFindings(
+    environmentFiles({ 'staging.yaml': STAGING.replace(/hostname: .*\n/, 'hostname: ""\n') }),
+  );
+  assert.deepEqual(
+    empty.map((f) => [f.requirement, f.problem]),
+    [['PLX-Stack/EnvironmentFile', 'staging.yaml: `hostname` is not a non-empty string']],
+  );
+  const mixed = await stackFindings(
+    environmentFiles({ 'compose.yaml': compose(NO_PORT), 'staging.yaml': NO_HOSTNAME(STAGING) }),
+  );
+  assert.deepEqual(
+    mixed.map((f) => f.requirement),
+    ['PLX-Stack/HostnamePort'],
+  );
+});
+
+test('a cyclic alias in compose.yaml is reported as a compose file that cannot be read, and doctor survives it', async () => {
+  const { of } = await webReport((web) =>
+    withStack(web, {
+      'compose.yaml': `x-a: &a\n  self: *a\nservices:\n  web:\n    image: ghcr.io/acme/site:\${PLEXUS_TAG:?set}\n    labels: *a\n`,
+    }),
+  );
+  const found = of('stack').filter((f) => f.requirement === 'PLX-Stack/Compose');
+  assert.equal(found.length, 1);
+  assert.match(found[0]?.problem ?? '', /aliases form a cycle/);
+});
+
+test('a deviation under a name released in an earlier version is told what it is now, or that it is gone', () => {
+  const stale = new Set([...KNOWN, 'PLX-Stack/NoCommittedValues', 'PLX-Stack/PathPrefix']);
+  const old = ['PLX-Stack', 'NoCommittedValues'].join('/');
+  const gone = ['PLX-Stack', 'PathPrefix'].join('/');
+  const found = diagnose([stack('stateless', {}, [old, gone])], stale).units[0]?.findings;
+  assert.deepEqual(found, [
+    {
+      requirement: old,
+      problem: 'listed under `deviations`, but no requirement has this name: it is now `PLX-Stack/NoCommittedSecrets`',
+    },
+    { requirement: gone, problem: 'listed under `deviations`, but no requirement has this name' },
+  ]);
+  // The old name silences nothing: the check of the new name still runs.
+  const tracked = repo({
+    tracked: ['stack/.env'],
+    marker: { declaration: { deviations: [old], body: reasoned([old]) } },
+  });
+  assert.ok(
+    diagnose([tracked], stale).units[0]?.findings.some((f) => f.requirement === 'PLX-Stack/NoCommittedSecrets'),
+  );
 });
