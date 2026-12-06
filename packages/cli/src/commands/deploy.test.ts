@@ -822,6 +822,21 @@ for (const [how, compose] of [
     assert.equal(existsSync(join(f.fake, 'docker.log')), false, 'no registry was read');
   });
 
+test("an app's image that a service takes through a merge key from a service of the file is pinned with it", async () => {
+  const f = fixture();
+  put(
+    f.repo,
+    stack(
+      'shop',
+      'services:\n  base: &base\n    image: ghcr.io/acme/shop:${PLEXUS_TAG}\n  web:\n    <<: *base\n    command: [run]\n',
+    ),
+  );
+  await plx(staging(f), f.fake);
+  const text = readFileSync(join(f.fake, 'shop-staging.yaml'), 'utf8');
+  assert.doesNotMatch(text, /PLEXUS_TAG/);
+  assert.match(text, new RegExp(`image: ghcr.io/acme/shop@${SHOP_DIGEST}`));
+});
+
 test('an app image that does not resolve refuses the whole run before any host is reached, naming the image and the stack', async () => {
   const f = fixture();
   writeFileSync(join(f.fake, 'registry'), `ghcr.io/acme/shop:${SHA} ${SHOP_DIGEST}\n`);

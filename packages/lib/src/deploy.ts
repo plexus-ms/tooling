@@ -20,19 +20,18 @@
 //      reached; the files of other environments are not read for it. Where no
 //      stack has the file, the run ends here: the summary names each stack,
 //      and the verb fails, for nothing was deployed; it needs no Ansible.
-//   3. The rendering: each compose.yaml with ${PLEXUS_TAG}, bare or with an
-//      error message, set to the commit (given, else the checkout's HEAD),
-//      and every app's image, `<name>:<commit>` then, replaced by
-//      `<name>@<digest>`, the digest the registry holds for it, read with
-//      Docker's buildx and Docker's login to the registry (`docker buildx
-//      imagetools inspect`); where the tag is a whole unquoted value, the
-//      commit goes in double-quoted, so that YAML never reads it as a number.
-//      `$$` escapes the variable, which then stays as written. Before any
-//      registry or host is reached, a file that interpolates a name under
-//      PLEXUS_ that the platform does not provide (`unprovidedFindings`,
-//      PLEXUS_COMMIT_SHA among them) refuses the run, since the host would
-//      read it as empty and the deploy hands a container no commit and no
-//      version. The digest
+//   3. The rendering. First, before any registry or host is reached, a file
+//      that interpolates a name under PLEXUS_ that the platform does not
+//      provide (PLEXUS_COMMIT_SHA among them), or PLEXUS_TAG anywhere but at
+//      the end of a service's image (`unprovidedFindings`), refuses the run:
+//      the host would read the name as empty, and the deploy hands a
+//      container no commit and no version. Then each compose.yaml with every
+//      app's image, `<name>:${PLEXUS_TAG}`, bare or with an error message,
+//      replaced by `<name>@<digest>`, the digest the registry holds for
+//      `<name>:<commit>`, the commit given, else the checkout's HEAD, read
+//      with Docker's buildx and Docker's login to the registry (`docker
+//      buildx imagetools inspect`); `$$` escapes the variable, which then
+//      stays as written. The digest
 //      replaces only the value of the `image:` key of each service the loader
 //      names as running an app, so a literal pin whose reference starts the
 //      same way keeps its own; every other byte of the file stays as it is.
@@ -120,7 +119,7 @@ import { type Document, isAlias, isMap, isScalar, isSeq, parseDocument } from 'y
 import { parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
 import { write } from './effects.ts';
-import { type Environment, unprovidedFindings } from './environments.ts';
+import { type Environment, TAGGED_IMAGE, unprovidedFindings } from './environments.ts';
 import { detailOf, ExecError, onInterrupt, render, TimeoutError } from './io.ts';
 import { APPS_DIR } from './model.ts';
 import { isFile, loadStacks, type Stack, type StackProblem } from './stacks.ts';
@@ -179,9 +178,6 @@ const RESULTS: [string, DeployOutcome, boolean][] = [
   ['rolled back: ', 'rolled back', false],
   ['failed: ', 'failed', false],
 ];
-
-/** The tag variable at the end of an image reference, bare or with an error message, with the colon before it. */
-const TAG_SUFFIX = /:\$\{PLEXUS_TAG(?::\?[^}]*)?\}$/;
 
 /** Where the collection is installed from, before its version. */
 const COLLECTION = 'git+https://github.com/plexus-ms/tooling.git#/ansible/platform/,';
@@ -390,10 +386,9 @@ async function refuseUnprovided(ctx: Context, stacks: Stack[]): Promise<void> {
   const lines = (
     await Promise.all(
       stacks.map(async (stack) =>
-        unprovidedFindings(
-          parseCompose(await ctx.readFile(stack.compose), stack.compose),
-          stack.apps.map(({ service }) => service),
-        ).map((finding) => `${stack.name}: ${finding}`),
+        unprovidedFindings(parseCompose(await ctx.readFile(stack.compose), stack.compose)).map(
+          (finding) => `${stack.name}: ${finding}`,
+        ),
       ),
     )
   ).flat();
@@ -425,7 +420,7 @@ async function renderStack(
   const written = [...new Set(stack.apps.map(({ service }) => String(services[service]?.image)))];
   const pins = await Promise.all(
     written.map(async (image) => {
-      const name = image.replace(TAG_SUFFIX, '');
+      const name = image.replace(TAGGED_IMAGE, '');
       const ref = `${name}:${commit}`;
       const found = await resolve(ctx, ref);
       return { image, ref, pinned: `${name}@${found.digest}`, why: found.why };

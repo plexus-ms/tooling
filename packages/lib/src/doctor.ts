@@ -608,10 +608,7 @@ function environmentParity(stack: StackFacts): string[] {
  */
 function environmentCoverage(compose: Compose, stack: StackFacts): string[] {
   return [
-    ...unprovidedFindings(
-      compose,
-      stack.apps.map(({ service }) => service),
-    ),
+    ...unprovidedFindings(compose),
     ...requiredVariables(compose)
       .filter((v) => !isReservedName(v))
       .flatMap((variable) =>

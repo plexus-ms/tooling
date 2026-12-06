@@ -57,7 +57,7 @@
 import { join, relative, resolve } from 'node:path';
 import { type Compose, parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
-import { type Environment, readEnvironments } from './environments.ts';
+import { type Environment, readEnvironments, TAGGED_IMAGE } from './environments.ts';
 import { MARKER_FILE, splitFrontmatter } from './marker.ts';
 import { APPS_DIR } from './model.ts';
 import { isDirectory } from './overview.ts';
@@ -69,7 +69,7 @@ export const DEV_COMPOSE_FILE = 'compose.dev.yaml';
 /** The key of the root marker that names the repo; a key of the marker's own, no question of a template. */
 export const REPO_KEY = 'repo';
 
-/** The tag variable of a compose file's own images, bare; the loader also reads it with an error message (`TAGGED`). */
+/** The tag variable of a compose file's own images, bare; the loader also reads it with an error message (`TAGGED_IMAGE`). */
 export const TAG_VARIABLE = '${PLEXUS_TAG}';
 
 /** A service that runs an image of one of the repo's apps. */
@@ -265,12 +265,9 @@ export interface Image {
   tagged: boolean;
 }
 
-/** The tag variable ending an image, bare or with an error message. */
-const TAGGED = /:\$\{PLEXUS_TAG(?::\?[^}]*)?\}$/;
-
 export function parseImage(service: string, image: string): Image {
-  const tagged = TAGGED.test(image);
-  const base = tagged ? image.replace(TAGGED, '') : image;
+  const tagged = TAGGED_IMAGE.test(image);
+  const base = tagged ? image.replace(TAGGED_IMAGE, '') : image;
   const slash = base.lastIndexOf('/');
   const last = base.slice(slash + 1);
   const name = tagged ? last : (last.split(/[:@]/)[0] ?? last);

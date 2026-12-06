@@ -296,14 +296,20 @@ export const requiredVariables = (compose: Compose): string[] =>
 const IMAGE_KNOWS =
   "an app reads what its image carries (`PLEXUS_BUILD_COMMIT_HASH`, `PLEXUS_TURBO_BUILD_HASH`, `PLEXUS_SEMANTIC_VERSION`) from its container's own environment";
 
-/** The compose document without the `image` of each service named, which is where the tag variable stands. */
-function withoutImages(document: unknown, services: string[]): unknown {
+/** An image reference ending in the tag variable, bare or with an error message: `<name>:${PLEXUS_TAG}`. */
+export const TAGGED_IMAGE = /:\$\{PLEXUS_TAG(?::\?[^}]*)?\}$/;
+
+/** The compose document without the `image` of each service that ends it in the tag variable, which is where the tag variable stands. */
+function withoutTaggedImages(document: unknown): unknown {
   if (!isMapping(document) || !isMapping(document.services)) return document;
-  const kept = { ...document.services };
-  for (const name of services) {
-    const service = kept[name];
-    if (isMapping(service)) kept[name] = { ...service, image: undefined };
-  }
+  const kept = Object.fromEntries(
+    Object.entries(document.services).map(([name, service]) => [
+      name,
+      isMapping(service) && typeof service.image === 'string' && TAGGED_IMAGE.test(service.image)
+        ? { ...service, image: undefined }
+        : service,
+    ]),
+  );
   return { ...document, services: kept };
 }
 
@@ -312,14 +318,14 @@ function withoutImages(document: unknown, services: string[]): unknown {
  * interpolates, with or without a default, in any spelling, and that the
  * platform does not provide (`PLATFORM_VARIABLES`): no environment file can
  * list such a name, so compose would read it as empty. The tag variable is
- * provided for the `image` of a service that runs an app (`apps`, by service
- * name) and nowhere else: the commit of a deploy reaches no container.
+ * provided for the end of a service's `image` and nowhere else: the commit of
+ * a deploy reaches no container.
  */
-export function unprovidedFindings(compose: Compose, apps: string[]): string[] {
-  return [...references(withoutImages(compose.document, apps)).keys()].flatMap((name) => {
+export function unprovidedFindings(compose: Compose): string[] {
+  return [...references(withoutTaggedImages(compose.document)).keys()].flatMap((name) => {
     if (name === 'PLEXUS_TAG')
       return [
-        `compose.yaml interpolates \`${name}\` outside the \`image\` of a service that runs an app: the commit of a deploy reaches no container; ${IMAGE_KNOWS}`,
+        `compose.yaml interpolates \`${name}\` outside the \`image\` of a service: the commit of a deploy reaches no container; ${IMAGE_KNOWS}`,
       ];
     if (name.startsWith(RESERVED_PREFIX) && !PLATFORM_VARIABLES.includes(name))
       return [
