@@ -254,6 +254,8 @@
     "PLX-Stack/EnvironmentFile",
     "PLX-Stack/EnvironmentParity",
     "PLX-Stack/EnvironmentCoverage",
-    "PLX-Stack/HostnamePort"
+    "PLX-Stack/HostnamePort",
+    "PLX-Stack/FileNamesDeclared",
+    "PLX-Stack/DeclaredHasFile"
   ]
 }
