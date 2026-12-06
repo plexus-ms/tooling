@@ -2583,7 +2583,6 @@ ${SITE_SERVICES}    ports: ["127.0.0.1:\${PLEXUS_LOOPBACK_PORT:?set}:3000"]
       MODE: \${MODE}
       SENTRY: \${SENTRY_DSN:-}
       REGION: \${REGION:-eu}
-      SHA: \${PLEXUS_COMMIT_SHA:-}
       PROJECT: \${COMPOSE_PROJECT_NAME}
       ESCAPED: $\${NOT_A_VARIABLE}
 `;
@@ -2670,6 +2669,31 @@ test("a variable the compose file requires that an environment lists nowhere fai
     }),
   );
   assert.deepEqual(alone, []);
+});
+
+const COMMIT_SHA_FINDING =
+  'compose.yaml interpolates `PLEXUS_COMMIT_SHA`, which the deploy provides to no stack: read the commit the image was built from as `PLEXUS_BUILD_COMMIT_HASH` and its version as `PLEXUS_SEMANTIC_VERSION`, which the image itself carries';
+
+test('a compose file that interpolates PLEXUS_COMMIT_SHA, in any spelling, fails once, naming what an image carries', async () => {
+  for (const spelling of [
+    '${PLEXUS_COMMIT_SHA}',
+    '${PLEXUS_COMMIT_SHA:-}',
+    '$PLEXUS_COMMIT_SHA',
+    '${PLEXUS_COMMIT_SHA:?set}',
+  ]) {
+    const found = await environmentFindings(
+      environmentFiles({ 'compose.yaml': compose(FROM_ENV.replace('${MODE}', spelling)) }),
+    );
+    assert.ok(found.includes(COMMIT_SHA_FINDING), `${spelling}: ${found.join('\n')}`);
+    assert.equal(found.filter((p) => p.includes('PLEXUS_COMMIT_SHA')).length, 1, `${spelling}: ${found.join('\n')}`);
+  }
+  const escaped = await environmentFindings(
+    environmentFiles({ 'compose.yaml': compose(FROM_ENV.replace('${MODE}', '$${PLEXUS_COMMIT_SHA}')) }),
+  );
+  assert.deepEqual(
+    escaped.filter((p) => p.includes('PLEXUS_COMMIT_SHA')),
+    [],
+  );
 });
 
 test('a variable the compose file requires and an environment lists only under secrets is not covered: compose fills it from .env', async () => {

@@ -702,7 +702,7 @@ test('in the human mode plx deploy prints no result on stdout, and with --json t
   );
 });
 
-test('a commit that YAML would read as a number goes in quoted, for PLEXUS_TAG as for PLEXUS_COMMIT_SHA', async () => {
+test('a commit that YAML would read as a number goes in quoted for PLEXUS_TAG', async () => {
   const f = fixture();
   const ops = join(f.root, 'operations');
   const numeric = `1234e5${'6'.repeat(34)}`;
@@ -710,7 +710,7 @@ test('a commit that YAML would read as a number goes in quoted, for PLEXUS_TAG a
     'PLEXUS.md': `---\n${STAGING}---\n`,
     ...stack(
       'docs',
-      `services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      RELEASE: \${PLEXUS_TAG}\n      COMMIT: \${PLEXUS_COMMIT_SHA:-}\n`,
+      `services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      RELEASE: \${PLEXUS_TAG}\n`,
     ),
     ...stack('wiki', DOCS_COMPOSE),
     ...environment('docs', 'staging', 'b.example.com'),
@@ -718,11 +718,11 @@ test('a commit that YAML would read as a number goes in quoted, for PLEXUS_TAG a
   await plx(['deploy', '-e', 'staging', '--commit', numeric, '-C', ops], f.fake);
   assert.equal(
     readFileSync(join(f.fake, 'docs-staging.yaml'), 'utf8'),
-    `services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      RELEASE: "${numeric}"\n      COMMIT: "${numeric}"\n`,
+    `services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      RELEASE: "${numeric}"\n`,
   );
 });
 
-test('only the image of a service that runs an app is pinned: a literal pin that starts the same stays as written, and $$ keeps both variables literal', async () => {
+test('only the image of a service that runs an app is pinned: a literal pin that starts the same stays as written, and $$ keeps the variable literal', async () => {
   const f = fixture();
   const compose = `services:
   web:
@@ -731,7 +731,6 @@ test('only the image of a service that runs an app is pinned: a literal pin that
     image: 'ghcr.io/acme/shop:\${PLEXUS_TAG}-debug'
     environment:
       TAG: $\${PLEXUS_TAG}
-      COMMIT: $\${PLEXUS_COMMIT_SHA}
 `;
   put(f.repo, stack('shop', compose));
   await plx(staging(f), f.fake);
@@ -742,6 +741,34 @@ test('only the image of a service that runs an app is pinned: a literal pin that
       .replace("'ghcr.io/acme/shop:${PLEXUS_TAG}-debug'", `'ghcr.io/acme/shop:${SHA}-debug'`),
   );
 });
+
+for (const [how, value] of [
+  ['bare', '${PLEXUS_COMMIT_SHA}'],
+  ['with a default', '${PLEXUS_COMMIT_SHA:-}'],
+  ['without braces', '$PLEXUS_COMMIT_SHA'],
+])
+  test(`a compose file that interpolates PLEXUS_COMMIT_SHA ${how} refuses the run, naming what the image carries, for a stack with an app and for one without`, async () => {
+    for (const [name, compose] of [
+      [
+        'shop',
+        `services:\n  web:\n    image: ghcr.io/acme/shop:\${PLEXUS_TAG}\n    environment:\n      COMMIT: ${value}\n`,
+      ],
+      ['docs', `services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      COMMIT: ${value}\n`],
+    ] as const) {
+      const f = fixture();
+      put(f.repo, stack(name, compose));
+      await assert.rejects(
+        plx(staging(f), f.fake),
+        (e: unknown) =>
+          e instanceof Error &&
+          e.message.includes(`${name}: compose.yaml interpolates \`PLEXUS_COMMIT_SHA\``) &&
+          e.message.includes('PLEXUS_BUILD_COMMIT_HASH') &&
+          e.message.includes('PLEXUS_SEMANTIC_VERSION') &&
+          /no stack was deployed/.test(e.message),
+      );
+      assert.equal(existsSync(join(f.fake, 'ansible.log')), false, `${name}: no playbook ran`);
+    }
+  });
 
 // --- what refuses a run before any host is reached ------------------------------------------------
 

@@ -489,7 +489,7 @@ test('an environment file that cannot be used says why in its own problems, one 
     [
       'staging',
       'host: 192.0.2.1\nsecrets:\n  PLEXUS_COMMIT_SHA: op://a/b/c\n',
-      /`PLEXUS_COMMIT_SHA` is supplied by the platform/,
+      /`PLEXUS_COMMIT_SHA` is under the reserved prefix `PLEXUS_`; remove it/,
     ],
     [
       'staging',
