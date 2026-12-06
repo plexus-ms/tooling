@@ -80,8 +80,10 @@ export { envFlag } from './envFlag.ts';
 export {
   type Environment,
   PLATFORM_VARIABLES,
+  parseHost,
   readEnvironments,
   requiredVariables,
+  type SshTarget,
 } from './environments.ts';
 export { frontmatterField, setFrontmatterField } from './frontmatter.ts';
 export {

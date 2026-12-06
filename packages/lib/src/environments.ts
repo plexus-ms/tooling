@@ -12,7 +12,13 @@
 // hands over the file names; a name is one lowercase word, letters only, and
 // no name has a meaning: no code compares one with a literal. The file is a
 // YAML map with exactly four keys:
-//   host      the machine's address, a non-empty string; required
+//   host      the machine as an SSH destination, `[user@]address[:port]`, as in
+//             `deploy@192.0.2.10:2222`; required. The address is a name or an
+//             IPv4 or IPv6 address, the last in brackets where a port follows
+//             and bare otherwise. It is returned as written (`host`) and
+//             parsed (`target`: the address, the user and the port where given,
+//             absent where not; the default user and port are the connecting
+//             side's to name, not this file's)
 //   hostname  the public name the proxy serves, a non-empty string; optional,
 //             and without it the environment gets no loopback port and no route
 //   env       a map of names to strings; absent reads as empty. A value that
@@ -53,13 +59,59 @@ export const PLATFORM_VARIABLES: readonly string[] = [
   'PLEXUS_COMMIT_SHA',
 ];
 
+/** An SSH destination, parsed. */
+export interface SshTarget {
+  address: string;
+  user?: string;
+  port?: number;
+}
+
+/** The form of `host`, shown in the finding. */
+const HOST_FORM = '`[user@]address[:port]`, as in `deploy@192.0.2.10:2222`';
+
+/** A `host` parsed, or why it is no SSH destination. */
+export function parseHost(host: string): SshTarget | string {
+  if (/\s/.test(host)) return 'it holds whitespace';
+  if (host.includes('/')) return 'it holds a scheme or a path';
+  const at = host.lastIndexOf('@');
+  const user = at < 0 ? undefined : host.slice(0, at);
+  const rest = host.slice(at + 1);
+  if (user !== undefined && (user === '' || /[@:]/.test(user))) return 'the user is empty or holds `@` or `:`';
+  let address = rest;
+  let port: string | undefined;
+  if (rest.startsWith('[')) {
+    const close = rest.indexOf(']');
+    if (close < 0) return 'a bracket is not closed';
+    address = rest.slice(1, close);
+    const after = rest.slice(close + 1);
+    if (after !== '') {
+      if (!after.startsWith(':')) return 'only a port may follow the closing bracket';
+      port = after.slice(1);
+    }
+    if (!/^[0-9a-fA-F:.]*:[0-9a-fA-F:.]*$/.test(address)) return 'the bracketed address is no IPv6 address';
+  } else if (rest.split(':').length > 2) {
+    if (!/^[0-9a-fA-F:.]+$/.test(rest)) return 'the address is no IPv6 address';
+  } else if (rest.includes(':')) {
+    [address = '', port] = rest.split(':');
+  }
+  if (address === '') return 'the address is empty';
+  if (!rest.startsWith('[') && !address.includes(':') && !/^[A-Za-z0-9._-]+$/.test(address))
+    return 'the address holds characters no name or address has';
+  if (port !== undefined && !(/^[0-9]{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535))
+    return 'the port is not a number from 1 to 65535';
+  return { address, ...(user === undefined ? {} : { user }), ...(port === undefined ? {} : { port: Number(port) }) };
+}
+
 /** One stack on one host, as its file states it. */
 export interface Environment {
   /** The file's name without `.yaml`. */
   name: string;
   /** The file, absolute. */
   file: string;
+  /** The `host` as written; absent where there is none or it is malformed. */
   host?: string;
+  /** The `host` parsed: the user and the port only where it gives them. */
+  target?: SshTarget;
   hostname?: string;
   env: Record<string, string>;
   /** Names to `op://` pointers. */
@@ -120,11 +172,18 @@ async function readEnvironment(ctx: Context, dir: string, label: string): Promis
   for (const key of Object.keys(doc).filter((k) => !KEYS.includes(k)))
     problem(`unknown key \`${key}\`; the keys are ${KEYS.map((k) => `\`${k}\``).join(', ')}`);
   if (doc.host === undefined) problem("has no `host`, the machine's address");
-  for (const key of ['host', 'hostname'] as const) {
-    const value = doc[key];
-    if (value === undefined) continue;
-    if (typeof value === 'string' && value !== '') environment[key] = value;
-    else problem(`\`${key}\` is not a non-empty string`);
+  if (doc.host !== undefined) {
+    const target = typeof doc.host === 'string' && doc.host !== '' ? parseHost(doc.host) : undefined;
+    if (target === undefined) problem('`host` is not a non-empty string');
+    else if (typeof target === 'string') problem(`\`host\` is not ${HOST_FORM}: ${target}`);
+    else {
+      environment.host = doc.host as string;
+      environment.target = target;
+    }
+  }
+  if (doc.hostname !== undefined) {
+    if (typeof doc.hostname === 'string' && doc.hostname !== '') environment.hostname = doc.hostname;
+    else problem('`hostname` is not a non-empty string');
   }
   for (const key of ['env', 'secrets'] as const) {
     const map = doc[key];

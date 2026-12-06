@@ -541,8 +541,13 @@ function environmentFindings(stack: StackFacts): string[] {
   ];
   // The same names across the files.
   const listed = (e: Environment, key: 'env' | 'secrets') => [...Object.keys(e[key]), ...e.refused[key]];
+  // A name the platform supplies or one listed under both maps has its finding already.
+  const doubled = new Set([
+    ...PLATFORM_VARIABLES,
+    ...read.flatMap((e) => listed(e, 'env').filter((n) => listed(e, 'secrets').includes(n))),
+  ]);
   for (const key of ['env', 'secrets'] as const) {
-    const names = [...new Set(read.flatMap((e) => listed(e, key)))];
+    const names = [...new Set(read.flatMap((e) => listed(e, key)))].filter((n) => !doubled.has(n));
     for (const name of names) {
       const holder = read.find((e) => listed(e, key).includes(name));
       for (const e of read)
