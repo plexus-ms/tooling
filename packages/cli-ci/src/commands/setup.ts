@@ -22,9 +22,14 @@
 //   update     the job that takes a version (plx update): pushes a branch
 //              that may change a workflow file, and opens its pull request.
 //   promote    the job that promotes an environment (plx promote):
-//              fast-forwards the environment's branch, which may bring a
-//              changed workflow file onto it, as the App, so that the push
-//              starts the pipeline there.
+//              fast-forwards the environment's branch, as the App, so that
+//              the push starts the pipeline there, to the head of its source
+//              as it stands when the job runs, whichever run started the job;
+//              a newer push's own run, once green, promotes again. The fast-
+//              forward may bring a changed workflow file onto the branch,
+//              hence the token's workflows write: GitHub's docs ask it of an
+//              App that edits a file under .github/workflows; that the forge
+//              refuses a fast-forward without it is relied on, not verified.
 //
 // changeset, update and promote can run before the checkout, which they make
 // with the token this step hands them. Every kind also depends on where it runs: a

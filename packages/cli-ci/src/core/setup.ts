@@ -28,8 +28,9 @@ export type Job = (typeof JOBS)[number];
  * the update bot's branch, the update job pushes a branch that may change
  * a workflow file and opens its pull request, and the promote job
  * fast-forwards an environment's branch, which may bring a changed workflow
- * file onto it. Named as GitHub's API names them (GitHub's docs, "Create an
- * installation access token for an app").
+ * file onto it (commands/setup.ts says why that asks for workflows write).
+ * Named as GitHub's API names them (GitHub's docs, "Create an installation
+ * access token for an app").
  */
 const PUSHES: Partial<Record<Job, Record<string, string>>> = {
   changeset: { contents: 'write' },
