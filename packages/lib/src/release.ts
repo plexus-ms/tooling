@@ -50,6 +50,8 @@ export type ReleaseStep = (typeof RELEASE_STEPS)[number];
 /** The first version of a repo without one, whichever the step. */
 const FIRST = '0.1.0';
 const NONE = '0.0.0';
+/** How many subjects the narration lists before it counts the rest. */
+const SHOWN = 20;
 
 /** What a release did, or would do under --dry-run. */
 export interface Released {
@@ -120,7 +122,8 @@ export async function release(ctx: Context, dir: string, step: ReleaseStep): Pro
   ctx.say(
     `tag ${main} (${commit.slice(0, 7)}) as ${version}${previous === null ? ', the first version' : `, ${step} of ${previous}`}: ${commits} ${commits === 1 ? 'commit' : 'commits'}`,
   );
-  for (const subject of subjects) ctx.say(`  ${subject}`);
+  for (const subject of subjects.slice(0, SHOWN)) ctx.say(`  ${subject}`);
+  if (subjects.length > SHOWN) ctx.say(`  … and ${subjects.length - SHOWN} more`);
   if (!(await ctx.confirm(`tag ${main} as ${version}, push the tag and create its release?`)))
     throw new Error('aborted; nothing was pushed');
   await ctx.apply([run('git', ['push', '--no-verify', REMOTE, `${commit}:refs/tags/${version}`], { cwd: root })]);
