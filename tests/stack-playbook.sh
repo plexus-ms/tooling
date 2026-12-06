@@ -271,13 +271,24 @@ hostname: "qa.example.com {"' 'host: localhost
 env: {PLEXUS_LOOPBACK_PORT: "3000"}' 'host: localhost
 env: {TOKEN: a}
 secrets: {TOKEN: op://acme/shop/qa/token}' 'host: localhost
-domain: qa.example.com' '- host: localhost'; do
+domain: qa.example.com' '- host: localhost' 'host: "localhost\n"' 'host: localhost
+hostname: "qa.example.com\n"'; do
   printf '%s\n' "$file" >"$work/env/qa.yaml"
   deploy qa "$work/v1.yaml"
   [ "$status" != 0 ] || fail "$file: exit code 0"
   [[ $line == "$run-shop-qa: failed: 'Check the environment's file' failed: $work/env/qa.yaml is not an environment"* ]] ||
     fail "$file: last line: $line"
   [ ! -e "$stacks/$run-shop-qa" ] || fail "$file: the directory was laid out"
+done
+echo "✓ $case"
+
+case='a run narrowed by --limit, --tags or --skip-tags'
+# Each would leave out the deploy, or the line that says how it ended.
+for narrowed in '--limit localhost' '--tags deploy' '--skip-tags deploy'; do
+  deploy staging "$work/v2.yaml" $narrowed
+  [ "$status" != 0 ] || fail "$narrowed: exit code 0"
+  [ "$line" = "the stack: failed: 'Check the arguments' failed: the stack playbook takes no --limit, --tags or --skip-tags; it deploys the environment's file whole" ] ||
+    fail "$narrowed: last line: $line"
 done
 echo "✓ $case"
 
