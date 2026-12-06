@@ -203,6 +203,9 @@ interface Fixture {
  * A checkout with the apps shop and admin and the stacks shop, admin and docs, which has no app; a file for staging
  * in each, shop and admin on one host, docs on another as a user of its own and on its own port.
  */
+/** The declaration of one environment, staging, as a root marker's frontmatter holds it. */
+const STAGING = 'environments:\n  staging:\n    promotes_from: main\n';
+
 function fixture(prefix = 'case-'): Fixture {
   const root = mkdtempSync(join(scratch, prefix));
   const repo = join(root, 'repo');
@@ -419,7 +422,7 @@ test('a repo whose stacks have zero apps deploys the same way: no image is resol
   const f = fixture();
   const ops = join(f.root, 'operations');
   put(ops, {
-    'PLEXUS.md': '---\ntemplates: [repo-operations]\n---\n',
+    'PLEXUS.md': '---\ntemplates: [repo-operations]\nenvironments:\n  staging:\n    promotes_from: main\n---\n',
     ...stack('docs', DOCS_COMPOSE),
     ...stack('wiki', DOCS_COMPOSE),
     ...environment('docs', 'staging', 'b.example.com'),
@@ -468,6 +471,41 @@ test('a repo that declares no environment deploys from no branch, and a declarat
       !e.message.includes('run on a push'),
   );
   assert.deepEqual(runs(f.fake), []);
+});
+
+test('--environment names a declared environment: any other name is refused before anything is read, and so is every name where the repo declares none or its declaration is invalid', async () => {
+  const f = fixture();
+  const args = (name: string) => ['deploy', '-e', name, '--commit', SHA, '-C', f.repo];
+  put(f.repo, { 'stack/qa.yaml': 'host: a.example.com\n' });
+  for (const name of ['production', 'qa', 'main'])
+    await assert.rejects(
+      plx(args(name), f.fake),
+      (e: unknown) =>
+        e instanceof UsageError &&
+        e.message.includes(`--environment ${name}: the repo declares no environment \`${name}\`; it declares staging`),
+      name,
+    );
+  // Also where the run stands on a declared branch: the name given is what is deployed, and it is refused.
+  await assert.rejects(
+    plx(args('production'), f.fake, { GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'env/staging' }),
+    UsageError,
+  );
+  for (const marker of [
+    '---\nrepo: shop\n---\n',
+    '---\nrepo: shop\nenvironments:\n  staging:\n    promotes_from: develop\n---\n',
+  ]) {
+    put(f.repo, { 'PLEXUS.md': marker });
+    await assert.rejects(
+      plx(args('staging'), f.fake),
+      (e: unknown) =>
+        e instanceof UsageError &&
+        e.message.startsWith('--environment staging: ') &&
+        /declares no environment; declare one|are invalid/.test(e.message),
+      marker,
+    );
+  }
+  assert.deepEqual(runs(f.fake), []);
+  assert.equal(existsSync(join(f.fake, 'docker.log')), false);
 });
 
 /** `plx` as its own process, which ends as a command line does: its exit code and what it wrote to stderr. */
@@ -541,7 +579,7 @@ test('an image the registry refuses to an anonymous client names the login it ne
 test('a checkout without a stack is refused, for there is nothing to deploy; a compose file inside an app is named as the old layout', async () => {
   const f = fixture();
   const bare = join(f.root, 'bare');
-  put(bare, { 'PLEXUS.md': '---\nrepo: shop\n---\n' });
+  put(bare, { 'PLEXUS.md': `---\nrepo: shop\n${STAGING}---\n` });
   const args = ['deploy', '-e', 'staging', '-C', bare];
   await assert.rejects(
     plx(args, f.fake),
@@ -566,6 +604,7 @@ test('a checkout without a stack is refused, for there is nothing to deploy; a c
 
 test('where no stack has a file for the environment, each is named, and the run fails, for nothing was deployed; it needs no Ansible', async () => {
   const f = fixture();
+  put(f.repo, { 'PLEXUS.md': `---\nrepo: shop\n${STAGING}  production:\n    promotes_from: staging\n---\n` });
   const noAnsible = fakes(join(f.root, 'no-ansible'), ['docker']);
   const err = await plx(
     staging(f).map((a) => (a === 'staging' ? 'production' : a)),
@@ -668,6 +707,7 @@ test('a commit that YAML would read as a number goes in quoted, for PLEXUS_TAG a
   const ops = join(f.root, 'operations');
   const numeric = `1234e5${'6'.repeat(34)}`;
   put(ops, {
+    'PLEXUS.md': `---\n${STAGING}---\n`,
     ...stack(
       'docs',
       `services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      RELEASE: \${PLEXUS_TAG}\n      COMMIT: \${PLEXUS_COMMIT_SHA:-}\n`,
@@ -752,7 +792,7 @@ test('a repo whose stack/ its root marker does not name is refused, naming the k
   const f = fixture();
   const one = join(f.root, 'one');
   put(one, {
-    'PLEXUS.md': '---\ntemplates: [repo-turbo]\n---\n',
+    'PLEXUS.md': `---\ntemplates: [repo-turbo]\n${STAGING}---\n`,
     'apps/shop/Dockerfile': 'FROM scratch\n',
     'stack/PLEXUS.md': '---\nprofile: stateless\n---\n',
     'stack/compose.yaml': SHOP_COMPOSE,
@@ -767,7 +807,7 @@ test('a repo whose stack/ its root marker does not name is refused, naming the k
       !/frontmatter/.test(e.message),
   );
   assert.equal(existsSync(join(f.fake, 'ansible.log')), false);
-  put(one, { 'PLEXUS.md': '---\ntemplates: [repo-turbo]\nrepo: shop\n---\n' });
+  put(one, { 'PLEXUS.md': `---\ntemplates: [repo-turbo]\nrepo: shop\n${STAGING}---\n` });
   const err = await plx(args, f.fake);
   assert.deepEqual(summary(err), ['✓ shop-staging: deployed']);
 });
@@ -790,6 +830,7 @@ test('a repo whose stacks the loader finds a problem with is refused with every 
 function operations(f: Fixture): string[] {
   const ops = join(f.root, 'operations');
   put(ops, {
+    'PLEXUS.md': `---\n${STAGING}---\n`,
     ...stack('docs', DOCS_COMPOSE),
     ...stack('wiki', DOCS_COMPOSE),
     ...environment('docs', 'staging', 'b.example.com'),
@@ -1059,7 +1100,7 @@ test('against this machine’s Docker daemon: deployed, unchanged, one service r
 
     const repo = join(root, 'repo');
     put(repo, {
-      'PLEXUS.md': '---\nrepo: shop\n---\n',
+      'PLEXUS.md': `---\nrepo: shop\n${STAGING}---\n`,
       'apps/shop/Dockerfile': 'FROM busybox:1.37\n',
       'apps/admin/Dockerfile': 'FROM busybox:1.37\n',
       [`stacks/${run}-shop/compose.yaml`]: `services:
