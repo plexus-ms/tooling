@@ -340,3 +340,16 @@ test('release in a subdirectory of the repo works from the repo’s root, and ou
   mkdirSync(outside);
   await assert.rejects(release(outside), /is not inside a git repository/);
 });
+
+test('release in a clone that fetches another branch than main still tags the remote’s main', async () => {
+  const { repo, origin } = released('other-branch', '1.0.0', 'a change');
+  git(repo, 'push', '-q', 'origin', 'main:refs/heads/side');
+  const clone = join(dir, 'other-branch-clone');
+  git(dir, 'clone', '-q', '--single-branch', '--branch', 'side', `file://${origin}`, clone);
+  const head = git(origin, 'rev-parse', 'main');
+  await release(clone);
+  assert.deepEqual(
+    tags(origin).filter((t) => t.startsWith('1.1.0')),
+    [`1.1.0 ${head}`],
+  );
+});
