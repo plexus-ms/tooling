@@ -165,6 +165,23 @@ denied /bin/sh
 on fresh visudo -c >/dev/null || fail "visudo -c finds an error in the host's sudo rules"
 echo "✓ $case"
 
+case="a stack's route: to its port, /healthz refused, a maintenance page while nothing answers"
+# A fragment names the hostname and the loopback port, and imports the rest
+# from the root configuration: the stack playbook writes no more than that.
+backend fresh 20001 'shop staging'
+fragment fresh shop-staging.caddy 'http://shop.example.com {
+	import stack 20001
+}'
+fragment fresh shop-preview.caddy 'http://preview.shop.example.com {
+	import stack 20002
+}'
+as plexus fresh sudo -n /usr/bin/systemctl reload caddy || fail "the proxy does not reload"
+[ "$(get fresh shop.example.com /)" = 'shop staging 200' ] || fail "the route does not reach the stack: $(get fresh shop.example.com /)"
+[ "$(on fresh curl -s -m 5 http://127.0.0.1:20001/healthz)" = 'shop staging' ] || fail "the stack does not answer /healthz itself"
+[ "$(get fresh shop.example.com /healthz)" = ' 403' ] || fail "/healthz is not refused: $(get fresh shop.example.com /healthz)"
+[[ $(get fresh preview.shop.example.com /) == *'Back in a minute'*' 503' ]] || fail "no maintenance page where nothing answers"
+echo "✓ $case"
+
 case='a host that carries deployments of an earlier version'
 host migrated
 # As the earlier platform playbook left it: the deployment's directory with its
