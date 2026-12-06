@@ -235,6 +235,21 @@ as plexus fresh sudo -n /usr/bin/systemctl reload caddy || fail "the proxy does 
 [ "$(get fresh shop.example.com /)" = 'shop staging 200' ] || fail "the route is no longer served"
 echo "✓ $case"
 
+case='a deploy root set to another path'
+play fresh -e plexus_deploy_root=/srv/stacks
+[ "$status" = 0 ] || fail "exit code $status"
+message=$(sed -n 's/^ *"msg": "\(plexus_deploy_root is no longer read.*\)"$/\1/p' "$work/out")
+[ -n "$message" ] || fail "no message that plexus_deploy_root is no longer read"
+for point in '/opt/stacks on every host' 'under /srv/stacks is not seen by the stack playbook'; do
+  grep -qF -- "$point" <<<"$message" || fail "the message does not say: $point"
+done
+on fresh test ! -e /srv/stacks || fail "/srv/stacks was created"
+# The value the operations template renders.
+play fresh -e plexus_deploy_root=/opt/stacks
+[ "$status" = 0 ] || fail "exit code $status"
+! grep -q '"msg": "plexus_deploy_root is no longer read' "$work/out" || fail "a message for /opt/stacks"
+echo "✓ $case"
+
 case='a host that carries deployments of an earlier version'
 host migrated
 # As the earlier platform playbook left it: the deployment's directory with its
@@ -263,11 +278,10 @@ docker cp -q "$work/apps.caddy" "$run-migrated:/etc/caddy/apps.caddy"
 on migrated sh -c 'printf "# Managed by Ansible (plexus.platform.ingress).\nimport apps.caddy\n" >/etc/caddy/Caddyfile && systemctl restart caddy'
 backend migrated 3001 'shop production'
 [ "$(get migrated shop.example.com /)" = 'shop production 200' ] || fail "the fixture's route does not answer"
-# The group's variables as the operations template renders them, and the
-# records the earlier version read, with a value that differs from the .env in
-# place and a secret: a run that still read them would rewrite both.
+# Group variables the operations template renders, and the records the earlier
+# version read, with a value that differs from the .env in place and a secret:
+# a run that still read them would rewrite both.
 cat >>"$work/migrated.yml" <<'EOF'
-      plexus_deploy_root: /opt/stacks
       plexus_up: true
       plexus_ghcr_user: ""
       plexus_ghcr_token: ""
@@ -284,9 +298,11 @@ play migrated
 [ "$status" = 0 ] || fail "exit code $status"
 message=$(sed -n 's/^ *"msg": "\(plexus_apps is no longer read.*\)"$/\1/p' "$work/out")
 [ -n "$message" ] || fail "no message that plexus_apps is no longer read"
-# What the host no longer gets from the records, and what it keeps.
-for point in values secrets port route rotat re-creat 'new record' director 'keeps running' 'environment file'; do
-  grep -qi -- "$point" <<<"$message" || fail "the message does not say what becomes of '$point': $message"
+# What the host no longer gets from the records, and what it keeps: each point
+# by words that only it has.
+for point in 'values, secrets, port or route reaches no host' 'rotated secret re-creates no container' \
+  'new record gets no directory' 'keeps running, and keeps deploying'; do
+  grep -qF -- "$point" <<<"$message" || fail "the message does not say: $point"
 done
 [ "$(snapshot migrated /opt/stacks/shop-production /etc/caddy/apps.caddy)" = "$before" ] || fail "a deployment's file or apps.caddy changed"
 [ -z "$(on migrated cat /var/log/docker-calls 2>/dev/null)" ] || fail "docker was run: $(on migrated cat /var/log/docker-calls)"
