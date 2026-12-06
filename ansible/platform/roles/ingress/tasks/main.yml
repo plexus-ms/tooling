@@ -81,38 +81,46 @@
     file: cloudflare.yml
   when: ingress_trusted_proxies == 'cloudflare'
 
-# Validated as a whole before it replaces the one in place, with every file it
-# imports: their paths are absolute, so they resolve from the copy too.
-- name: Write the root Caddyfile
-  ansible.builtin.template:
-    src: root.Caddyfile.j2
-    dest: /etc/caddy/Caddyfile
-    mode: "0644"
-    validate: caddy validate --config %s --adapter caddyfile
-  notify: Reload caddy
-
 # A dry run on a fresh host has no binary yet: the caddy role installs it.
 - name: Look for the proxy's binary
   ansible.builtin.stat:
     path: /usr/bin/caddy
   register: ingress_caddy
 
-# The whole configuration as the proxy reads it on its next reload, the
-# fragments and apps.caddy included, in every run and in a dry run too: the
-# template above validates only a root that changes. It changes nothing.
-- name: Validate the proxy's whole configuration
-  when: ingress_caddy.stat.exists
-  ansible.builtin.command:
-    cmd: caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
-  register: ingress_validate
-  changed_when: false
-  failed_when: false
-  check_mode: false
+# A configuration Caddy refuses, the root that would replace the one in place
+# or the whole on disk, is recorded in ingress_invalid and fails the host only
+# in the last play of the platform playbook, after the lock-down roles: a
+# route someone broke never keeps a host from its firewall and sshd settings.
+# A playbook that uses this role without that play raises ingress_invalid
+# itself.
+- name: Write and validate the proxy's configuration
+  block:
+    # Validated as a whole before it replaces the one in place, with every
+    # file it imports: their paths are absolute, so they resolve from the
+    # copy too.
+    - name: Write the root Caddyfile
+      ansible.builtin.template:
+        src: root.Caddyfile.j2
+        dest: /etc/caddy/Caddyfile
+        mode: "0644"
+        validate: caddy validate --config %s --adapter caddyfile
+      notify: Reload caddy
 
-- name: Fail with what Caddy says of the configuration
-  when: ingress_validate is not skipped and ingress_validate.rc != 0
-  ansible.builtin.fail:
-    msg: >-
-      the proxy's configuration on disk is invalid, and every reload fails until it is mended:
-      {{ ingress_validate.stderr_lines | select('search', '"level":"error"') | map('from_json') | map(attribute='msg')
-         | join('; ') or ingress_validate.stderr | default('caddy validate said nothing', true) }}
+    # The whole configuration as the proxy reads it on its next reload, the
+    # fragments and apps.caddy included, in every run and in a dry run too:
+    # the template validates only a root that changes. It changes nothing.
+    - name: Validate the proxy's whole configuration
+      when: ingress_caddy.stat.exists
+      ansible.builtin.command:
+        cmd: caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      changed_when: false
+      check_mode: false
+
+  rescue:
+    - name: Record what Caddy says of the configuration
+      ansible.builtin.set_fact:
+        ingress_invalid: >-
+          '{{ ansible_failed_task.name }}' failed:
+          {{ (ansible_failed_result.stderr | default('')).splitlines() | select('search', '"level":"error"')
+             | map('from_json') | map(attribute='msg') | join('; ')
+             or ansible_failed_result.msg | default('no message', true) }}

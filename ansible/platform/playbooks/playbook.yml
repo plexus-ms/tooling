@@ -16,7 +16,8 @@
 # needs. It starts, re-creates and removes no container, changes nothing below
 # the deploy root, and writes no route. `plexus_apps`, the records of earlier
 # versions, is not read; a host that still sets records in it is told so, and
-# the run goes on.
+# the run goes on. A proxy configuration Caddy refuses fails the host in the
+# last play, after the lock-down roles have run.
 #
 # A fresh host is reached as root once (`-u root`), which creates the admins;
 # every later run connects as an admin, and the first of those closes root
@@ -80,3 +81,17 @@
   roles:
     - { role: plexus.host.firewall, tags: [firewall] } # after the roles that open ports in it
     - { role: plexus.host.sshd, tags: [sshd] }         # last: closes root logins once an admin has logged in
+
+# The proxy's configuration Caddy refused, which the ingress role records: the
+# host fails here, after the lock-down roles, so that a route someone broke
+# never keeps a host from its firewall and sshd settings. Tagged `platform`
+# and `ingress`, so that `--tags ingress` reports it too.
+- name: Report a proxy configuration Caddy refuses
+  hosts: platform
+  gather_facts: false
+  tags: [platform, ingress]
+  tasks:
+    - name: Fail the host whose proxy configuration Caddy refuses
+      when: ingress_invalid is defined
+      ansible.builtin.fail:
+        msg: "the proxy's configuration is invalid, and every reload fails until it is mended: {{ ingress_invalid }}"
