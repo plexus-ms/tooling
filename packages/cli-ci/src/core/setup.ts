@@ -15,6 +15,7 @@ import {
   readDeclaredEnvironments,
   remoteRefs,
   run,
+  UsageError,
   write,
 } from '@plexus-ms/lib';
 import { need, ownerOf } from '../commands/shared.ts';
@@ -167,6 +168,10 @@ async function vaultFor(
  */
 async function followsHead(ctx: Context, env: NodeJS.ProcessEnv, name: string): Promise<boolean> {
   const followed = need(FOLLOWED_COMMIT, env);
+  if (!/^[0-9a-f]{40}$/.test(followed))
+    throw new UsageError(
+      `${FOLLOWED_COMMIT} is ${JSON.stringify(followed)}, not a full commit SHA of 40 hexadecimal characters`,
+    );
   const declared = await readDeclaredEnvironments(ctx, '.');
   const refusal = environmentRefusal(declared, name);
   if (refusal) throw new Error(refusal);
