@@ -1,7 +1,7 @@
 // The image of every app of a checkout, found or made for its commit (§ 4
 // PLX-Delivery): what the repo's `publish` verb runs at the checkout's root,
-// after the build of every app. One way for every app, whatever its toolchain.
-// The steps:
+// after the build of every app. One way for every app, whatever its toolchain,
+// and the same on every branch: nothing here reads a branch's name. The steps:
 //
 //   1. the apps: the directories under apps/ with a Dockerfile at
 //      apps/<app>/Dockerfile, as the stack loader of @plexus-ms/lib finds
@@ -9,7 +9,10 @@
 //      name and a `build` script, whose build output git ignores; an app with
 //      no such package is refused, named, before where the images live is
 //      asked, and before anything is run or made.
-//   2. the hashes: Turbo's hash of each app's build task, from one dry run
+//   2. the commit and its version: the checkout's HEAD, and the version of it
+//      by commitVersion of @plexus-ms/lib, the highest X.Y.Z tag reachable
+//      from it or 0.0.0, which refuses a shallow clone.
+//   3. the hashes: Turbo's hash of each app's build task, from one dry run
 //      for every app (`turbo run build --dry=json`, one `--filter=<name>` for
 //      each app's package and nothing else: neither its dependencies nor its
 //      dependents, since Turbo folds the hashes of the tasks a build depends
@@ -26,15 +29,38 @@
 //      The key covers the Dockerfile and .dockerignore only while the app's
 //      Turbo `inputs` include them, which the default does: an app that
 //      narrows its `inputs` keeps its key when they change, and its old image
-//      is only tagged.
-//   3. the names: `<prefix>/<app>:build-<hash>` and `<prefix>/<app>:<commit>`
-//      (imageRef of @plexus-ms/lib, PLX-App), the commit the checkout's HEAD.
-//   4. the registry: where it holds build-<hash>, that manifest gets the
-//      commit's tag, as it is (`docker buildx imagetools create
-//      --prefer-index=false`, which copies the manifest and wraps it in no
-//      index), and nothing is built.
-//   5. the build, where it does not: build.ts, from apps/<app>/ as the build
-//      left it, pushing both tags.
+//      is only tagged. Neither the commit nor the version is an input of any
+//      build, so a new commit or a new tag moves no hash.
+//   4. the names (imageRef of @plexus-ms/lib, PLX-App): an image is keyed by
+//      build hash and version, `<prefix>/<app>:build-<hash>-<version>`; the
+//      image first made from a build output also stands under the build hash
+//      alone, `<prefix>/<app>:build-<hash>`; and the commit's image is
+//      `<prefix>/<app>:<commit>`. A tag is at most 128 characters of
+//      [A-Za-z0-9_.-]: the hash is 16 hexadecimal digits and a version three
+//      numbers, so the key always is one.
+//   5. the lookup, at most two calls to the registry for each app: where it
+//      holds build-<hash>-<version>, that image only gets the commit's tag, as
+//      it is (`docker buildx imagetools create --prefer-index=false`, which
+//      copies the manifest and wraps it in no index). Where it does not, the
+//      config of build-<hash> is read: where that image carries the build
+//      hash as its label PLEXUS_TURBO_BUILD_HASH, the image of the version is
+//      made from it (`crane mutate`, which uploads a new config and manifest
+//      and neither downloads nor uploads a layer), with the version set, and
+//      gets the commit's tag; it keeps the commit and the hash it was first
+//      made with. Otherwise, where there is no build-<hash> or it is an image
+//      an earlier image step made without the values, the app is built.
+//   6. the build: build.ts, from apps/<app>/ as the build left it, pushed under
+//      build-<hash>; crane then makes the image of the version from it with
+//      all three values, which the image under build-<hash> and the commit's
+//      tag then name. The build itself is given none of the three, so the
+//      content of an image depends on the build output alone.
+//
+// Every image the step makes carries three variables in its environment and
+// three labels: PLEXUS_BUILD_COMMIT_HASH and PLEXUS_TURBO_BUILD_HASH, the
+// commit and the hash of the build output the image was first made from, as
+// variables and as labels of the same names; and PLEXUS_SEMANTIC_VERSION, the
+// version, with the label org.opencontainers.image.version. A container knows
+// only what its image holds.
 //
 // The step assumes that what apps/<app>/ holds is the output of the build
 // whose hash the dry run gives, and cannot check it. Where that does not
@@ -52,25 +78,38 @@
 // Every app is planned, its hash and its names found and the registry asked,
 // before the first image is made, so that what is missing is found with the
 // app named and before anything is pushed; after the run
-// `<prefix>/<app>:<commit>` resolves for every app, changed or not. A build
-// copies output made on this machine, which may run only where it was made,
-// so a machine other than Linux x64 is refused, naming the apps it would
-// build, before anything is made; a run that only tags runs anywhere. The
-// apps are made one after the other: where one fails, the images of the apps
-// before it stay pushed, and those after it are not made. A repo with no app
-// does nothing, needs no registry named, and says so. The image's manifest
-// holds one image for linux/amd64, its config and its layers, and nothing
-// else: no provenance, no SBOM (build.ts). The registry is the one place that
-// says whether an image exists; nothing else is recorded, and that the image
-// was tested follows from the order of the job's steps.
+// `<prefix>/<app>:<commit>` resolves for every app, changed or not, to the
+// image of the commit's version. A build copies output made on this machine,
+// which may run only where it was made, so a machine other than Linux x64 is
+// refused, naming the apps it would build, before anything is made; a run
+// that only tags, or makes an image of a version, runs anywhere. crane, which
+// the repo's mise.toml pins, is asked for before anything is made where an
+// image is to be built or made. The apps are made one after the other: where
+// one fails, the images of the apps before it stay pushed, and those after it
+// are not made; a build pushed under build-<hash> whose image of the version
+// was not made carries none of the values, and is built again by the next
+// run. A repo with no app does nothing, needs no registry named, and says so.
+// The image's manifest holds one image for linux/amd64, its config and its
+// layers, and nothing else: no provenance, no SBOM (build.ts). The registry
+// is the one place that says whether an image exists; nothing else is
+// recorded, and that the image was tested follows from the order of the
+// job's steps.
 import { join } from 'node:path';
-import type { Context } from '@plexus-ms/lib';
-import { imageRef, loadStacks, run, UsageError } from '@plexus-ms/lib';
+import type { Context, Step } from '@plexus-ms/lib';
+import { commitVersion, imageRef, loadStacks, run, UsageError } from '@plexus-ms/lib';
 import { build } from './build.ts';
-import { imageDigest } from './registry.ts';
+import { imageConfig, imageDigest } from './registry.ts';
 
 /** The one platform whose build output an image may copy, as Node names it. */
 const LINUX_X64 = 'linux-x64';
+
+/** The commit an image was first made at: a variable, and a label of the same name. */
+const COMMIT = 'PLEXUS_BUILD_COMMIT_HASH';
+/** The hash of the build output an image was first made from: a variable, and a label of the same name. */
+const HASH = 'PLEXUS_TURBO_BUILD_HASH';
+/** The version of an image: a variable, beside the label of OCI's. */
+const VERSION = 'PLEXUS_SEMANTIC_VERSION';
+const VERSION_LABEL = 'org.opencontainers.image.version';
 
 export interface ImageOptions {
   /** Where the images live, `<registry>/<owner>`: asked only where there is an app, so a repo without one needs none. */
@@ -81,14 +120,18 @@ export interface ImageOptions {
   buildkit?: string;
 }
 
+/** How an app's image came to be: built here, made from the build hash's image of another version, or found. */
+export type Made = 'built' | 'derived' | 'tagged';
+
 export interface Image {
   app: string;
   /** The image under the commit's tag. */
   image: string;
-  /** Whether the image was built here, or found under build-<hash>. */
-  built: boolean;
+  made: Made;
+  /** The commit's version, which the image carries. */
+  version: string;
+  /** The tags the step gave the image. */
   tags: string[];
-  digest?: string;
 }
 
 /**
@@ -138,30 +181,70 @@ async function buildHashes(ctx: Context, root: string, packages: string[]): Prom
   return hashes;
 }
 
-/** What is known of an app's image before anything is made: its names, and whether the registry holds its build-<hash>. */
+/** What is known of an app's image before anything is made: its names, and how it is to be made. */
 interface Plan {
   app: string;
-  target: string;
+  made: Made;
+  /** Why it is to be built, where it is. */
+  why?: string;
+  hash: string;
+  /** build-<hash>, build-<hash>-<version> and the commit's, each under the prefix. */
+  alone: string;
+  versioned: string;
   ref: string;
-  tags: string[];
-  held: boolean;
 }
 
-async function make(ctx: Context, root: string, options: ImageOptions, plan: Plan): Promise<Image> {
-  const { app, target, ref, tags, held } = plan;
-  if (held) {
-    ctx.say(`image: ${target} is there already, tagging it ${tags[1]}`);
-    await ctx.apply([run('docker', ['buildx', 'imagetools', 'create', '--prefer-index=false', '--tag', ref, target])]);
-    return { app, image: ref, built: false, tags };
+/** The image `from` names, under each of `refs` too, its manifest as it is. */
+const tag = (from: string, ...refs: string[]): Step =>
+  run('docker', ['buildx', 'imagetools', 'create', '--prefer-index=false', ...refs.flatMap((r) => ['--tag', r]), from]);
+
+/** A new image of `base`'s layers under `target`, its config `base`'s with `env` and `labels` set. */
+const mutate = (base: string, target: string, env: [string, string][], labels: [string, string][]): Step =>
+  run('crane', [
+    'mutate',
+    base,
+    ...env.flatMap(([k, v]) => ['--env', `${k}=${v}`]),
+    ...labels.flatMap(([k, v]) => ['--label', `${k}=${v}`]),
+    '--tag',
+    target,
+  ]);
+
+async function make(
+  ctx: Context,
+  root: string,
+  options: ImageOptions,
+  plan: Plan,
+  commit: string,
+  version: string,
+): Promise<Image> {
+  const { app, made, hash, alone, versioned, ref } = plan;
+  const tags = (...names: string[]) => names.map((name) => name.slice(name.lastIndexOf(':') + 1));
+  if (made === 'tagged') {
+    ctx.say(`image: ${versioned} is there already, tagging it ${commit}`);
+    await ctx.apply([tag(versioned, ref)]);
+    return { app, image: ref, made, version, tags: tags(versioned, ref) };
   }
-  ctx.say(`image: ${target} is missing, building it from apps/${app}`);
-  const built = await build(ctx, { app, root, refs: [target, ref], buildkit: options.buildkit });
-  return { app, image: ref, built: true, tags, ...(built.digest ? { digest: built.digest } : {}) };
+  if (made === 'derived') {
+    ctx.say(`image: ${versioned} is missing, making it from ${alone}, the image of the build hash`);
+    await ctx.apply([mutate(alone, versioned, [[VERSION, version]], [[VERSION_LABEL, version]]), tag(versioned, ref)]);
+    return { app, image: ref, made, version, tags: tags(versioned, ref) };
+  }
+  ctx.say(`image: ${plan.why}, building it from apps/${app}`);
+  await build(ctx, { app, root, refs: [alone], buildkit: options.buildkit });
+  const values: [string, string][] = [
+    [COMMIT, commit],
+    [HASH, hash],
+  ];
+  await ctx.apply([
+    mutate(alone, versioned, [...values, [VERSION, version]], [...values, [VERSION_LABEL, version]]),
+    tag(versioned, alone, ref),
+  ]);
+  return { app, image: ref, made, version, tags: tags(alone, versioned, ref) };
 }
 
 /**
  * The image of every app of the checkout at `root`, in the order the stack loader finds them, so that after the run
- * `<prefix>/<app>:<commit>` resolves for every app, changed or not.
+ * `<prefix>/<app>:<commit>` resolves for every app, changed or not, to the image of the commit's version.
  */
 export async function images(ctx: Context, root: string, options: ImageOptions): Promise<Image[]> {
   const { apps } = await loadStacks(ctx, root);
@@ -172,22 +255,40 @@ export async function images(ctx: Context, root: string, options: ImageOptions):
   const packages = new Map<string, string>();
   for (const app of apps) packages.set(app, await packageOf(ctx, root, app));
   const prefix = options.prefix();
-  const hashes = await buildHashes(ctx, root, [...packages.values()]);
   const commit = (await ctx.read('git', ['rev-parse', 'HEAD'], { cwd: root })).trim();
+  const version = await commitVersion(ctx, root, commit);
+  const hashes = await buildHashes(ctx, root, [...packages.values()]);
   const plans: Plan[] = [];
   for (const app of apps) {
     const hash = hashes.get(packages.get(app) ?? '');
     if (!hash) throw new Error(`apps/${app}: Turbo's dry run gave no hash of the build of ${packages.get(app)}`);
-    const target = imageRef(prefix, app, `build-${hash}`);
-    const held = (await imageDigest(ctx, target)) !== undefined;
-    plans.push({ app, target, ref: imageRef(prefix, app, commit), tags: [`build-${hash}`, commit], held });
+    const alone = imageRef(prefix, app, `build-${hash}`);
+    const versioned = imageRef(prefix, app, `build-${hash}-${version}`);
+    const names = { app, hash, alone, versioned, ref: imageRef(prefix, app, commit) };
+    if ((await imageDigest(ctx, versioned)) !== undefined) {
+      plans.push({ ...names, made: 'tagged' });
+      continue;
+    }
+    const config = await imageConfig(ctx, alone);
+    if (config?.Labels?.[HASH] === hash && config.Labels[COMMIT]) plans.push({ ...names, made: 'derived' });
+    else {
+      const why = config ? `${alone} carries no ${HASH}` : `${alone} is missing`;
+      plans.push({ ...names, made: 'built', why });
+    }
   }
-  const builds = plans.filter((p) => !p.held).map((p) => `apps/${p.app}`);
+  const builds = plans.filter((p) => p.made === 'built').map((p) => `apps/${p.app}`);
   if (builds.length > 0 && options.machine !== LINUX_X64)
     throw new Error(
       `${builds.join(', ')}: this machine is ${options.machine}, and a build output runs only where it was built; the images are for linux/amd64, so publish them from a build on Linux x64`,
     );
+  if (plans.some((p) => p.made !== 'tagged'))
+    await ctx.read('crane', ['version']).catch((error) => {
+      const why =
+        'crane could not run, which makes the image of a version in the registry; the repo’s mise.toml pins it';
+      if (!ctx.dryRun) throw new Error(why, { cause: error });
+      ctx.say(`[dry-run] ${why}`);
+    });
   const made: Image[] = [];
-  for (const plan of plans) made.push(await make(ctx, root, options, plan));
+  for (const plan of plans) made.push(await make(ctx, root, options, plan, commit, version));
   return made;
 }

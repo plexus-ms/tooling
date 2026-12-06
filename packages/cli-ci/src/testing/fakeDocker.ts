@@ -52,7 +52,10 @@ const SEEN = ['SOURCE_DATE_EPOCH'];
 /** The variables of a dry run the tests look at: one a build's hash reads, and Turbo's remote cache. */
 const SEEN_BY_TURBO = ['PLX_PLATFORM', 'TURBO_API', 'TURBO_TEAM', 'TURBO_TEAMID', 'TURBO_TOKEN', 'TURBO_CACHE'];
 
-/** What docker and crane share: the state, the record of the call, and how to fail. */
+/**
+ * What docker and crane share: the state, the record of the call, and how to fail. `version` is answered first and
+ * not recorded: it asks whether the tool runs, and touches no registry.
+ */
 const preamble = (tool: string) => `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
@@ -60,6 +63,7 @@ const dir = path.dirname(fs.realpathSync(process.argv[1]));
 const state = path.join(dir, 'state.json');
 const s = JSON.parse(fs.readFileSync(state, 'utf8'));
 const args = process.argv.slice(2);
+if (args[0] === 'version') { process.stdout.write('fake\\n'); process.exit(0); }
 const env = Object.fromEntries(${JSON.stringify(SEEN)}.filter((n) => n in process.env).map((n) => [n, process.env[n]]));
 fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ tool: '${tool}', args, env }) + '\\n');
 const save = () => fs.writeFileSync(state, JSON.stringify(s));

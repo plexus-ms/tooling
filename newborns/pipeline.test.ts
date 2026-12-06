@@ -268,7 +268,7 @@ test('a second run on the same content replays check, test, build and e2e, and o
   assert.doesNotMatch(publish, /building it|buildx build/);
   for (const app of ['web', 'site']) {
     const image = `${registry}/acme/${app}`;
-    assert.match(publish, new RegExp(`${image}:build-${hashes[app]} is there already, tagging it ${sha}`));
+    assert.match(publish, new RegExp(`${image}:build-${hashes[app]}-0\\.0\\.0 is there already, tagging it ${sha}`));
     assert.equal(await digestOf(`${image}:${sha}`), await digestOf(`${image}:${firstSha}`), app);
   }
 });
@@ -315,7 +315,10 @@ test('on a machine that names no cache server, the step build builds each app on
   }
   const publish = of(run, 'mise run publish').output;
   assert.match(publish, new RegExp(`${registry}/acme/web:build-${web[0]} is missing, building it`), publish);
-  assert.match(publish, new RegExp(`${registry}/acme/site:build-${hashes.site} is there already, tagging it ${sha}`));
+  assert.match(
+    publish,
+    new RegExp(`${registry}/acme/site:build-${hashes.site}-0\\.0\\.0 is there already, tagging it ${sha}`),
+  );
   // The directory e2e ran against is the one the step build made, and the image holds that directory.
   assert.deepEqual(kept, { e2e: true, 'mise run publish': true });
   const cat = ['run', '--rm', '-q', '--network', 'none', '--entrypoint', 'cat', `${registry}/acme/web:${sha}`];

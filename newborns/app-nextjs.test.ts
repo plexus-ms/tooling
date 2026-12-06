@@ -15,8 +15,9 @@
 // else, and becomes healthy under its stack's compose file, a stateful stack
 // migrated first from what the directory holds; that needs docker.
 // The repo's `publish` pushes every app's image to a registry on loopback under
-// build-<hash> and the commit, and after a commit that changes no input of the
-// builds only adds the new commit's tag to each; that needs docker too.
+// build-<hash>, build-<hash>-<version> and the commit, and after a commit that
+// changes no input of the builds only adds the new commit's tag to each; that
+// needs docker too.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -349,7 +350,11 @@ test("publish pushes every app's image under build-<hash> and the commit, and a 
     assert.doesNotMatch(tagged.output, /buildx build|building it/);
     for (const app of PROFILES) {
       const image = `${registry}/acme/${app}`;
-      assert.match(tagged.output, new RegExp(`${image}:build-${builds[app]} is there already, tagging it ${second}`));
+      // The commit has no tag, so its version is 0.0.0.
+      assert.match(
+        tagged.output,
+        new RegExp(`${image}:build-${builds[app]}-0\\.0\\.0 is there already, tagging it ${second}`),
+      );
       assert.equal(await digest(`${image}:${second}`), built[app]);
     }
   } finally {
