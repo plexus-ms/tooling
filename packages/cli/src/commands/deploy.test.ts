@@ -188,7 +188,7 @@ function fixture(): Fixture {
   const root = mkdtempSync(join(scratch, 'case-'));
   const repo = join(root, 'repo');
   put(repo, {
-    'PLEXUS.md': '---\nrepo: shop\n---\n',
+    'PLEXUS.md': '---\nrepo: shop\nenvironments:\n  staging:\n    promotes_from: main\n---\n',
     'apps/shop/Dockerfile': 'FROM scratch\n',
     'apps/admin/Dockerfile': 'FROM scratch\n',
     ...stack('shop', SHOP_COMPOSE),
@@ -365,17 +365,39 @@ test('a repo whose stacks have zero apps deploys the same way: no image is resol
   assert.equal(existsSync(join(f.fake, 'docker.log')), false);
 });
 
-test('without --environment the environment follows the branch; where it follows none, the verb says so', async () => {
+test('without --environment the environment follows the declared branch; where it follows none, the verb says so and names the branches', async () => {
   const f = fixture();
   const args = ['deploy', '--inventory', f.inv, '--commit', SHA, '-C', f.repo];
   await assert.rejects(
     plx(args, f.fake, { GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF_NAME: '3/merge' }),
     UsageError,
   );
+  for (const ref of ['main', 'develop', 'env/preview'])
+    await assert.rejects(
+      plx(args, f.fake, { GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: ref }),
+      (e: unknown) => e instanceof UsageError && e.message.includes('run on a push to env/staging'),
+      ref,
+    );
   assert.deepEqual(runs(f.fake), []);
-  const err = await plx(args, f.fake, { GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'develop' });
+  const err = await plx(args, f.fake, { GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'env/staging' });
   assert.equal(runs(f.fake).length, 3);
   assert.equal(summary(err).length, 3);
+});
+
+test('a repo that declares no environment deploys from no branch, and a declaration that is invalid is refused with its reason', async () => {
+  const f = fixture();
+  const args = ['deploy', '--inventory', f.inv, '--commit', SHA, '-C', f.repo];
+  put(f.repo, { 'PLEXUS.md': '---\nrepo: shop\n---\n' });
+  await assert.rejects(
+    plx(args, f.fake, { GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'env/staging' }),
+    (e: unknown) => e instanceof UsageError && e.message.includes('declares no environments'),
+  );
+  put(f.repo, { 'PLEXUS.md': '---\nrepo: shop\nenvironments:\n  staging:\n    promotes_from: develop\n---\n' });
+  await assert.rejects(
+    plx(args, f.fake, { GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'env/staging' }),
+    (e: unknown) => e instanceof UsageError && e.message.includes('`promotes_from` names `develop`'),
+  );
+  assert.deepEqual(runs(f.fake), []);
 });
 
 test('plx deploy needs the inventory the records are read from, and says what to pass in the same words in every repo', async () => {

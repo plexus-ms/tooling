@@ -10,7 +10,9 @@ const FORGE_RUNNER = { RUNNER_ENVIRONMENT: 'github-hosted' };
 const CACHE_HOST = { PLX_TURBO_CACHE_HOST: 'cache.acme.internal' };
 const VAULT = { 'op://acme-ci/repo_web/server-actions-key': 'a-key' };
 /** A pull request from a fork: a forge runner, the repo's cache host, the overlay, and no secret. */
-const ON_PUSH = { GITHUB_WORKFLOW: 'on_push', GITHUB_REF_NAME: 'main', GITHUB_EVENT_NAME: 'push' };
+const ON_PUSH = { GITHUB_WORKFLOW: 'on_push', GITHUB_REF_NAME: 'env/staging', GITHUB_EVENT_NAME: 'push' };
+/** The root marker of a repo whose branch env/staging deploys. */
+const MARKER = '---\nenvironments:\n  staging:\n    promotes_from: main\n---\n';
 const FORK = { ...FORGE_RUNNER, ...CACHE_HOST, GITHUB_WORKFLOW: 'on_pr', GITHUB_EVENT_NAME: 'pull_request' };
 
 /** The one line the step says about it. */
@@ -49,7 +51,7 @@ test('a repo job of the workflow on_commit or on_pr reads nothing where it has n
     const job = runJob(['repo'], { env: { GITHUB_WORKFLOW }, vault: VAULT });
     assert.equal(job.status, 0, `${GITHUB_WORKFLOW}\n${job.log}`);
   }
-  const job = runJob(['repo'], { env: ON_PUSH, vault: VAULT });
+  const job = runJob(['repo'], { env: ON_PUSH, vault: VAULT, marker: MARKER });
   assert.equal(job.status, 1, job.log);
   assert.match(job.log, /on_push .*vault/);
   assert.match(job.log, /OP_SERVICE_ACCOUNT_TOKEN/);
@@ -57,7 +59,7 @@ test('a repo job of the workflow on_commit or on_pr reads nothing where it has n
 });
 
 test('a deploy job with no token fails, since it cannot deploy', () => {
-  const job = runJob(['deploy'], { env: { ...FORGE_RUNNER, ...ON_PUSH }, vault: VAULT });
+  const job = runJob(['deploy'], { env: { ...FORGE_RUNNER, ...ON_PUSH }, vault: VAULT, marker: MARKER });
   assert.equal(job.status, 1, job.log);
   assert.match(job.log, /OP_CONNECT_HOST and OP_CONNECT_TOKEN/);
   assert.match(job.log, /OP_SERVICE_ACCOUNT_TOKEN/);

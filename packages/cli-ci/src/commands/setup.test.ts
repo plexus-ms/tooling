@@ -530,29 +530,49 @@ const RUN = (workflow: string, ref: string, event = 'workflow_dispatch', type = 
   GITHUB_REF_TYPE: type,
 });
 
+/** The root marker of a repo that declares two environments, so that the branches env/staging and env/production deploy. */
+const DECLARES = `---
+environments:
+  staging:
+    promotes_from: main
+    auto_promote: true
+  production:
+    promotes_from: staging
+---
+`;
+
 for (const job of ['repo', 'deploy'] as const) {
   test(`${job}: a run of on_push on a branch that deploys nowhere fails in one line naming the branch and the branches that deploy, before anything is read`, () => {
-    const run = runJob([job], { env: { ...CONNECT, ...RUN('on_push', 'feature-x') }, vault: VAULT });
+    const run = runJob([job], {
+      env: { ...CONNECT, ...RUN('on_push', 'feature-x') },
+      vault: VAULT,
+      marker: DECLARES,
+    });
     assert.equal(run.status, 1, run.log);
     assert.deepEqual(run.calls, []);
-    assert.match(run.log, /on_push.*feature-x.*main.*develop/);
+    assert.match(run.log, /on_push.*feature-x.*env\/staging and env\/production/);
     assert.equal(run.log.trim().split('\n').length, 1, run.log);
     assert.deepEqual([run.output, run.env], [{}, {}]);
   });
 }
 
 test('a branch named like a property of every object deploys nowhere either', () => {
-  const run = runJob(['repo'], { env: { ...CONNECT, ...RUN('on_push', 'constructor') }, vault: VAULT });
+  const run = runJob(['repo'], {
+    env: { ...CONNECT, ...RUN('on_push', 'constructor') },
+    vault: VAULT,
+    marker: DECLARES,
+  });
   assert.equal(run.status, 1, run.log);
   assert.deepEqual(run.calls, []);
   assert.match(run.log, /on_push on constructor deploys nowhere/);
 });
 
-for (const tag of ['v1', 'main']) {
+for (const tag of ['v1', 'env/staging']) {
   test(`a run of on_push on the tag ${tag} is refused, and the message says tag`, () => {
     const run = runJob(['repo'], {
       env: { ...CONNECT, ...RUN('on_push', tag, 'workflow_dispatch', 'tag') },
       vault: VAULT,
+      marker: DECLARES,
     });
     assert.equal(run.status, 1, run.log);
     assert.deepEqual(run.calls, []);
@@ -562,16 +582,58 @@ for (const tag of ['v1', 'main']) {
 }
 
 for (const [branch, event] of [
-  ['main', 'push'],
-  ['develop', 'push'],
-  ['main', 'workflow_dispatch'],
-  ['develop', 'workflow_dispatch'],
+  ['env/staging', 'push'],
+  ['env/production', 'push'],
+  ['env/staging', 'workflow_dispatch'],
+  ['env/production', 'workflow_dispatch'],
 ]) {
   test(`a run of on_push on ${branch} by ${event} is not refused`, () => {
-    const run = runJob(['repo'], { env: { ...CONNECT, ...RUN('on_push', branch, event) }, vault: VAULT });
+    const run = runJob(['repo'], {
+      env: { ...CONNECT, ...RUN('on_push', branch, event) },
+      vault: VAULT,
+      marker: DECLARES,
+    });
     assert.equal(run.status, 0, run.log);
   });
 }
+
+test('a run of on_push on main, or on an env/ branch the repo does not declare, is refused, and the line lists the branches that deploy', () => {
+  for (const branch of ['main', 'develop', 'env/preview']) {
+    const run = runJob(['repo'], {
+      env: { ...CONNECT, ...RUN('on_push', branch, 'push') },
+      vault: VAULT,
+      marker: DECLARES,
+    });
+    assert.equal(run.status, 1, `${branch}: ${run.log}`);
+    assert.match(
+      run.log,
+      new RegExp(
+        `on_push on ${branch.replace('/', '\\/')} deploys nowhere: this repo deploys from env/staging and env/production; run on_push there`,
+      ),
+    );
+  }
+});
+
+test('a run of on_push in a repo that declares no environment is refused, and the line says so', () => {
+  for (const marker of [undefined, '---\nrepo: shop\n---\n']) {
+    const run = runJob(['repo'], { env: { ...CONNECT, ...RUN('on_push', 'main', 'push') }, vault: VAULT, marker });
+    assert.equal(run.status, 1, run.log);
+    assert.match(
+      run.log,
+      /on_push on main deploys nowhere: this repo deploys from no branch, since the repo declares no environments; run on_push there/,
+    );
+  }
+});
+
+test('a run of on_push in a repo whose declaration is invalid is refused with the reason', () => {
+  const run = runJob(['repo'], {
+    env: { ...CONNECT, ...RUN('on_push', 'env/staging', 'push') },
+    vault: VAULT,
+    marker: '---\nenvironments:\n  staging:\n    promotes_from: develop\n---\n',
+  });
+  assert.equal(run.status, 1, run.log);
+  assert.match(run.log, /`staging`: `promotes_from` names `develop`/);
+});
 
 for (const [workflow, event] of [
   ['on_commit', 'push'],
