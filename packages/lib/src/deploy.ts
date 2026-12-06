@@ -25,10 +25,13 @@
 //      and every app's image, `<name>:<commit>` then, replaced by
 //      `<name>@<digest>`, the digest the registry holds for it, read with
 //      Docker's buildx and Docker's login to the registry (`docker buildx
-//      imagetools inspect`); and the commit in place of ${PLEXUS_COMMIT_SHA}
-//      where the file uses it; where either is a whole unquoted value, the
+//      imagetools inspect`); where the tag is a whole unquoted value, the
 //      commit goes in double-quoted, so that YAML never reads it as a number.
-//      `$$` escapes either variable, which then stays as written. The digest
+//      `$$` escapes the variable, which then stays as written. The deploy
+//      hands a container no commit and no version, so a file that
+//      interpolates a variable no stack is given (`UNPROVIDED_VARIABLES`,
+//      PLEXUS_COMMIT_SHA) refuses the run, naming what to read in its place;
+//      the host would read it as empty. The digest
 //      replaces only the value of the `image:` key of each service the loader
 //      names as running an app, so a literal pin whose reference starts the
 //      same way keeps its own; every other byte of the file stays as it is.
@@ -113,10 +116,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { type Document, isAlias, isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
-import { COMMIT_SHA_PLACEHOLDER, parseCompose } from './compose.ts';
+import { parseCompose } from './compose.ts';
 import type { Context } from './context.ts';
 import { write } from './effects.ts';
-import type { Environment } from './environments.ts';
+import { type Environment, unprovidedFinding, unprovidedReferences } from './environments.ts';
 import { detailOf, ExecError, onInterrupt, render, TimeoutError } from './io.ts';
 import { APPS_DIR } from './model.ts';
 import { isFile, loadStacks, type Stack, type StackProblem } from './stacks.ts';
@@ -384,9 +387,10 @@ function refuseProblems(problems: StackProblem[]): void {
 
 /**
  * The stack's compose file as the playbook gets it: every app's image pinned
- * by the digest its commit's tag resolves to, the tag variable and the commit
- * placeholder set to the commit; or every image of its apps that does not
- * resolve, each with why.
+ * by the digest its commit's tag resolves to and the tag variable set to the
+ * commit; or what refuses it: a variable no stack is given that it
+ * interpolates, or every image of its apps that does not resolve, each with
+ * why.
  */
 async function renderStack(
   ctx: Context,
@@ -394,10 +398,13 @@ async function renderStack(
   commitOf: () => Promise<string>,
 ): Promise<{ text: string } | { unresolved: string[] }> {
   const original = await ctx.readFile(stack.compose);
-  const needsCommit = stack.apps.length > 0 || /(?<!\$)\$\{PLEXUS_(TAG|COMMIT_SHA)\b/.test(original);
+  const parsed = parseCompose(original, stack.compose);
+  const unprovided = unprovidedReferences(parsed).map((variable) => `${stack.name}: ${unprovidedFinding(variable)}`);
+  if (unprovided.length > 0) return { unresolved: unprovided };
+  const needsCommit = stack.apps.length > 0 || /(?<!\$)\$\{PLEXUS_TAG\b/.test(original);
   if (!needsCommit) return { text: original };
   const commit = await commitOf();
-  const { services } = parseCompose(original, stack.compose);
+  const { services } = parsed;
   const written = [...new Set(stack.apps.map(({ service }) => String(services[service]?.image)))];
   const pins = await Promise.all(
     written.map(async (image) => {
@@ -412,8 +419,7 @@ async function renderStack(
     .map((p) => `${p.ref}, an image of the stack ${stack.name}, does not resolve: ${p.why}`);
   if (unresolved.length > 0) return { unresolved };
   const pinnedOf = new Map(pins.map((p) => [p.image, p.pinned]));
-  const pinned = pinPlaceholder(pinImages(original, stack, pinnedOf), TAG_VARIABLE, commit, stack.compose);
-  const text = renderCommitSha(pinned, commit, stack.compose);
+  const text = pinTag(pinImages(original, stack, pinnedOf), commit, stack.compose);
   const unpinned = unpinnedApps(text, original, stack);
   return unpinned.length > 0 ? { unresolved: unpinned } : { text };
 }
@@ -598,18 +604,15 @@ async function runStack(
   return { stack, environment, host: leg.host, outcome: known[1], ok: known[2], line: `${project}: ${result}` };
 }
 
-/** A full commit hash, SHA-1 or SHA-256, in lower case. */
-const COMMIT_SHA = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
-
 /**
- * `value` in place of every match of `placeholder`; a file without one is
- * returned as it is. Where a placeholder is a whole unquoted YAML value, the
- * value goes in double-quoted: compose reads a commit such as `1234e56…`
- * unquoted as a number, which would show as `1.234e+59`.
+ * `commit` in place of every `${PLEXUS_TAG}`; a file without one is returned
+ * as it is. Where the variable is a whole unquoted YAML value, the commit goes
+ * in double-quoted: compose reads a commit such as `1234e56…` unquoted as a
+ * number, which would show as `1.234e+59`.
  */
-function pinPlaceholder(text: string, placeholder: RegExp, value: string, path: string): string {
-  if (!new RegExp(placeholder.source).test(text)) return text;
-  const whole = new RegExp(`^${placeholder.source}$`);
+function pinTag(text: string, commit: string, path: string): string {
+  if (!new RegExp(TAG_VARIABLE.source).test(text)) return text;
+  const whole = new RegExp(`^${TAG_VARIABLE.source}$`);
   const plain: [number, number][] = [];
   const doc = parseDocument(text);
   if (doc.errors.length > 0) throw new UsageError(`${path} is not valid YAML: ${doc.errors[0]?.message}`);
@@ -621,21 +624,8 @@ function pinPlaceholder(text: string, placeholder: RegExp, value: string, path: 
   });
   let out = text;
   for (const [start, end] of plain.sort((a, b) => b[0] - a[0]))
-    out = `${out.slice(0, start)}${JSON.stringify(value)}${out.slice(end)}`;
-  return out.replace(new RegExp(placeholder.source, 'g'), value);
-}
-
-/**
- * Pin the commit sha in place of every ${PLEXUS_COMMIT_SHA} placeholder
- * (§ 3 PLX-Stack); without a placeholder in the file, the text is returned as
- * it is. The full hash, never a short one: shortening is the app's.
- */
-export function renderCommitSha(text: string, commitSha: string, path: string): string {
-  if (!COMMIT_SHA.test(commitSha))
-    throw new UsageError(
-      `commit sha ${JSON.stringify(commitSha)}: a full commit hash, 40 or 64 hex digits in lower case`,
-    );
-  return pinPlaceholder(text, COMMIT_SHA_PLACEHOLDER, commitSha, path);
+    out = `${out.slice(0, start)}${JSON.stringify(commit)}${out.slice(end)}`;
+  return out.replace(new RegExp(TAG_VARIABLE.source, 'g'), commit);
 }
 
 // The name an app's pipeline publishes its image under (PLX-App/ImageName),

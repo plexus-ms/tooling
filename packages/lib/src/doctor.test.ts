@@ -2688,7 +2688,7 @@ test('a compose file that interpolates PLEXUS_COMMIT_SHA, in any spelling, fails
     assert.equal(found.filter((p) => p.includes('PLEXUS_COMMIT_SHA')).length, 1, `${spelling}: ${found.join('\n')}`);
   }
   const escaped = await environmentFindings(
-    environmentFiles({ 'compose.yaml': compose(FROM_ENV.replace('${MODE}', '$${PLEXUS_COMMIT_SHA}')) }),
+    environmentFiles({ 'compose.yaml': compose(FROM_ENV.replace('${MODE}', () => '$${PLEXUS_COMMIT_SHA}')) }),
   );
   assert.deepEqual(
     escaped.filter((p) => p.includes('PLEXUS_COMMIT_SHA')),
