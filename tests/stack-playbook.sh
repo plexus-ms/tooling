@@ -73,10 +73,12 @@ fail() {
 }
 
 # The vault's CLI as the playbook calls it: `op read --no-newline op://<path>`
-# prints the file $work/vault/<path> as it is.
+# prints the file $work/vault/<path> as it is; a path ending in /locked waits,
+# as op does for an unlock nobody answers.
 cat >"$work/bin/op" <<'EOF'
 #!/bin/sh
 [ "$1 $2" = 'read --no-newline' ] || { echo "op: the stand-in reads, with --no-newline, and does not $*" >&2; exit 2; }
+case $3 in */locked) exec sleep 599 ;; esac
 [ -f "$VAULT/${3#op://}" ] || { echo "[ERROR] could not read secret '$3': no such item" >&2; exit 1; }
 cat "$VAULT/${3#op://}"
 EOF
@@ -441,7 +443,7 @@ done
 [ "$(image_of staging web)" = "$web_v2" ] || fail "web does not run $web_v2"
 echo "✓ $case"
 
-case='a secret that cannot be read'
+case='a secret that cannot be read, is empty, or does not answer'
 snapshot() { find "$stacks/$run-shop-staging" -type f -exec sha256sum {} + | sort; }
 before=$(snapshot)
 environment staging 'env:' '  GREETING: hello' 'secrets:' '  DB_PASSWORD: op://acme/shop/staging/missing'
@@ -450,6 +452,20 @@ deploy staging "$work/no-worker.yaml"
 [[ $line == "$run-shop-staging: failed: "*"the secret DB_PASSWORD (op://acme/shop/staging/missing) could not be read: "*"no such item" ]] ||
   fail "last line: $line"
 [ "$(snapshot)" = "$before" ] || fail "a file of the environment changed"
+secret op://acme/shop/staging/empty ''
+environment staging 'env:' '  GREETING: hello' 'secrets:' '  DB_PASSWORD: op://acme/shop/staging/empty'
+deploy staging "$work/no-worker.yaml"
+[ "$status" != 0 ] || fail "an empty secret: exit code 0"
+[ "$line" = "$run-shop-staging: failed: 'Check that every secret was read' failed: the secret DB_PASSWORD (op://acme/shop/staging/empty) is empty in the vault" ] ||
+  fail "an empty secret: last line: $line"
+[ "$(snapshot)" = "$before" ] || fail "an empty secret: a file of the environment changed"
+environment staging 'env:' '  GREETING: hello' 'secrets:' '  DB_PASSWORD: op://acme/shop/staging/locked'
+deploy staging "$work/no-worker.yaml" -e stack_secret_timeout=2
+[ "$status" != 0 ] || fail "a read that does not answer: exit code 0"
+[[ $line == "$run-shop-staging: failed: "*"the secret DB_PASSWORD (op://acme/shop/staging/locked) could not be read: op read did not answer within 2 seconds"*unlock* ]] ||
+  fail "a read that does not answer: last line: $line"
+[ "$(snapshot)" = "$before" ] || fail "a read that does not answer: a file of the environment changed"
+! pgrep -f 'sleep 599' >/dev/null || fail "the read that did not answer is still running"
 echo "✓ $case"
 
 case='a deploy of the files in place that fails'
@@ -466,6 +482,28 @@ deploy staging "$work/no-worker.yaml"
 [[ $line == "$run-shop-staging: failed: "*unhealthy* ]] || fail "last line: $line"
 [ "$(snapshot)" = "$before" ] || fail "a file of the environment changed"
 docker run --rm --name "$run-probe" -v "$run-shop-staging_data:/data" busybox:1.37 sh -c 'echo ran >> /data/migrated'
+echo "✓ $case"
+
+case='an environment whose secrets are all dropped'
+# .env.secret stays, empty: the services that loaded it are re-created without
+# the values.
+web_id=$(container staging web)
+environment staging 'env:' '  GREETING: hello' "  ODD: '${value//\'/\'\'}'"
+deploy staging "$work/no-worker.yaml" --check --diff
+[ "$status" = 0 ] || fail "a dry run: exit code $status"
+[ "$line" = "$run-shop-staging: would deploy" ] || fail "a dry run: last line: $line"
+deploy staging "$work/no-worker.yaml"
+[ "$status" = 0 ] || fail "exit code $status"
+[ "$line" = "$run-shop-staging: deployed" ] || fail "last line: $line"
+[ -f "$stacks/$run-shop-staging/.env.secret" ] && [ ! -s "$stacks/$run-shop-staging/.env.secret" ] || fail ".env.secret is not there and empty"
+[ "$(stat -c %a "$stacks/$run-shop-staging/.env.secret")" = 600 ] || fail ".env.secret is not 0600"
+[ "$(container staging web)" != "$web_id" ] || fail "web was not re-created"
+[ -z "$(value_of staging API_TOKEN)" ] || fail "web still sees API_TOKEN"
+[ "$(health_of staging web)" = healthy ] || fail "web is not healthy"
+deploy staging "$work/no-worker.yaml"
+[ "$line" = "$run-shop-staging: unchanged" ] || fail "run again: last line: $line"
+deploy staging "$work/no-worker.yaml" --check
+[ "$line" = "$run-shop-staging: unchanged" ] || fail "a dry run, run again: last line: $line"
 echo "✓ $case"
 
 case='a first deploy whose migrate fails, beside a container of the project'
