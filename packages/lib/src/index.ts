@@ -161,6 +161,7 @@ export {
 } from './need.ts';
 export { type Created, type NewOptions, newSite } from './newSite.ts';
 export { overview, PRUNED, type ScanOptions } from './overview.ts';
+export { type Promoted, promote, renderPromoted } from './promote.ts';
 export {
   askForReviews,
   needsAHand,

@@ -14,6 +14,7 @@ import { register as deploy } from './deploy.ts';
 import { register as doctor } from './doctor.ts';
 import { register as newSite } from './new.ts';
 import { register as overview } from './overview.ts';
+import { register as promote } from './promote.ts';
 import { register as requirements } from './requirements.ts';
 import { register as umbrella } from './umbrella.ts';
 import { register as update } from './update.ts';
@@ -28,4 +29,5 @@ export const commands: ((program: Command) => void)[] = [
   requirements,
   changeset,
   deploy,
+  promote,
 ];
