@@ -56,10 +56,12 @@
       when: plexus_apps | default([]) | length > 0
       ansible.builtin.debug:
         msg: >-
-          plexus_apps is no longer read: the platform playbook lays out no environment and writes no .env,
-          .env.secret or route from it; the stack playbook does, from the stack's environment file. What earlier
-          versions wrote from it stays as it was, the routes in /etc/caddy/apps.caddy among it. Remove the records
-          once every environment on this host deploys from its environment file.
+          plexus_apps is no longer read, and the platform playbook writes nothing from it: a change to a record's
+          values, secrets, port or route reaches no host any more, a rotated secret re-creates no container, and a
+          new record gets no directory, so it cannot be deployed. Each deployment on this host keeps running, and
+          keeps deploying, with the .env, .env.secret and route it has, until its repo holds its environment file
+          and the stack playbook writes them from there. The routes earlier versions wrote stay in
+          /etc/caddy/apps.caddy until removed by hand; remove the records once no deployment needs them.
       tags: [always]
   roles:
     - { role: plexus.platform.deploy_user, tags: [deploy_user] }
