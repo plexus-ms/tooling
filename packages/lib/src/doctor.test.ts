@@ -2558,3 +2558,47 @@ test('an environment that could not be read is left out of the comparisons with 
   const found = await environmentFindings(environmentFiles({ 'staging.yaml': '' }));
   assert.equal(found.length, 1, found.join('\n'));
 });
+
+/** The stack's findings over a compose file and environment files. */
+async function stackFindings(files: Tree) {
+  const { of } = await webReport((web) => withStack(web, files));
+  return of('stack');
+}
+const NO_PORT = FROM_ENV.replace(/ {4}ports: .*\n/, '');
+const NO_HOSTNAME = (text: string) => text.replace(/hostname: .*\n/, '');
+
+test('PLX-Stack/SinglePort: with environment files that all lack a hostname a stack binds no port and passes, once', async () => {
+  const found = await stackFindings(
+    environmentFiles({
+      'compose.yaml': compose(NO_PORT),
+      'production.yaml': NO_HOSTNAME(PRODUCTION),
+      'staging.yaml': NO_HOSTNAME(STAGING),
+    }),
+  );
+  assert.deepEqual(found, []);
+});
+
+test('PLX-Stack/SinglePort: without environment files a stack still binds exactly one port', async () => {
+  const found = await stackFindings({ 'compose.yaml': compose(NO_PORT) });
+  assert.deepEqual(
+    found.map((f) => [f.requirement, f.problem]),
+    [['PLX-Stack/SinglePort', 'no service binds `PLEXUS_LOOPBACK_PORT`: the stack serves no port']],
+  );
+});
+
+test('a stack whose environments have hostnames and whose compose file binds no port is reported once, by the hostname', async () => {
+  const found = await stackFindings(environmentFiles({ 'compose.yaml': compose(NO_PORT) }));
+  assert.deepEqual(
+    found.map((f) => f.requirement),
+    [undefined, undefined],
+  );
+  assert.ok(found.every((f) => /has a `hostname`, but compose.yaml binds no/.test(f.problem)));
+});
+
+test('PLX-Stack/SinglePort: with environment files a stack that binds two port mappings fails once, by SinglePort', async () => {
+  const twice = FROM_ENV.replace(/( {4}ports: )(.*)\n/, '$1[$2, "127.0.0.1:${PLEXUS_LOOPBACK_PORT:?set}:3001"]\n');
+  const found = await stackFindings(environmentFiles({ 'compose.yaml': compose(twice) }));
+  const single = found.filter((f) => f.requirement === 'PLX-Stack/SinglePort');
+  assert.equal(single.length, 1, found.map((f) => f.problem).join('\n'));
+  assert.equal(found.filter((f) => f.requirement === undefined).length, 0);
+});
