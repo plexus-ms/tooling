@@ -4,35 +4,43 @@
 // no file of the repo holds one.
 //
 // In order:
-//   1. check that `gh` is logged in, before anything else
-//   2. fetch `origin` with its tags, which changes the checkout's
-//      remote-tracking refs and adds the remote's tags to it, also under
-//      --dry-run: the version is only as true as the tags the checkout has
-//   3. find the head of `origin/main` and its version (0.0.0 where there is
-//      no tag), and refuse where `origin/main` holds no commit since that tag:
-//      a release lists the commits since the previous one and would be empty
+//   1. find the top of the repo the directory is in, and check that `gh` is
+//      logged in and can reach the repository (`gh repo view`), before
+//      anything is fetched or pushed
+//   2. fetch `origin`'s `main` and its tags by explicit refspec, which changes
+//      the checkout's remote-tracking ref (and its reflog) and adds the
+//      remote's tags, also under --dry-run; a local tag that differs from the
+//      remote's is git's refusal, shown as git words it
+//   3. find the head of `origin/main` and its version among the tags the
+//      remote has (0.0.0 where there is none): a tag made here and not pushed
+//      does not count; refuse where `origin/main` holds no commit since that
+//      tag, a release listing nothing
 //   4. compute the next version, a step of that version (`minor` by default;
 //      the first release of a repo without tags is 0.1.0 whichever the step),
 //      and refuse where its tag exists already
 //   5. say what will be done, ask, and push the head of `origin/main` to
 //      `refs/tags/<version>` of origin, past the hooks
-//   6. create the release with `gh release create <version> --verify-tag`: a
+//   6. create the release with `gh release create <version> --verify-tag
+//      --notes-file -`, the notes on standard input whatever their length: a
 //      normal release (not a draft, no immutability asked for) whose notes
 //      list the subjects of the commits since the previous tag, each a code
-//      span; where gh fails, the tag stays and the error names the command
-//      that finishes the release
+//      span, and for the first release only say that it is the first; where
+//      gh fails, the tag stays and the error names the command that finishes
+//      the release
 //
 // It moves no branch and touches no file, wherever the checkout stands and
 // however dirty it is: only `origin/main` is read, never the checked-out
-// branch, and no tag is made in the checkout, the push naming the commit.
-// Deploying is no part of it: the order is release, then promote.
-
+// branch, and no tag is made in the checkout, the push naming the commit. The
+// tag is lightweight and unsigned. Deploying is no part of it: the order is
+// release, then promote.
+import { topOf } from './apply.ts';
 import { codeSpan } from './codeSpan.ts';
 import { commitVersion } from './commitVersion.ts';
 import type { Context } from './context.ts';
 import { DEFAULT_BRANCH } from './declaredEnvironments.ts';
 import { run } from './effects.ts';
 import { detailOf } from './io.ts';
+import { fetchRefs, REMOTE, remoteRefs } from './remote.ts';
 import { preflightForge } from './version.ts';
 
 /** How far the version moves. */
@@ -42,7 +50,6 @@ export type ReleaseStep = (typeof RELEASE_STEPS)[number];
 /** The first version of a repo without one, whichever the step. */
 const FIRST = '0.1.0';
 const NONE = '0.0.0';
-const REMOTE = 'origin';
 
 /** What a release did, or would do under --dry-run. */
 export interface Released {
@@ -71,24 +78,30 @@ export function nextVersion(version: string, step: ReleaseStep): string {
   }
 }
 
-/** The release notes: the subjects since the previous version, each a code span. */
+/** The release notes: the subjects since the previous version, each a code span; the first release lists none. */
 export const releaseNotes = (previous: string | null, subjects: string[]): string =>
   [
-    previous === null ? 'The commits of the first release.' : `The commits since ${previous}.`,
-    '',
-    ...subjects.map((s) => `- ${codeSpan(s)}`),
+    previous === null ? 'The first release.' : `The commits since ${previous}.`,
+    ...(subjects.length === 0 ? [] : ['', ...subjects.map((s) => `- ${codeSpan(s)}`)]),
   ].join('\n');
 
 /** Release `origin/main` of the checkout at `dir` by `step`. */
 export async function release(ctx: Context, dir: string, step: ReleaseStep): Promise<Released> {
   const main = `${REMOTE}/${DEFAULT_BRANCH}`;
+  const root = await topOf(ctx, dir);
   await preflightForge(ctx);
-  await ctx.stage(run('git', ['fetch', '--quiet', '--tags', REMOTE], { cwd: dir }));
-  const read = (args: string[]) => ctx.read('git', args, { cwd: dir }).then((out) => out.trim());
+  await ctx.read('gh', ['repo', 'view', '--json', 'name'], { cwd: root }).catch((error: unknown) => {
+    throw new Error(`gh cannot reach this repository, so nothing was pushed: ${detailOf(error)}`);
+  });
+  await fetchRefs(ctx, root, [`+refs/heads/${DEFAULT_BRANCH}:refs/remotes/${main}`, 'refs/tags/*:refs/tags/*']);
+  const read = (args: string[]) => ctx.read('git', args, { cwd: root }).then((out) => out.trim());
   const commit = await read(['rev-parse', '-q', '--verify', `refs/remotes/${main}^{commit}`]).catch(() => {
     throw new Error(`${main} not found: push the repo's default branch first`);
   });
-  const last = await commitVersion(ctx, dir, main);
+  const remoteTags = new Set(
+    [...(await remoteRefs(ctx, root, ['refs/tags/*'])).keys()].map((t) => t.slice('refs/tags/'.length)),
+  );
+  const last = await commitVersion(ctx, root, main, remoteTags);
   const previous = last === NONE ? null : last;
   const since = previous === null ? commit : `refs/tags/${previous}..${commit}`;
   const commits = Number(await read(['rev-list', '--count', since]));
@@ -98,9 +111,10 @@ export async function release(ctx: Context, dir: string, step: ReleaseStep): Pro
   const held = await read(['rev-parse', '-q', '--verify', `refs/tags/${version}^{commit}`]).catch(() => null);
   if (held !== null)
     throw new Error(
-      `${version} exists already, at ${held.slice(0, 7)}, a commit ${main} does not hold: ${step} would reuse it; move or delete that tag, or take a larger step`,
+      `${version} exists already, at ${held.slice(0, 7)}: ${step} would reuse it; move or delete that tag, or take a larger step`,
     );
-  const subjects = (await read(['log', '--reverse', '--format=%s', since])).split('\n').filter(Boolean);
+  const subjects =
+    previous === null ? [] : (await read(['log', '--reverse', '--format=%s', since])).split('\n').filter(Boolean);
   const notes = releaseNotes(previous, subjects);
 
   ctx.say(
@@ -109,13 +123,14 @@ export async function release(ctx: Context, dir: string, step: ReleaseStep): Pro
   for (const subject of subjects) ctx.say(`  ${subject}`);
   if (!(await ctx.confirm(`tag ${main} as ${version}, push the tag and create its release?`)))
     throw new Error('aborted; nothing was pushed');
-  await ctx.apply([run('git', ['push', '--no-verify', REMOTE, `${commit}:refs/tags/${version}`], { cwd: dir })]);
-  const create = run('gh', ['release', 'create', version, '--verify-tag', '--title', version, '--notes', notes], {
-    cwd: dir,
+  await ctx.apply([run('git', ['push', '--no-verify', REMOTE, `${commit}:refs/tags/${version}`], { cwd: root })]);
+  const create = run('gh', ['release', 'create', version, '--verify-tag', '--title', version, '--notes-file', '-'], {
+    cwd: root,
+    input: notes,
   });
   const url = await ctx.effect(create).catch((error: unknown) => {
     throw new Error(
-      `the tag ${version} is pushed and its release is not (${detailOf(error)}): create it with \`gh release create ${version} --verify-tag --title ${version}\` and the notes of the commits since ${previous ?? 'the start'}`,
+      `the tag ${version} is pushed and its release is not (${detailOf(error)}): create it with \`${finish(version, previous)}\``,
     );
   });
   return { version, previous, commit, commits, url: url?.trim() || null };
@@ -126,3 +141,9 @@ export function renderReleased(r: Released): string {
   const n = `${r.commits} ${r.commits === 1 ? 'commit' : 'commits'}`;
   return `✓ ${r.version} tagged on ${r.commit.slice(0, 7)} (${n}${r.previous === null ? '' : ` since ${r.previous}`})${r.url === null ? '' : `: ${r.url}`}`;
 }
+
+/** A command that finishes a release whose tag is pushed, with its notes from a pipe or short enough to type. */
+const finish = (version: string, previous: string | null): string =>
+  previous === null
+    ? `gh release create ${version} --verify-tag --title ${version} --notes 'The first release.'`
+    : `git log --reverse --format='- %s' ${previous}..${version} | gh release create ${version} --verify-tag --title ${version} --notes-file -`;
