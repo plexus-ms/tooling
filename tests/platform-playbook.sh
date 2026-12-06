@@ -104,11 +104,11 @@ platform:
 EOF
 }
 
-# play <name> [arguments]: one run of the platform layer on the host; its exit
-# code in $status, its output in $work/out.
+# play <name> [arguments]: one run of the platform layer on the host, or of the
+# roles $tags names; its exit code in $status, its output in $work/out.
 play() {
   status=0
-  timeout 600 ansible-playbook -i "$work/$1.yml" --tags platform --skip-tags caddy "${@:2}" \
+  timeout 600 ansible-playbook -i "$work/$1.yml" --tags "${tags:-platform}" --skip-tags caddy "${@:2}" \
     plexus.platform.playbook </dev/null >"$work/out" 2>&1 || status=$?
 }
 
@@ -138,6 +138,7 @@ play fresh
 ! grep -q '"msg": "plexus_apps is no longer read' "$work/out" || fail "a message about plexus_apps"
 [ "$(on fresh stat -c '%U:%G %a' /opt/stacks)" = 'plexus:plexus 750' ] || fail "/opt/stacks is not the deploy user's"
 as plexus fresh sh -c 'mkdir /opt/stacks/probe && rmdir /opt/stacks/probe' || fail "the deploy user cannot write /opt/stacks"
+on fresh test ! -e /etc/caddy/apps.caddy || fail "apps.caddy was written"
 fragment fresh shop-staging.caddy 'http://shop.example.com {
 	respond "from a fragment"
 }'
@@ -193,6 +194,23 @@ grep -q '"msg": "[^"]*ambiguous site definition: http://shop.example.com' "$work
 as plexus fresh rm /etc/caddy/stacks/shop-twice.caddy
 play fresh
 [ "$status" = 0 ] || fail "exit code $status once the configuration is valid again"
+echo "✓ $case"
+
+case='an invalid sudo rule or root configuration does not land'
+before=$(snapshot fresh /etc/sudoers.d /etc/caddy/Caddyfile)
+# failed <task>: the run failed at the task of ingress named <task>, which refused what it would have written.
+failed() {
+  [ "$status" != 0 ] || fail "exit code 0"
+  grep -A2 "^TASK \[plexus.platform.ingress : $1" "$work/out" | grep -q 'failed to validate' || fail "'$1' did not refuse it"
+}
+tags=ingress play fresh -e '{"plexus_deploy_user": "ex ample"}'
+failed 'Let the deploy user reload the proxy'
+play fresh -e '{"ingress_trusted_proxies": ["not-a-cidr"]}'
+failed 'Write the root Caddyfile'
+[ "$(snapshot fresh /etc/sudoers.d /etc/caddy/Caddyfile)" = "$before" ] || fail "a sudo rule or the root Caddyfile changed"
+on fresh visudo -c >/dev/null || fail "visudo -c finds an error in the host's sudo rules"
+as plexus fresh sudo -n /usr/bin/systemctl reload caddy || fail "the proxy does not reload"
+[ "$(get fresh shop.example.com /)" = 'shop staging 200' ] || fail "the route is no longer served"
 echo "✓ $case"
 
 case='a host that carries deployments of an earlier version'
@@ -283,6 +301,7 @@ on migrated rm /etc/caddy/apps.caddy
 as plexus migrated sudo -n /usr/bin/systemctl reload caddy || fail "the proxy does not reload once apps.caddy is gone"
 play migrated
 [ "$status" = 0 ] || fail "exit code $status"
+on migrated test ! -e /etc/caddy/apps.caddy || fail "apps.caddy was written"
 as plexus migrated sudo -n /usr/bin/systemctl reload caddy || fail "the proxy does not reload after the platform playbook"
 [ "$(get migrated shop.example.com /)" = 'shop production, by its fragment 200' ] || fail "the route is not served"
 [ "$(get migrated staging.shop.example.com /)" = 'shop staging 200' ] || fail "the route is not served"
