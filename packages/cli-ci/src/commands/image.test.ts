@@ -541,15 +541,17 @@ test('outside a checkout it is a usage error', () => {
 /** A command's stdout, trimmed; it throws where the command fails. */
 const out = (command: string, args: string[], env?: NodeJS.ProcessEnv): string =>
   execFileSync(command, args, { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-/** Whether a command succeeds, its output dropped. */
-const works = (command: string, args: string[]): boolean => spawnSync(command, args, { stdio: 'ignore' }).status === 0;
+/** Whether a command succeeds in `cwd`, its output dropped. */
+const works = (command: string, args: string[], cwd?: string): boolean =>
+  spawnSync(command, args, { cwd, stdio: 'ignore' }).status === 0;
 
 /** Why the step cannot run against this machine's Docker daemon and crane, if it cannot. */
 function noRegistry(): string | undefined {
   if (!works('docker', ['info'])) return 'no Docker daemon reachable';
   if (!works('docker', ['image', 'inspect', 'registry:2']) && !works('docker', ['pull', '-q', 'registry:2']))
     return 'registry:2 is not on this machine and could not be pulled';
-  if (!works('crane', ['version'])) return 'crane is not on the PATH';
+  // Where the step runs, outside this checkout, where a shim of this checkout's pin finds no crane.
+  if (!works('crane', ['version'], tmpdir())) return 'crane is not on the PATH';
   return undefined;
 }
 
@@ -580,6 +582,21 @@ test('against a registry: a new version is an image with the very layers of the 
   const turbo = fakeTurbo(root, { '@acme/shop': HASH });
   write(join(root, 'docker-config', 'config.json'), '{}');
   const docker = { ...process.env, DOCKER_CONFIG: join(root, 'docker-config') };
+  const cleanup = () => {
+    spawnSync('docker', ['rm', '-f', '-v', `${run}-registry`], { stdio: 'ignore' });
+    // By reference, never by id: a run beside this one may have built the same image.
+    const refs = out('docker', ['image', 'ls', '--format', '{{.Repository}}:{{.Tag}}'])
+      .split('\n')
+      .filter((ref) => ref.includes(`/${run}/`));
+    for (const ref of refs) spawnSync('docker', ['image', 'rm', ref], { stdio: 'ignore' });
+  };
+  // A run interrupted by a signal, as the test runner stops a file when another fails, still removes what it made: the
+  // test runs to its end first, since a signal is handled only once it returns.
+  const stopped = () => {
+    cleanup();
+    process.exit(130);
+  };
+  process.once('SIGTERM', stopped).once('SIGINT', stopped);
   try {
     out('docker', ['run', '-d', '--rm', '--name', `${run}-registry`, '-p', '127.0.0.1::5000', 'registry:2']);
     const port = out('docker', ['port', `${run}-registry`, '5000/tcp'])
@@ -622,11 +639,7 @@ test('against a registry: a new version is an image with the very layers of the 
     assert.equal(digest(second), digest(first));
     assert.equal(digest(first), digest(`build-${HASH}-0.1.0`));
   } finally {
-    spawnSync('docker', ['rm', '-f', '-v', `${run}-registry`], { stdio: 'ignore' });
-    // By reference, never by id: a run beside this one may have built the same image.
-    const refs = out('docker', ['image', 'ls', '--format', '{{.Repository}}:{{.Tag}}'])
-      .split('\n')
-      .filter((ref) => ref.includes(`/${run}/`));
-    for (const ref of refs) spawnSync('docker', ['image', 'rm', ref], { stdio: 'ignore' });
+    cleanup();
+    process.off('SIGTERM', stopped).off('SIGINT', stopped);
   }
 });
