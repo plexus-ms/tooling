@@ -236,3 +236,36 @@ grep -q '"msg": "plexus_apps is no longer read' "$work/out" || fail "no message 
 on migrated systemctl reload caddy || fail "the proxy does not reload"
 [ "$(get migrated shop.example.com /)" = 'shop production 200' ] || fail "the deployment's route no longer answers after a reload"
 echo "✓ $case"
+
+case='a host in migration: the old routes beside the fragments'
+# A stack's environment gets a fragment while the old routes are still there.
+backend migrated 20001 'shop staging'
+fragment migrated shop-staging.caddy 'http://staging.shop.example.com {
+	import stack 20001
+}'
+as plexus migrated sudo -n /usr/bin/systemctl reload caddy || fail "the proxy does not reload with a fragment beside the old routes"
+[ "$(get migrated staging.shop.example.com /)" = 'shop staging 200' ] || fail "the fragment's route is not served"
+[ "$(get migrated shop.example.com /)" = 'shop production 200' ] || fail "the old route is no longer served"
+# A fragment for a hostname the old routes still serve: the proxy refuses the
+# configuration and goes on serving the old route.
+backend migrated 20002 'shop production, by its fragment'
+fragment migrated shop-production.caddy 'http://shop.example.com {
+	import stack 20002
+}'
+! as plexus migrated sudo -n /usr/bin/systemctl reload caddy 2>/dev/null || fail "the proxy took one hostname twice"
+[ "$(get migrated shop.example.com /)" = 'shop production 200' ] || fail "the old route is no longer served after a refused reload"
+# The person's step: the hostname's block out of apps.caddy; the next reload
+# moves the hostname to its fragment.
+on migrated sed -i '/^http:\/\/shop\.example\.com {$/,/^}$/d' /etc/caddy/apps.caddy
+as plexus migrated sudo -n /usr/bin/systemctl reload caddy || fail "the proxy does not reload once the old route is out"
+[ "$(get migrated shop.example.com /)" = 'shop production, by its fragment 200' ] || fail "the hostname did not move to its fragment"
+# Once every route has its fragment, apps.caddy goes; reloads go on working,
+# before and after the next run of the platform playbook.
+on migrated rm /etc/caddy/apps.caddy
+as plexus migrated sudo -n /usr/bin/systemctl reload caddy || fail "the proxy does not reload once apps.caddy is gone"
+play migrated
+[ "$status" = 0 ] || fail "exit code $status"
+as plexus migrated sudo -n /usr/bin/systemctl reload caddy || fail "the proxy does not reload after the platform playbook"
+[ "$(get migrated shop.example.com /)" = 'shop production, by its fragment 200' ] || fail "the route is not served"
+[ "$(get migrated staging.shop.example.com /)" = 'shop staging 200' ] || fail "the route is not served"
+echo "✓ $case"
