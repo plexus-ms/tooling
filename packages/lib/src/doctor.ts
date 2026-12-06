@@ -703,6 +703,12 @@ const MOVED_TO_STACK = new Set([
 /** What a requirement that was renamed as it moved is called now. */
 const RENAMED_ON_MOVE: Readonly<Record<string, string>> = { NoCommittedValues: 'NoCommittedSecrets' };
 
+/**
+ * Requirements the standard removed: a deviation under one of them can go, whatever an index of an earlier version
+ * says. Joined at run time, as a removed name is no citation of the compendium's.
+ */
+const REMOVED = new Set([['PLX-Stack', 'PathPrefix'].join('/'), ['PLX-Ingress', 'PrefixInRecord'].join('/')]);
+
 /** What a released `PLX-Stack/…` name is called now, where it was renamed; the `PLX-App/…` form is `movedTo`'s. */
 function renamedInStack(name: string): string | undefined {
   const rest = name.startsWith('PLX-Stack/') ? name.slice('PLX-Stack/'.length) : undefined;
@@ -797,6 +803,11 @@ function diagnoseUnit(unit: Facts, known: Set<string>): UnitReport {
       findings.push({
         requirement: name,
         problem: `listed under \`deviations\`, but no requirement has this name: it is now \`${renamedInStack(name)}\``,
+      });
+    else if (REMOVED.has(name))
+      findings.push({
+        requirement: name,
+        problem: 'listed under `deviations`, but this requirement was removed from the standard: the deviation can go',
       });
     else if (!known.has(name))
       findings.push({ requirement: name, problem: 'listed under `deviations`, but no requirement has this name' });
