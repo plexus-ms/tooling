@@ -321,6 +321,9 @@ test('a directory inside a repo whose root has no marker is a new repo of its ow
 // The two sites the verb exists for, from the bundled templates.
 const bundled = createRequire(import.meta.url)('../package.json') as { version: string };
 
+/** The environments the stack template's two files stand for, declared as the doctor requires. */
+const FILE_ENVIRONMENTS = { staging: { promotes_from: 'main' }, production: { promotes_from: 'staging' } };
+
 /** A newborn of repo-turbo with updates beside it, named `shop`, its birth faked and git made by hand: the app finds its repo by git. */
 async function bornTurbo() {
   const target = scratch.fresh('turbo');
@@ -328,7 +331,7 @@ async function bornTurbo() {
   const created = await newSite(ctx, {
     dir: target,
     templates: ['repo-turbo', 'updates'],
-    answers: { tenant: 'acme', repo: 'shop' },
+    answers: { tenant: 'acme', repo: 'shop', environments: FILE_ENVIRONMENTS },
     plxVersion: bundled.version,
     root: templatesRoot(),
   });
