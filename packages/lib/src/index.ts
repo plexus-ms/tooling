@@ -114,7 +114,6 @@ export {
   type GitFacet,
   isNotable,
   isOperations,
-  isOperationsRepo,
   type Kind,
   shortRemote,
   type Unit,

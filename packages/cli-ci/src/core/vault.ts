@@ -6,7 +6,9 @@
 // `plx-ci setup` and no other). Where both are present the Connect server
 // alone: `op` is started without the service account's token, so that no read
 // spends the account's budget or depends on which of the two `op` prefers.
-// Nothing else in plx-ci or plx reads the vault in a job.
+// Nothing else in plx-ci or plx reads the vault `<owner>-ci` in a job; the
+// stacks' secrets are read from the vault `<owner>` by the stack playbook that
+// `plx deploy` runs, with the deploy job's own read-only token.
 //
 // A value read as a secret is masked in the job's log as soon as it is read,
 // so that nothing the caller prints afterwards can show it. A value read as
