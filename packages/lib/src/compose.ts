@@ -3,7 +3,9 @@
 // the deploy verb the images of its apps, and doctor runs the compose checks
 // of PLX-Stack over it. It reads what compose would read as far as plain YAML
 // goes, with anchors and merge keys resolved, and `${…}` interpolation left as
-// written. A service that `extends` another service of the same file is read
+// written. A
+// document whose aliases form a cycle is a usage error, as compose refuses it, so
+// that no walk of the document meets one. A service that `extends` another service of the same file is read
 // merged with it, through a chain of such services (`resolveExtends`);
 // services that extend each other in a cycle are an error naming them, as
 // compose refuses them. Not read: the files an `include` names, whose presence
