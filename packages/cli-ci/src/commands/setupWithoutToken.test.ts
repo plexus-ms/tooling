@@ -63,7 +63,11 @@ test('a deploy job with no deploy key fails, since it cannot deploy, and needs n
   assert.equal(job.status, 1, job.log);
   assert.match(job.log, /DEPLOY_SSH_KEY/);
   assert.ok(!SAYS.test(job.log), 'it does not go on as a job that deploys nothing');
-  const keyed = runJob(['deploy'], { env: { ...FORGE_RUNNER, ...ON_PUSH, DEPLOY_SSH_KEY: 'k' }, vault: VAULT });
+  const keyed = runJob(['deploy'], {
+    env: { ...FORGE_RUNNER, ...ON_PUSH, DEPLOY_SSH_KEY: 'k' },
+    vault: VAULT,
+    marker: MARKER,
+  });
   assert.equal(keyed.status, 0, keyed.log);
   assert.ok(!SAYS.test(keyed.log), 'a deploy job reads no vault, so has no token to miss');
 });
