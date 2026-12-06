@@ -605,12 +605,10 @@ test('against a registry: a new version is an image with the very layers of the 
       .filter((ref) => ref.includes(`/${run}/`));
     for (const ref of refs) spawnSync('docker', ['image', 'rm', ref], { stdio: 'ignore' });
   };
-  // A run interrupted by a signal, as the test runner stops a file when another fails, still removes what it made: the
-  // test runs to its end first, since a signal is handled only once it returns.
-  const stopped = () => {
-    cleanup();
-    process.exit(130);
-  };
+  // A signal while the body runs, as when the runner stops this file because another failed, would end the process at
+  // once and leave the registry running. A listener holds it instead: the synchronous body runs to its end, cleans up
+  // in finally, and the signal then ends the run, since the listener stays until the turn of the event loop after.
+  const stopped = () => process.exit(130);
   process.once('SIGTERM', stopped).once('SIGINT', stopped);
   try {
     out('docker', ['run', '-d', '--rm', '--name', `${run}-registry`, '-p', '127.0.0.1::5000', 'registry:2']);
@@ -655,6 +653,6 @@ test('against a registry: a new version is an image with the very layers of the 
     assert.equal(digest(first), digest(`build-${HASH}-0.1.0`));
   } finally {
     cleanup();
-    process.off('SIGTERM', stopped).off('SIGINT', stopped);
+    setImmediate(() => process.off('SIGTERM', stopped).off('SIGINT', stopped));
   }
 });
