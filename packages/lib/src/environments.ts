@@ -94,10 +94,9 @@ export function parseHost(host: string): SshTarget | string {
   } else if (rest.includes(':')) {
     [address = '', port] = rest.split(':');
   }
-  if (address === '') return 'the address is empty';
   if (!rest.startsWith('[') && !address.includes(':') && !/^[A-Za-z0-9._-]+$/.test(address))
-    return 'the address holds characters no name or address has';
-  if (port !== undefined && !(/^[0-9]{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535))
+    return 'the address is empty or holds characters no name or address has';
+  if (port !== undefined && !(/^[0-9]+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535))
     return 'the port is not a number from 1 to 65535';
   return { address, ...(user === undefined ? {} : { user }), ...(port === undefined ? {} : { port: Number(port) }) };
 }
