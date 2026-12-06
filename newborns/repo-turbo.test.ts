@@ -81,17 +81,64 @@ const workflows = (dir: string) => readdirSync(join(dir, '.github', 'workflows')
 describe('an app repo', () => {
   let dir = '';
   before(async () => {
-    dir = await newborn('app', { environments: ENVIRONMENTS });
+    dir = await newborn('app');
   });
 
-  test('passes its own verbs, and its push workflow writes no tag', async () => {
+  test('passes its own verbs', async () => {
     await passesItsVerbs(dir, 'app');
-    assert.doesNotMatch(read(dir, '.github/workflows/on_push.yml'), /contents: write/);
+  });
+
+  test('scopes a verb to a project by name: with what it depends on, e2e with what depends on it, and refuses an unknown name', async () => {
+    // Under packages/, where plx doctor asks nothing of a project, so that a refusal can only be the name's.
+    projects(dir, {
+      'demo-lib': { verbs: ['build', 'check', 'test'] },
+      'demo-app': { verbs: ['build', 'check', 'test', 'e2e'], needs: ['demo-lib'] },
+      'demo-other': { verbs: ['build', 'check', 'test', 'e2e'] },
+    });
+    await relock(dir);
+    for (const verb of ['build', 'check', 'test']) {
+      const app = await mise(dir, verb, 'demo-app');
+      assert.ok(app.ok, app.output);
+      assert.match(app.output, new RegExp(`${verb}-ran packages/demo-app`), `${verb} of the app`);
+      assert.match(app.output, new RegExp(`${verb}-ran packages/demo-lib`), `${verb} of what the app depends on`);
+      assert.doesNotMatch(app.output, new RegExp(`${verb}-ran packages/demo-other`), `${verb} of no other project`);
+      const lib = await mise(dir, verb, 'demo-lib');
+      assert.ok(lib.ok, lib.output);
+      assert.match(lib.output, new RegExp(`${verb}-ran packages/demo-lib`));
+      assert.doesNotMatch(lib.output, new RegExp(`${verb}-ran packages/demo-(app|other)`), `${verb} of no dependent`);
+    }
+    // test runs check first, with the same name.
+    const tested = await mise(dir, 'test', 'demo-lib');
+    assert.match(tested.output, /check-ran packages\/demo-lib/);
+    assert.doesNotMatch(tested.output, /check-ran packages\/demo-(app|other)/, 'the name goes on to check');
+    const suite = await mise(dir, 'e2e', 'demo-lib');
+    assert.ok(suite.ok, suite.output);
+    assert.match(suite.output, /e2e-ran packages\/demo-app/, 'the suite of a dependent runs');
+    assert.doesNotMatch(suite.output, /e2e-ran packages\/demo-other/, 'and of no unrelated project');
+    // publish makes every app's image, so it accepts a name and ignores it.
+    for (const verb of VERDICTS.filter((v) => v !== 'publish')) {
+      const unknown = await mise(dir, verb, 'demo-none');
+      assert.equal(unknown.ok, false, `${verb} refuses an unknown name`);
+      assert.match(unknown.output, /no app or package demo-none/, `${verb} says why`);
+    }
+  });
+});
+// A repo that declares its environments: its workflows are read, and its verbs are not run, since it has no stack,
+// of which `plx doctor` asks a file for each environment.
+describe('an app repo that declares its environments', () => {
+  let dir = '';
+  before(async () => {
+    dir = await newborn('declared', { environments: ENVIRONMENTS });
   });
 
   test('runs on_push on the branch of each declared environment and on_commit on every other, and promotes staging from main after a green run there', () => {
     const branches = ['env/staging', 'env/production'];
     assert.deepEqual(workflow(dir, 'on_push').on.push, { branches });
+    assert.doesNotMatch(
+      read(dir, '.github/workflows/on_push.yml'),
+      /contents: write/,
+      'its push workflow writes no tag',
+    );
     assert.deepEqual(workflow(dir, 'on_commit').on.push['branches-ignore'], branches);
     assert.deepEqual(workflows(dir), [
       'on_commit.yml',
@@ -130,41 +177,6 @@ describe('an app repo', () => {
         .replaceAll('env/staging to the head of main', 'env/production to the head of env/staging')
         .replaceAll('on main, the branch staging promotes from', 'on env/staging, the branch production promotes from'),
     );
-  });
-
-  test('scopes a verb to a project by name: with what it depends on, e2e with what depends on it, and refuses an unknown name', async () => {
-    // Under packages/, where plx doctor asks nothing of a project, so that a refusal can only be the name's.
-    projects(dir, {
-      'demo-lib': { verbs: ['build', 'check', 'test'] },
-      'demo-app': { verbs: ['build', 'check', 'test', 'e2e'], needs: ['demo-lib'] },
-      'demo-other': { verbs: ['build', 'check', 'test', 'e2e'] },
-    });
-    await relock(dir);
-    for (const verb of ['build', 'check', 'test']) {
-      const app = await mise(dir, verb, 'demo-app');
-      assert.ok(app.ok, app.output);
-      assert.match(app.output, new RegExp(`${verb}-ran packages/demo-app`), `${verb} of the app`);
-      assert.match(app.output, new RegExp(`${verb}-ran packages/demo-lib`), `${verb} of what the app depends on`);
-      assert.doesNotMatch(app.output, new RegExp(`${verb}-ran packages/demo-other`), `${verb} of no other project`);
-      const lib = await mise(dir, verb, 'demo-lib');
-      assert.ok(lib.ok, lib.output);
-      assert.match(lib.output, new RegExp(`${verb}-ran packages/demo-lib`));
-      assert.doesNotMatch(lib.output, new RegExp(`${verb}-ran packages/demo-(app|other)`), `${verb} of no dependent`);
-    }
-    // test runs check first, with the same name.
-    const tested = await mise(dir, 'test', 'demo-lib');
-    assert.match(tested.output, /check-ran packages\/demo-lib/);
-    assert.doesNotMatch(tested.output, /check-ran packages\/demo-(app|other)/, 'the name goes on to check');
-    const suite = await mise(dir, 'e2e', 'demo-lib');
-    assert.ok(suite.ok, suite.output);
-    assert.match(suite.output, /e2e-ran packages\/demo-app/, 'the suite of a dependent runs');
-    assert.doesNotMatch(suite.output, /e2e-ran packages\/demo-other/, 'and of no unrelated project');
-    // publish makes every app's image, so it accepts a name and ignores it.
-    for (const verb of VERDICTS.filter((v) => v !== 'publish')) {
-      const unknown = await mise(dir, verb, 'demo-none');
-      assert.equal(unknown.ok, false, `${verb} refuses an unknown name`);
-      assert.match(unknown.output, /no app or package demo-none/, `${verb} says why`);
-    }
   });
 });
 
