@@ -255,6 +255,7 @@
     "PLX-Stack/HostnamePort",
     "PLX-Stack/PreparedHost",
     "PLX-Stack/FileNamesDeclared",
-    "PLX-Stack/DeclaredHasFile"
+    "PLX-Stack/DeclaredHasFile",
+    "§ 10 PLX-App"
   ]
 }
