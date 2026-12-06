@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import * as lib from '@plexus-ms/lib';
+import { Context, realIo } from '@plexus-ms/lib';
 import { commit, dir, fixture, git, plx, refs, snapshot } from '../testing/forge.ts';
 
 const ref = (origin: string, branch: string) => git(origin, 'rev-parse', '-q', '--verify', `refs/heads/${branch}`);
@@ -156,4 +158,14 @@ test('promote --quiet narrates nothing and --json prints the result alone', asyn
   const { stdout, stderr } = await plx('-y', '-q', '--json', 'promote', 'staging', '-C', repo);
   assert.equal(stderr, '');
   assert.equal(JSON.parse(stdout).outcome, 'created');
+});
+
+test('promote pushes nothing when the answer to the question is no, and asks it once, naming the branch', async () => {
+  const { repo, origin } = fixture('declined');
+  const asked: string[] = [];
+  const ctx = new Context({ quiet: true }, { ...realIo(), prompt: async (question) => (asked.push(question), false) });
+  const before = refs(origin);
+  await assert.rejects(lib.promote(ctx, repo, 'staging'), /aborted; nothing was pushed/);
+  assert.deepEqual(asked, ['push env/staging?']);
+  assert.deepEqual(refs(origin), before);
 });

@@ -69,7 +69,8 @@ export const snapshot = (repo: string): string[] => [
 ];
 
 const GH = `#!/bin/sh
-printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
+for a in "$@"; do printf '%s\\037' "$a" >> "$FAKE_GH_LOG"; done
+printf '\\036' >> "$FAKE_GH_LOG"
 case "$1 $2" in
   "auth status") [ -z "$FAKE_GH_LOGGED_OUT" ] || { echo "not logged in" >&2; exit 1; } ;;
   "release create")
@@ -86,14 +87,17 @@ const log = join(dir, 'gh.log');
 process.env.FAKE_GH_LOG = log;
 process.env.PATH = `${bin}:${process.env.PATH}`;
 
-/** What the stand-in `gh` was asked since the last call to this, one line per call. */
-export function ghCalls(): string[] {
+/** What the stand-in `gh` was asked since the last call to this: the arguments of each call. */
+export function ghCalls(): string[][] {
   let text = '';
   try {
     text = readFileSync(log, 'utf8');
   } catch {}
   writeFileSync(log, '');
-  return text.split('\n').filter(Boolean);
+  return text
+    .split('\x1e')
+    .filter(Boolean)
+    .map((call) => call.split('\x1f').slice(0, -1));
 }
 
 /** Runs `plx` with `args`, returning what it printed and the exit code it asked for; a refusal rejects, as bin.ts catches it. */
@@ -122,4 +126,14 @@ export async function plx(...args: string[]): Promise<{ stdout: string; stderr: 
     process.stderr.write = err;
     process.exitCode = undefined;
   }
+}
+
+/** The tags of the remote, as `<name> <sha>` lines. */
+export const tags = (origin: string): string[] =>
+  git(origin, 'for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/tags').split('\n').filter(Boolean);
+
+/** Tag `ref` (the checkout's HEAD by default) in the checkout, lightweight, and push the tag. */
+export function tag(repo: string, name: string, ref = 'HEAD'): void {
+  git(repo, 'tag', name, ref);
+  git(repo, 'push', '-q', 'origin', `refs/tags/${name}`);
 }
