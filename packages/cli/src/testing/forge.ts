@@ -43,6 +43,7 @@ export function commit(repo: string, subject: string, file = 'notes.txt'): strin
 
 /** A bare origin and a checkout of it on `main` with one commit, which is pushed. */
 export function fixture(name: string, marker = MARKER): { repo: string; origin: string } {
+  ghReleased();
   const origin = join(dir, `${name}.git`);
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
   const repo = join(dir, name);
@@ -74,9 +75,11 @@ printf '\\036' >> "$FAKE_GH_LOG"
 case "$1 $2" in
   "repo view") [ -z "$FAKE_GH_NOREPO" ] || { echo "none of the git remotes point to a known GitHub host" >&2; exit 1; } ;;
   "auth status") [ -z "$FAKE_GH_LOGGED_OUT" ] || { echo "not logged in" >&2; exit 1; } ;;
+  "release view") grep -qx "$3" "$FAKE_GH_LOG.releases" 2>/dev/null || { echo "release not found" >&2; exit 1; } ;;
   "release create")
     case " $* " in *" --notes-file - "*) cat > "$FAKE_GH_LOG.stdin" ;; esac
     [ -z "$FAKE_GH_REFUSE" ] || { echo "refused" >&2; exit 1; }
+    echo "$3" >> "$FAKE_GH_LOG.releases"
     echo "https://example.com/acme/shop/releases/tag/$3" ;;
 esac
 `;
@@ -100,6 +103,11 @@ export function ghCalls(): string[][] {
     .split('\x1e')
     .filter(Boolean)
     .map((call) => call.split('\x1f').slice(0, -1));
+}
+
+/** The releases the stand-in `gh` holds: exactly `tags`. */
+export function ghReleased(...tags: string[]): void {
+  writeFileSync(`${log}.releases`, tags.map((t) => `${t}\n`).join(''));
 }
 
 /** What the stand-in `gh` read on its standard input in the last `release create` that asked for it. */

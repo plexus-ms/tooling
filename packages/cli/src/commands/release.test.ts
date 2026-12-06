@@ -4,7 +4,20 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as lib from '@plexus-ms/lib';
-import { commit, dir, fixture, ghCalls, ghStdin, git, plx, refs, snapshot, tag, tags } from '../testing/forge.ts';
+import {
+  commit,
+  dir,
+  fixture,
+  ghCalls,
+  ghReleased,
+  ghStdin,
+  git,
+  plx,
+  refs,
+  snapshot,
+  tag,
+  tags,
+} from '../testing/forge.ts';
 
 const release = (repo: string, ...args: string[]) => plx('-y', '--json', 'release', ...args, '-C', repo);
 const names = (origin: string) => tags(origin).map((t) => t.split(' ')[0]);
@@ -13,6 +26,7 @@ const names = (origin: string) => tags(origin).map((t) => t.split(' ')[0]);
 function released(name: string, version: string, ...subjects: string[]) {
   const f = fixture(name);
   tag(f.repo, version);
+  ghReleased(version);
   for (const subject of subjects) commit(f.repo, subject);
   git(f.repo, 'push', '-q', 'origin', 'main');
   ghCalls();
@@ -206,21 +220,101 @@ test('release is refused before it pushes where gh is not logged in', async () =
   assert.deepEqual(tags(origin), before);
 });
 
-test('a release that gh refuses leaves the pushed tag and names the command that finishes it', async () => {
-  const { repo, origin } = released('refused', '1.0.0', 'a change');
+/** `plx release`, with the stand-in `gh` refusing to create a release. */
+async function refused(repo: string, ...args: string[]) {
   process.env.FAKE_GH_REFUSE = '1';
   try {
-    await assert.rejects(release(repo), (error: Error) => {
-      assert.match(error.message, /tag 1\.1\.0 is pushed.*\(refused\)/s);
-      assert.match(error.message, /gh release create 1\.1\.0 --verify-tag/);
-      assert.match(error.message, /--notes-file -/, 'the notes are not on the command line');
-      assert.ok(error.message.length < 600, 'and none of them is in the message');
-      return true;
-    });
+    return await release(repo, ...args).then(
+      () => assert.fail('the release was refused'),
+      (error: Error) => error,
+    );
   } finally {
     delete process.env.FAKE_GH_REFUSE;
   }
+}
+
+test('a release that gh refuses leaves the pushed tag and says to run plx release again, with no command to assemble', async () => {
+  const { repo, origin } = released('refused', '1.0.0', 'a change');
+  const error = await refused(repo);
+  assert.match(error.message, /the tag 1\.1\.0 is pushed and its release is not \(refused\); run plx release again/);
+  assert.doesNotMatch(error.message, /gh release create|git log/);
   assert.ok(names(origin).includes('1.1.0'));
+});
+
+test('plx release run again after a refused release creates the release of the pushed tag with the notes of the first run, and tags nothing', async () => {
+  const { repo, origin } = released('finish', '1.0.0', 'fix: one @acme/ui', 'feat: two');
+  await refused(repo);
+  const notes = ghStdin();
+  const before = [tags(origin), refs(origin)];
+  ghCalls();
+  const { code, stdout, stderr } = await release(repo, 'major');
+  assert.equal(code, 0);
+  assert.match(stderr, /the tag 1\.1\.0 has no release yet/);
+  assert.deepEqual(JSON.parse(stdout), {
+    version: '1.1.0',
+    previous: '1.0.0',
+    commit: git(origin, 'rev-parse', 'main'),
+    commits: 2,
+    url: 'https://example.com/acme/shop/releases/tag/1.1.0',
+  });
+  assert.equal(ghStdin(), notes, 'the notes of the first run');
+  assert.match(notes, /- `fix: one @acme\/ui`/);
+  assert.deepEqual([tags(origin), refs(origin)], before, 'nothing pushed, whatever the step');
+  const create = ghCalls().filter((c) => c[1] === 'create');
+  assert.deepEqual(
+    create.map((c) => c[2]),
+    ['1.1.0'],
+  );
+});
+
+test('plx release run again once the release exists says there is nothing to release', async () => {
+  const { repo, origin } = released('finished', '1.0.0', 'a change');
+  await release(repo);
+  const before = tags(origin);
+  ghCalls();
+  await assert.rejects(release(repo), /nothing to release: origin\/main is at 1\.1\.0 already/);
+  assert.deepEqual(tags(origin), before);
+  assert.deepEqual(
+    ghCalls().filter((c) => c[1] === 'create'),
+    [],
+  );
+});
+
+test('the first release that gh refused is finished by a run again, with the first release’s notes', async () => {
+  const { repo, origin } = fixture('finish-first');
+  commit(repo, 'a second commit');
+  git(repo, 'push', '-q', 'origin', 'main');
+  await refused(repo);
+  assert.deepEqual(names(origin), ['0.1.0']);
+  const { code, stdout } = await release(repo);
+  assert.equal(code, 0);
+  assert.equal(JSON.parse(stdout).version, '0.1.0');
+  assert.equal(JSON.parse(stdout).previous, null);
+  assert.match(ghStdin(), /^The first release\.$/);
+  assert.deepEqual(names(origin), ['0.1.0']);
+});
+
+test('where gh is asked to finish a release and declines the question, nothing is created', async () => {
+  const { repo } = released('finish-declined', '1.0.0', 'a change');
+  await refused(repo);
+  const asked: string[] = [];
+  const ctx = new lib.Context(
+    { quiet: true },
+    {
+      ...lib.realIo(),
+      prompt: async (question) => {
+        asked.push(question);
+        return false;
+      },
+    },
+  );
+  ghCalls();
+  await assert.rejects(lib.release(ctx, repo, 'minor'), /aborted; nothing was created/);
+  assert.deepEqual(asked, ['create the release of 1.1.0?']);
+  assert.deepEqual(
+    ghCalls().filter((c) => c[1] === 'create'),
+    [],
+  );
 });
 
 test('release refuses a shallow clone, which cannot see the tags', async () => {
