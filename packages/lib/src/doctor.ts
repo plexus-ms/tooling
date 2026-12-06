@@ -47,6 +47,15 @@
 // stack's port the one of PLX-Stack/SinglePort, in its three cases; a stack
 // without environment files meets the four as it is.
 //
+// A repo's environments are what its root marker declares (declaredEnvironments.ts,
+// the one reader and validator): PLX-Stack/FileNamesDeclared holds each
+// environment file of each stack against the declaration, a repo that declares
+// none included, and PLX-Stack/DeclaredHasFile holds each declared environment
+// against the files, a repo with no stack included; a repo with stacks and no
+// declaration and no environment file passes. An invalid declaration is a
+// finding of no requirement, one line for each fault with its reason, which no
+// deviation silences.
+//
 // Also of no requirement, and no deviation silences it: a repo with `stack/`
 // whose root marker has no `repo` key, which names it (stacks.ts, `no-repo-name`).
 //
