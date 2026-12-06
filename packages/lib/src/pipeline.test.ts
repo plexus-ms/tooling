@@ -243,7 +243,7 @@ const VERSION = '7.8.9';
 
 test('the job deploy reads no mise.toml of the repo: its config paths are ignored and its tools are given by version in one step', async () => {
   for (const answers of SHAPES) {
-    const result = await renderBundled(['repo-turbo'], { tenant: 'acme', ...answers }, VERSION);
+    const result = await renderBundled(['repo-turbo'], { tenant: 'acme', environments: DECLARED, ...answers }, VERSION);
     assert.deepEqual(result.errors, []);
     const deploy = (parse(textOf(result, '.github/workflows/on_push.yml')) as Workflow).jobs.deploy;
     // Job-level, so that every step of the job, the later ones through mise's shims too, ignores the checkout's config.
@@ -273,8 +273,12 @@ test('the job deploy reads no mise.toml of the repo: its config paths are ignore
 });
 
 test('the Plexus version is named in the job deploy of on_push and in no other workflow of an app repo', async () => {
-  const result = await renderBundled(['repo-turbo'], { tenant: 'acme', ci_strategy: 'byom' }, VERSION);
-  for (const name of ['on_commit', 'on_pr'] as const)
+  const result = await renderBundled(
+    ['repo-turbo'],
+    { tenant: 'acme', ci_strategy: 'byom', environments: DECLARED },
+    VERSION,
+  );
+  for (const name of ['on_commit', 'on_pr', 'promote-qa'] as const)
     assert.ok(!textOf(result, `.github/workflows/${name}.yml`).includes(VERSION), name);
   const push = textOf(result, '.github/workflows/on_push.yml');
   assert.equal(push.split(VERSION).length - 1, 3, 'plx and plx-ci, in one line, and the collection');

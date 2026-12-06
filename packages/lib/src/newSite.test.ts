@@ -796,7 +796,7 @@ test('the pins of a new repo name the version its templates carry, which the bui
   await newSite(recording().ctx, {
     dir: target,
     templates: ['repo-operations'],
-    answers: { tenant: 'acme' },
+    answers: { tenant: 'acme', environments: { live: { promotes_from: 'main' } } },
     plxVersion: '7.7.7',
     root,
   });

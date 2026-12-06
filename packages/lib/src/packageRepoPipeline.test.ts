@@ -329,11 +329,27 @@ const uncommented = (text: string) =>
 const withoutDeploy = (text: string) =>
   text.replace(/^ {2}deploy:\n[\s\S]*$/m, '').replace(/, then the job deploy deploys every (app|stack)\.$/m, '');
 
+/**
+ * A workflow from its permissions on, without the whole-history checkout: its header and its triggers follow the
+ * declared environments since, and the job repo of on_push checks out the history its images' version is told from.
+ */
+const withoutTriggers = (text: string) =>
+  text
+    .slice(text.indexOf('\npermissions:'))
+    .replace(/^ {6}# The whole history with its tags, .*\n/m, '')
+    .replace(/^ {8}with:\n {10}fetch-depth: 0\n/m, '');
+
 /** The file at `path` of a render, as far as an app repo's render still holds it to the earlier one. */
 const held = (path: string, text: string) =>
-  path === 'mise.toml' ? withoutPublish(text) : path.endsWith('on_push.yml') ? withoutDeploy(uncommented(text)) : text;
+  path === 'mise.toml'
+    ? withoutPublish(text)
+    : path.endsWith('on_push.yml')
+      ? withoutTriggers(withoutDeploy(uncommented(text)))
+      : path.endsWith('on_commit.yml')
+        ? withoutTriggers(text)
+        : text;
 
-test('an app repo’s three workflows but the comment on the key of its publish step and the job deploy, and its mise.toml but its publish, render as they did at the last version whose package repos called the reusable workflows', () => {
+test('an app repo’s three workflows but their triggers, the comment on the key of its publish step and the job deploy, and its mise.toml but its publish, render as they did at the last version whose package repos called the reusable workflows', () => {
   const shapes = distinct({ ...CHOICES['repo-turbo'], publishes_packages: [false] }, (answers: Answers) =>
     renderAt([repoTurbo, updates], answers),
   );
@@ -341,10 +357,11 @@ test('an app repo’s three workflows but the comment on the key of its publish 
   for (const { answers, result } of shapes) {
     const then = renderAt([released, updates], answers);
     assert.deepEqual(then.errors, []);
+    // A repo that declares no environment has no on_push since.
     for (const path of [
       '.github/workflows/on_commit.yml',
       '.github/workflows/on_pr.yml',
-      '.github/workflows/on_push.yml',
+      ...(result.files.has('.github/workflows/on_push.yml') ? ['.github/workflows/on_push.yml'] : []),
       'mise.toml',
     ])
       assert.equal(
