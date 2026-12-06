@@ -291,7 +291,7 @@ test('setup alone is handed the service account token where the repo answers ci_
     // The deploy token is the verb's own, and not the CI vault's.
     for (const name of APP)
       assert.doesNotMatch(
-        unhanded[name].text.replace(/^.*DEPLOY_VAULT_TOKEN.*$/m, ''),
+        unhanded[name].text.replace(/^ *OP_SERVICE_ACCOUNT_TOKEN: .*DEPLOY_VAULT_TOKEN.*$/m, ''),
         /service.account|OP_SERVICE/i,
         name,
       );
