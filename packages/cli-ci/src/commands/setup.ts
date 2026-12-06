@@ -38,10 +38,10 @@
 //              On the forge the line is a notice (::notice::), which the run's
 //              summary shows. Every push to the source has a run to promote
 //              from, since on_commit has no paths filter. A step handed no
-//              commit or one that is no full SHA (a run the workflow was not
-//              started by), an environment the repo does not declare and a
-//              source that is not on the remote fail the job before anything is
-//              read from the vault or minted, so that nothing is promoted on a
+//              commit (a run the workflow was not started by), one that is no
+//              full SHA, an environment the repo does not declare and a source
+//              that is not on the remote fail the job before anything is read
+//              from the vault or minted, so that nothing is promoted on a
 //              decision that could not be made. It reads the remote through the
 //              checkout the step runs in, which the workflow makes first; the
 //              commit's run itself was green (the job's condition on the run's
@@ -72,7 +72,8 @@
 //      line naming the branch and the branches that deploy. A package repo's
 //      on_push, started by hand on any branch for snapshot versions, is not
 //      refused.
-//      A promote job also compares here, before anything is read or minted:
+//      A promote job also compares here, before anything is read from the
+//      vault or minted:
 //      the followed run's commit (FOLLOWED_COMMIT) with the head of the
 //      environment's source on the remote, and fails or leaves the later
 //      `plx promote` a dry run as the job kind above says.
@@ -192,8 +193,8 @@
 // starts nothing. Exit code 1 where the refusal, a missing credential,
 // a read, the token, the install of op or gh, a deploy job's join, or a
 // promote job's declaration or source fails; 2 for a mistake in the
-// arguments, among them a promote job handed no commit and an option of
-// another kind of job, before anything is read: `--private-packages` belongs to repo,
+// arguments, among them a promote job handed no commit or one that is no
+// full SHA, and an option of another kind of job, before anything is read: `--private-packages` belongs to repo,
 // changeset and update, `--publishes` to repo, and an environment to promote
 // alone, which needs one.
 //

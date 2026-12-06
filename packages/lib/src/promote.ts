@@ -107,10 +107,11 @@ export async function promote(ctx: Context, dir: string, name: string): Promise<
   };
 
   const n = `${commits} ${commits === 1 ? 'commit' : 'commits'}`;
+  const mark = ctx.dryRun ? 'dry run, nothing will be pushed: ' : '';
   ctx.say(
     from === null
-      ? `create ${branch} on ${REMOTE} at ${to.slice(0, 7)}, the head of ${source}: ${n}`
-      : `move ${branch} on ${REMOTE} from ${from.slice(0, 7)} to ${to.slice(0, 7)}, the head of ${source}: ${n}`,
+      ? `${mark}create ${branch} on ${REMOTE} at ${to.slice(0, 7)}, the head of ${source}: ${n}`
+      : `${mark}move ${branch} on ${REMOTE} from ${from.slice(0, 7)} to ${to.slice(0, 7)}, the head of ${source}: ${n}`,
   );
   if (!(await ctx.confirm(`push ${branch}?`))) throw new Error('aborted; nothing was pushed');
   await ctx.apply([run('git', ['push', '--no-verify', REMOTE, `${to}:${head(branch)}`], { cwd: root })]);

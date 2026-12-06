@@ -10,7 +10,7 @@ on:
 {%- else %}
     branches: ['**']
 {%- endif %}{% raw %}
-    # No paths filter: every push gets a run, which the promotion from this branch waits for.
+    # No paths filter: every push gets a run, so that whatever waits for a run of a push, a promotion among it, finds one.
 
 permissions:
   contents: read
