@@ -148,6 +148,23 @@ play fresh
 grep -q '^fresh *: ok=[0-9]* *changed=0 ' "$work/out" || fail "a second run changed something"
 echo "✓ $case"
 
+case='the one sudo rule of the deploy user'
+fragment fresh shop-staging.caddy 'http://shop.example.com {
+	respond "reloaded by the deploy user"
+}'
+as plexus fresh sudo -n /usr/bin/systemctl reload caddy || fail "the deploy user cannot reload the proxy"
+[ "$(get fresh shop.example.com /)" = 'reloaded by the deploy user 200' ] || fail "the reload did not take the fragment"
+[ "$(as plexus fresh sudo -n -l | grep -c '^ *(')" = 1 ] || fail "the deploy user has more than one rule: $(as plexus fresh sudo -n -l)"
+denied() { ! as plexus fresh sudo -n -l "$@" >/dev/null 2>&1 || fail "the deploy user may run sudo $*"; }
+denied /usr/bin/systemctl restart caddy
+denied /usr/bin/systemctl reload caddy.service
+denied /usr/bin/systemctl reload ssh
+denied /usr/bin/systemctl reload caddy ssh
+denied -u caddy /usr/bin/systemctl reload caddy
+denied /bin/sh
+on fresh visudo -c >/dev/null || fail "visudo -c finds an error in the host's sudo rules"
+echo "✓ $case"
+
 case='a host that carries deployments of an earlier version'
 host migrated
 # As the earlier platform playbook left it: the deployment's directory with its
