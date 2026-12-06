@@ -120,9 +120,11 @@ questions:
       address, as in ci-cache.example.internal, or empty{% endif %}{% endif %}
 
 # The environments the root marker declares, as plx computes them for every render: one promotion workflow for each
-# that promotes itself, and the branches the workflows run on.
+# that promotes itself, and the branches the workflows run on. The plx of an earlier version, which renders this one
+# when a repo takes it, hands the answers alone, and it renders as for a repo that declares none.
 reads:
   declared_environments:
+    default: []
 
 each:
   ".github/workflows/{% if _item.auto_promote %}promote-{{ _item.name }}.yml{% endif %}.jinja": declared_environments

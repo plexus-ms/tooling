@@ -32,7 +32,10 @@
 // the order written, and empty where the declaration is invalid, so that no
 // template spells a branch and a repo whose declaration is invalid renders no
 // branch at all. It is computed for every render and never written into a
-// marker; a value given for it is replaced.
+// marker; a value given for it is replaced. The plx of an earlier version,
+// which renders the templates of the version a repo takes and hands them the
+// answers alone, computes none: the templates read it with an empty default,
+// and render as for a repo that declares no environment.
 import { join } from 'node:path';
 import { isMapping } from './compose.ts';
 import type { Context } from './context.ts';

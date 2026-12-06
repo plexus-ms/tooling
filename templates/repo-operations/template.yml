@@ -124,10 +124,13 @@ questions:
     when: "{{ housekeeping }}"
 
 # The environments the root marker declares, as plx computes them for every render: the branches the workflows run
-# on, and one promotion workflow for each that promotes itself; and whether the promotion hands its setup the vault's
-# token, which nothing here asks, so that it reads the App's credentials from the vault as plx-update does.
+# on, and one promotion workflow for each that promotes itself. The plx of an earlier version, which renders this one
+# when a repo takes it, hands the answers alone, and it renders as for a repo that declares none. And whether the
+# promotion hands its setup the vault's token, which nothing here asks, so that it reads the App's credentials from
+# the vault as plx-update does.
 reads:
   declared_environments:
+    default: []
   ci_service_account:
     default: true
 
