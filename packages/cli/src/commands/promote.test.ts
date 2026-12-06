@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as lib from '@plexus-ms/lib';
@@ -163,9 +163,113 @@ test('promote --quiet narrates nothing and --json prints the result alone', asyn
 test('promote pushes nothing when the answer to the question is no, and asks it once, naming the branch', async () => {
   const { repo, origin } = fixture('declined');
   const asked: string[] = [];
-  const ctx = new Context({ quiet: true }, { ...realIo(), prompt: async (question) => (asked.push(question), false) });
+  const ctx = new Context(
+    { quiet: true },
+    {
+      ...realIo(),
+      prompt: async (question) => {
+        asked.push(question);
+        return false;
+      },
+    },
+  );
   const before = refs(origin);
   await assert.rejects(lib.promote(ctx, repo, 'staging'), /aborted; nothing was pushed/);
   assert.deepEqual(asked, ['push env/staging?']);
   assert.deepEqual(refs(origin), before);
+});
+
+/** A clone of the fixture's origin as a workflow's checkout makes it: only `main`, and perhaps only the last commits. */
+function narrow(name: string, origin: string, ...options: string[]): string {
+  const clone = join(dir, name);
+  git(dir, 'clone', '-q', '--single-branch', '--branch', 'main', ...options, `file://${origin}`, clone);
+  return clone;
+}
+
+/** A remote whose env/staging is `behind` commits behind main, and whose main holds `behind + 1` commits. */
+function behind(name: string, ahead: number) {
+  const f = fixture(name);
+  git(f.repo, 'push', '-q', 'origin', 'main:refs/heads/env/staging');
+  for (let i = 0; i < ahead; i++) commit(f.repo, `next ${i}`);
+  git(f.repo, 'push', '-q', 'origin', 'main');
+  return f;
+}
+
+test('promote in a clone that fetched only main gives the answers of a full clone: it sees the branch that exists', async () => {
+  const { origin } = behind('single', 2);
+  const clone = narrow('single-clone', origin);
+  const staging = ref(origin, 'env/staging');
+  const forwarded = JSON.parse((await promote(clone, 'staging')).stdout);
+  assert.equal(forwarded.outcome, 'fast-forwarded');
+  assert.equal(forwarded.from, staging);
+  assert.equal(forwarded.commits, 2);
+  assert.equal(ref(origin, 'env/staging'), git(origin, 'rev-parse', 'main'));
+  const production = JSON.parse((await promote(clone, 'production')).stdout);
+  assert.equal(production.outcome, 'created', 'its source, env/staging, is on the remote');
+  assert.equal(ref(origin, 'env/production'), ref(origin, 'env/staging'));
+  assert.equal(JSON.parse((await promote(clone, 'staging')).stdout).outcome, 'unchanged');
+});
+
+test('promote in a clone that fetched only main refuses a move that is no fast-forward, as a full clone does', async () => {
+  const { origin } = behind('single-diverged', 1);
+  const other = join(dir, 'single-diverged-other');
+  git(dir, 'clone', '-q', origin, other);
+  git(other, 'checkout', '-q', 'env/staging');
+  commit(other, 'a hotfix on the branch');
+  git(other, 'push', '-q', 'origin', 'env/staging');
+  const before = refs(origin);
+  await assert.rejects(promote(narrow('single-diverged-clone', origin), 'staging'), /not an ancestor of main/);
+  assert.deepEqual(refs(origin), before);
+});
+
+test('promote in a shallow clone gives the answers of a full clone where the history it holds decides', async () => {
+  const { origin } = behind('shallow', 2);
+  const clone = narrow('shallow-clone', origin, '--depth', '5');
+  const forwarded = JSON.parse((await promote(clone, 'staging')).stdout);
+  assert.equal(forwarded.outcome, 'fast-forwarded');
+  assert.equal(forwarded.commits, 2);
+  assert.equal(ref(origin, 'env/staging'), git(origin, 'rev-parse', 'main'));
+  assert.equal(JSON.parse((await promote(clone, 'production')).stdout).outcome, 'created');
+});
+
+test('promote in a shallow clone that cannot tell whether the move is a fast-forward says so and names the remedy', async () => {
+  const { origin } = behind('shallow-cut', 3);
+  const clone = narrow('shallow-cut-clone', origin, '--depth', '1');
+  const before = refs(origin);
+  await assert.rejects(promote(clone, 'staging'), /shallow clone.*cannot tell.*git fetch --unshallow/s);
+  assert.deepEqual(refs(origin), before);
+});
+
+test('promote names what the move is in its narration: where the branch is, and where it goes', async () => {
+  const { repo, origin } = behind('narration', 1);
+  const from = ref(origin, 'env/staging').slice(0, 7);
+  const to = git(origin, 'rev-parse', 'main').slice(0, 7);
+  const moved = await plx('-y', 'promote', 'staging', '-C', repo);
+  assert.match(
+    moved.stderr,
+    new RegExp(`move env/staging on origin from ${from} to ${to}, the head of main: 1 commit`),
+  );
+  const created = await plx('-y', 'promote', 'production', '-C', repo);
+  assert.match(created.stderr, new RegExp(`create env/production on origin at ${to}, the head of env/staging`));
+});
+
+test('promote in a subdirectory of the repo reads the repo’s root marker, and outside a repo refuses', async () => {
+  const { repo, origin } = fixture('subdirectory');
+  mkdirSync(join(repo, 'packages', 'web'), { recursive: true });
+  writeFileSync(join(repo, 'packages', 'web', 'PLEXUS.md'), '---\n---\n');
+  const { code } = await promote(join(repo, 'packages', 'web'), 'staging');
+  assert.equal(code, 0);
+  assert.equal(ref(origin, 'env/staging'), git(origin, 'rev-parse', 'main'));
+  const outside = join(dir, 'outside');
+  mkdirSync(outside);
+  await assert.rejects(promote(outside, 'staging'), /is not inside a git repository/);
+});
+
+test('promote where the remote cannot be read shows git’s own message and pushes nothing', async () => {
+  const { repo } = fixture('unreadable');
+  git(repo, 'remote', 'set-url', 'origin', join(dir, 'there-is-no-such-remote.git'));
+  await assert.rejects(
+    promote(repo, 'staging'),
+    /there-is-no-such-remote\.git.*(does not appear to be a git repository|No such file)/s,
+  );
 });

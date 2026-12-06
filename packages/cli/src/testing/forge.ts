@@ -72,8 +72,10 @@ const GH = `#!/bin/sh
 for a in "$@"; do printf '%s\\037' "$a" >> "$FAKE_GH_LOG"; done
 printf '\\036' >> "$FAKE_GH_LOG"
 case "$1 $2" in
+  "repo view") [ -z "$FAKE_GH_NOREPO" ] || { echo "none of the git remotes point to a known GitHub host" >&2; exit 1; } ;;
   "auth status") [ -z "$FAKE_GH_LOGGED_OUT" ] || { echo "not logged in" >&2; exit 1; } ;;
   "release create")
+    case " $* " in *" --notes-file - "*) cat > "$FAKE_GH_LOG.stdin" ;; esac
     [ -z "$FAKE_GH_REFUSE" ] || { echo "refused" >&2; exit 1; }
     echo "https://example.com/acme/shop/releases/tag/$3" ;;
 esac
@@ -98,6 +100,15 @@ export function ghCalls(): string[][] {
     .split('\x1e')
     .filter(Boolean)
     .map((call) => call.split('\x1f').slice(0, -1));
+}
+
+/** What the stand-in `gh` read on its standard input in the last `release create` that asked for it. */
+export function ghStdin(): string {
+  try {
+    return readFileSync(`${log}.stdin`, 'utf8');
+  } catch {
+    return '';
+  }
 }
 
 /** Runs `plx` with `args`, returning what it printed and the exit code it asked for; a refusal rejects, as bin.ts catches it. */

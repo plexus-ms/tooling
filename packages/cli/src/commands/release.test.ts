@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as lib from '@plexus-ms/lib';
-import { commit, dir, fixture, ghCalls, git, plx, refs, snapshot, tag, tags } from '../testing/forge.ts';
+import { commit, dir, fixture, ghCalls, ghStdin, git, plx, refs, snapshot, tag, tags } from '../testing/forge.ts';
 
 const release = (repo: string, ...args: string[]) => plx('-y', '--json', 'release', ...args, '-C', repo);
 const names = (origin: string) => tags(origin).map((t) => t.split(' ')[0]);
@@ -33,8 +34,9 @@ test('release of a repo without tags is 0.1.0: it tags origin/main, pushes the t
   });
   const calls = ghCalls();
   assert.deepEqual(calls[0], ['auth', 'status']);
-  assert.deepEqual(calls[1]?.slice(0, 5), ['release', 'create', '0.1.0', '--verify-tag', '--title']);
-  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1]?.slice(0, 2), ['repo', 'view']);
+  assert.deepEqual(calls[2], ['release', 'create', '0.1.0', '--verify-tag', '--title', '0.1.0', '--notes-file', '-']);
+  assert.equal(calls.length, 3);
 });
 
 test('the first release is 0.1.0 whichever step is given', async () => {
@@ -87,15 +89,15 @@ test('release goes by the highest version reachable from origin/main, not by the
 test('the release lists the subjects since the previous tag, oldest first, each a code span', async () => {
   const { repo } = released('notes', '1.0.0', 'fix: the first', 'feat: use `@acme/ui` #12');
   await release(repo);
-  const [, create] = ghCalls();
-  const notes = create?.[create.indexOf('--notes') + 1] ?? '';
+  const create = ghCalls().find((c) => c[1] === 'create');
+  const notes = ghStdin();
   assert.match(notes, /commits since 1\.0\.0/);
   assert.deepEqual(
     notes.split('\n').filter((l) => l.startsWith('- ')),
     ['- `fix: the first`', '- ``feat: use `@acme/ui` #12``'],
   );
   assert.deepEqual(create?.slice(0, 5), ['release', 'create', '1.1.0', '--verify-tag', '--title']);
-  assert.ok(!create?.some((a) => /immutable|draft|prerelease/.test(a)), 'a normal release');
+  assert.ok(!create?.some((a) => /immutable|draft|prerelease|--notes$/.test(a)), 'a normal release, notes on stdin');
 });
 
 test('release refuses where nothing is new since the last tag, and pushes and creates nothing', async () => {
@@ -208,7 +210,13 @@ test('a release that gh refuses leaves the pushed tag and names the command that
   const { repo, origin } = released('refused', '1.0.0', 'a change');
   process.env.FAKE_GH_REFUSE = '1';
   try {
-    await assert.rejects(release(repo), /tag 1\.1\.0 is pushed.*gh release create 1\.1\.0 --verify-tag/s);
+    await assert.rejects(release(repo), (error: Error) => {
+      assert.match(error.message, /tag 1\.1\.0 is pushed.*\(refused\)/s);
+      assert.match(error.message, /gh release create 1\.1\.0 --verify-tag/);
+      assert.match(error.message, /--notes-file -/, 'the notes are not on the command line');
+      assert.ok(error.message.length < 600, 'and none of them is in the message');
+      return true;
+    });
   } finally {
     delete process.env.FAKE_GH_REFUSE;
   }
@@ -236,7 +244,13 @@ test('release pushes and creates nothing when the answer to the question is no, 
   const asked: string[] = [];
   const ctx = new lib.Context(
     { quiet: true },
-    { ...lib.realIo(), prompt: async (question) => (asked.push(question), false) },
+    {
+      ...lib.realIo(),
+      prompt: async (question) => {
+        asked.push(question);
+        return false;
+      },
+    },
   );
   const before = tags(origin);
   await assert.rejects(lib.release(ctx, repo, 'minor'), /aborted; nothing was pushed/);
@@ -246,4 +260,83 @@ test('release pushes and creates nothing when the answer to the question is no, 
     ghCalls().filter((c) => c[1] === 'create'),
     [],
   );
+});
+
+test('the notes of a release reach gh on its standard input, whatever their length: 3000 subjects of 100 bytes pass', async () => {
+  const { repo, origin } = released('long', '1.0.0');
+  const subject = (i: number) => `${String(i).padStart(4, '0')} ${'x'.repeat(100)}`;
+  const input = Array.from(
+    { length: 3000 },
+    (_, i) =>
+      `commit refs/heads/main\ncommitter t <t@example.org> ${1700000000 + i} +0000\ndata ${subject(i).length}\n${subject(i)}\n${i === 0 ? `from ${git(repo, 'rev-parse', 'HEAD')}\n` : ''}`,
+  ).join('\n');
+  execFileSync('git', ['fast-import', '--quiet'], { cwd: repo, input });
+  git(repo, 'push', '-q', 'origin', 'main');
+  ghCalls();
+  const { code } = await release(repo);
+  assert.equal(code, 0);
+  const notes = ghStdin();
+  assert.ok(notes.length > 300_000, `${notes.length} bytes`);
+  assert.ok(notes.includes(subject(2999)));
+  const create = ghCalls().find((c) => c[1] === 'create');
+  assert.ok(
+    create?.every((a) => a.length < 100),
+    'no argument holds the notes',
+  );
+  assert.ok(names(origin).includes('1.1.0'));
+});
+
+test('the first release lists no commit: its notes say that it is the first release', async () => {
+  const { repo } = fixture('first-notes');
+  commit(repo, 'a second commit');
+  git(repo, 'push', '-q', 'origin', 'main');
+  await release(repo);
+  const notes = ghStdin();
+  assert.match(notes, /first release/i);
+  assert.doesNotMatch(notes, /a second commit|born/);
+});
+
+test('a tag that only the checkout has does not count for the version, nor is it named in the notes', async () => {
+  const { repo, origin } = released('local-tag', '1.0.0', 'a change');
+  git(repo, 'tag', '5.0.0');
+  await release(repo);
+  assert.deepEqual(
+    names(origin).filter((n) => /^[0-9]/.test(n)),
+    ['1.0.0', '1.1.0'],
+  );
+  assert.match(ghStdin(), /since 1\.0\.0/);
+});
+
+test('release is refused before anything is pushed where gh cannot reach the repository, though it is signed in', async () => {
+  const { repo, origin } = released('no-repo', '1.0.0', 'a change');
+  const before = tags(origin);
+  process.env.FAKE_GH_NOREPO = '1';
+  try {
+    await assert.rejects(release(repo), /gh cannot reach this repository.*none of the git remotes/s);
+  } finally {
+    delete process.env.FAKE_GH_NOREPO;
+  }
+  assert.deepEqual(tags(origin), before);
+  assert.deepEqual(
+    ghCalls().filter((c) => c[1] === 'create'),
+    [],
+  );
+});
+
+test('a fetch that git refuses shows git’s own message: a local tag that differs from the remote’s', async () => {
+  const { repo, origin } = released('clobber', '1.0.0', 'a change');
+  git(repo, 'tag', '-f', '1.0.0', 'HEAD');
+  const before = tags(origin);
+  await assert.rejects(release(repo), /would clobber existing tag|rejected/);
+  assert.deepEqual(tags(origin), before);
+});
+
+test('release in a subdirectory of the repo works from the repo’s root, and outside a repo refuses', async () => {
+  const { repo, origin } = released('subdirectory', '1.0.0', 'a change');
+  mkdirSync(join(repo, 'packages'), { recursive: true });
+  assert.equal((await release(join(repo, 'packages'))).code, 0);
+  assert.ok(names(origin).includes('1.1.0'));
+  const outside = join(dir, 'release-outside');
+  mkdirSync(outside);
+  await assert.rejects(release(outside), /is not inside a git repository/);
 });
