@@ -170,8 +170,6 @@ function fakes(root: string, tools: ('docker' | 'ansible-playbook')[] = ['docker
 const SHOP_COMPOSE = `services:
   web:
     image: ghcr.io/acme/shop:\${PLEXUS_TAG:?set by the deploy}
-    environment:
-      RELEASE: \${PLEXUS_TAG}
     labels:
       plexus.tenant: acme
   migrate:
@@ -281,16 +279,15 @@ const summary = (err: string): string[] => {
   return lines.slice(from);
 };
 
-test('plx deploy renders each stack with every app image pinned by the digest its commit resolves to, and the commit for PLEXUS_TAG', async () => {
+test('plx deploy renders each stack with every app image pinned by the digest its commit resolves to, and the commit nowhere', async () => {
   const f = fixture();
   await plx(staging(f), f.fake);
   assert.equal(
     readFileSync(join(f.fake, 'shop-staging.yaml'), 'utf8'),
-    SHOP_COMPOSE.replaceAll(
-      'ghcr.io/acme/shop:${PLEXUS_TAG:?set by the deploy}',
-      `ghcr.io/acme/shop@${SHOP_DIGEST}`,
-    ).replace('RELEASE: ${PLEXUS_TAG}', `RELEASE: "${SHA}"`),
+    SHOP_COMPOSE.replaceAll('ghcr.io/acme/shop:${PLEXUS_TAG:?set by the deploy}', `ghcr.io/acme/shop@${SHOP_DIGEST}`),
   );
+  for (const name of ['shop', 'admin', 'docs'])
+    assert.doesNotMatch(readFileSync(join(f.fake, `${name}-staging.yaml`), 'utf8'), new RegExp(SHA), name);
   assert.equal(
     readFileSync(join(f.fake, 'admin-staging.yaml'), 'utf8'),
     `services:\n  web:\n    image: "ghcr.io/acme/admin@${ADMIN_DIGEST}"\n`,
@@ -702,33 +699,13 @@ test('in the human mode plx deploy prints no result on stdout, and with --json t
   );
 });
 
-test('a commit that YAML would read as a number goes in quoted for PLEXUS_TAG', async () => {
-  const f = fixture();
-  const ops = join(f.root, 'operations');
-  const numeric = `1234e5${'6'.repeat(34)}`;
-  put(ops, {
-    'PLEXUS.md': `---\n${STAGING}---\n`,
-    ...stack(
-      'docs',
-      `services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      RELEASE: \${PLEXUS_TAG}\n`,
-    ),
-    ...stack('wiki', DOCS_COMPOSE),
-    ...environment('docs', 'staging', 'b.example.com'),
-  });
-  await plx(['deploy', '-e', 'staging', '--commit', numeric, '-C', ops], f.fake);
-  assert.equal(
-    readFileSync(join(f.fake, 'docs-staging.yaml'), 'utf8'),
-    `services:\n  web:\n    image: docker.io/acme/docs:1.2.3\n    environment:\n      RELEASE: "${numeric}"\n`,
-  );
-});
-
 test('only the image of a service that runs an app is pinned: a literal pin that starts the same stays as written, and $$ keeps the variable literal', async () => {
   const f = fixture();
   const compose = `services:
   web:
     image: ghcr.io/acme/shop:\${PLEXUS_TAG}   # the app
   debug:
-    image: 'ghcr.io/acme/shop:\${PLEXUS_TAG}-debug'
+    image: 'ghcr.io/acme/shop:1.0-debug'
     environment:
       TAG: $\${PLEXUS_TAG}
 `;
@@ -736,9 +713,7 @@ test('only the image of a service that runs an app is pinned: a literal pin that
   await plx(staging(f), f.fake);
   assert.equal(
     readFileSync(join(f.fake, 'shop-staging.yaml'), 'utf8'),
-    compose
-      .replace('image: ghcr.io/acme/shop:${PLEXUS_TAG}   #', `image: ghcr.io/acme/shop@${SHOP_DIGEST}   #`)
-      .replace("'ghcr.io/acme/shop:${PLEXUS_TAG}-debug'", `'ghcr.io/acme/shop:${SHA}-debug'`),
+    compose.replace('image: ghcr.io/acme/shop:${PLEXUS_TAG}   #', `image: ghcr.io/acme/shop@${SHOP_DIGEST}   #`),
   );
 });
 
@@ -774,6 +749,42 @@ for (const [how, name, value] of [
       assert.equal(existsSync(join(f.fake, 'docker.log')), false, `${stackName}: no registry was read`);
     }
   });
+
+for (const [how, name, value] of [
+  ['in an environment value', 'shop', '      COMMIT: ${PLEXUS_TAG}\n'],
+  ['with a default', 'shop', '      COMMIT: ${PLEXUS_TAG:-x}\n'],
+  ['nested in another default', 'shop', '      COMMIT: ${OTHER:-${PLEXUS_TAG}}\n'],
+])
+  test(`PLEXUS_TAG ${how} refuses the run before any registry or host is reached: the commit of a deploy reaches no container`, async () => {
+    const f = fixture();
+    put(
+      f.repo,
+      stack(name, `services:\n  web:\n    image: ghcr.io/acme/shop:\${PLEXUS_TAG}\n    environment:\n${value}`),
+    );
+    await assert.rejects(
+      plx(staging(f), f.fake),
+      (e: unknown) =>
+        e instanceof Error &&
+        e.message.includes(
+          `${name}: compose.yaml interpolates \`PLEXUS_TAG\` outside the \`image\` of a service that runs an app: the commit of a deploy reaches no container`,
+        ) &&
+        e.message.includes("from its container's own environment") &&
+        /no stack was deployed/.test(e.message),
+    );
+    assert.equal(existsSync(join(f.fake, 'ansible.log')), false, 'no playbook ran');
+    assert.equal(existsSync(join(f.fake, 'docker.log')), false, 'no registry was read');
+  });
+
+test('PLEXUS_TAG in the image of a service that runs no app refuses the run as well, whatever follows it', async () => {
+  const f = fixture();
+  put(f.repo, stack('docs', 'services:\n  web:\n    image: docker.io/acme/docs:${PLEXUS_TAG}-debug\n'));
+  await assert.rejects(
+    plx(staging(f), f.fake),
+    (e: unknown) =>
+      e instanceof Error && e.message.includes('docs: compose.yaml interpolates `PLEXUS_TAG` outside the `image`'),
+  );
+  assert.equal(existsSync(join(f.fake, 'docker.log')), false, 'no registry was read');
+});
 
 test('an escaped $${PLEXUS_COMMIT_SHA} is no interpolation: the run goes on and the rendered file keeps it as written', async () => {
   const f = fixture();
@@ -1149,8 +1160,6 @@ test('against this machine’s Docker daemon: deployed, unchanged, one service r
     image: ${registry}/${run}/shop:\${PLEXUS_TAG:?set by the deploy}
     init: true
     command: ["sleep", "3600"]
-    environment:
-      RELEASE: \${PLEXUS_TAG}
     healthcheck:
       test: ["CMD-SHELL", "grep -qx good /state"]
       interval: 1s
@@ -1204,7 +1213,11 @@ test('against this machine’s Docker daemon: deployed, unchanged, one service r
     assert.equal(process.exitCode, undefined);
     assert.equal(inspect('web', '{{.Config.Image}}'), shop1);
     assert.equal(inspect('worker', '{{.Config.Image}}'), admin);
-    assert.match(inspect('web', '{{json .Config.Env}}'), new RegExp(`"RELEASE=${commit(1)}"`));
+    assert.doesNotMatch(
+      inspect('web', '{{json .Config.Env}}'),
+      new RegExp(commit(1)),
+      'the commit reaches no container',
+    );
     const web = container('web');
     const worker = container('worker');
 

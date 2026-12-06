@@ -2700,6 +2700,26 @@ test('a compose file that interpolates a name under PLEXUS_ that the platform do
   }
 });
 
+const TAG_FINDING =
+  "compose.yaml interpolates `PLEXUS_TAG` outside the `image` of a service that runs an app: the commit of a deploy reaches no container; an app reads what its image carries (`PLEXUS_BUILD_COMMIT_HASH`, `PLEXUS_TURBO_BUILD_HASH`, `PLEXUS_SEMANTIC_VERSION`) from its container's own environment";
+
+test('PLEXUS_TAG outside the image of a service that runs an app fails once; in that image it is no finding', async () => {
+  for (const spelling of ['${PLEXUS_TAG}', '${PLEXUS_TAG:-x}', '$PLEXUS_TAG', '${OTHER:-${PLEXUS_TAG}}']) {
+    const found = await environmentFindings(
+      environmentFiles({ 'compose.yaml': compose(FROM_ENV.replace('${MODE}', () => spelling)) }),
+    );
+    assert.deepEqual(
+      found.filter((p) => p.includes('PLEXUS_TAG')),
+      [TAG_FINDING],
+      `${spelling}: ${found.join('\n')}`,
+    );
+  }
+  assert.deepEqual(
+    (await environmentFindings(environmentFiles())).filter((p) => p.includes('PLEXUS_TAG')),
+    [],
+  );
+});
+
 test('the names the platform provides, and an escaped $${…}, are no finding of an interpolated PLEXUS_ name', async () => {
   for (const spelling of [
     '${PLEXUS_LOOPBACK_PORT}',
