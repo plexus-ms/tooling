@@ -2,7 +2,7 @@
 - A package repo of `{{ tenant }}`: it publishes the workspace packages under `packages/` to {{ "the forge's package registry, private to the tenant," if package_registry == 'github' else 'npm' }} from its trunk.
 {% else -%}
 - An app repo of `{{ tenant }}`: its apps under `apps/`, each with a marker of its own, and the workspace packages they share under `packages/`.
-- Its stacks run its apps beside the services they need: one at `stack/`, several at `stacks/<stack>/`, each with a marker of its own.
+- Its stacks run its apps beside the services they need: one at `stack/` named for the repo, or one or several at `stacks/<stack>/` named for their directories, each with a marker of its own.
 {% endif -%}
 - The verbs answer at the root, `mise :dev`, `mise :build`, `mise :check`, `mise :test` and `mise :e2e`, and hand over to Turborepo, which runs each project's `package.json` scripts in the order of the workspace graph.
 - The Plexus version the repo is on is the `version` of this marker, and its `plx` pin in `mise.toml` follows it; `plx update` takes in the template's changes.
