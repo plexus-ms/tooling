@@ -129,7 +129,7 @@ test('the marker is written once, and without frontmatter, which plx writes', as
   assert.match(textOf(result, 'PLEXUS.md'), /^- The operations repo of `acme`/);
   // Third-party software is stacks of no app, as plx deploy reads them; nothing is under apps/.
   assert.match(textOf(result, 'PLEXUS.md'), /`stacks\/<name>\/`/);
-  // It names each stack after its directory, so no stack of it is the repo's and none is born at stack/.
+  // The marker steers each stack to `stacks/<name>/` and does not name `stack/`.
   assert.doesNotMatch(textOf(result, 'PLEXUS.md'), /`stack\/`|plx new stack stack/);
   assert.match(textOf(result, 'PLEXUS.md'), /plx deploy --environment <name>`.*a file for that environment/);
   // The workflow deploy deploys each environment from its branch, and the marker names none.
