@@ -167,9 +167,9 @@ hide = true
 run = 'tests/terraform-modules.sh check'
 
 [tasks.test-ansible]
-description = "What the playbooks must do that their syntax check does not hold: the order of the tasks of plexus.ci.playbook (the vault's CLI after the jobs' user, before the first vault read), plexus.platform.stack deploying a stack on this machine's Docker daemon, and plexus.platform.playbook preparing a host that is a container of it (each skipped without one)"
+description = "What the playbooks must do that their syntax check does not hold: the order of the tasks of plexus.ci.playbook (the vault's CLI after the jobs' user, before the first vault read), the backup script of plexus.platform.backup against stand-ins for docker and restic, plexus.platform.stack deploying a stack on this machine's Docker daemon, and plexus.platform.playbook preparing a host that is a container of it (each of the two skipped without one)"
 hide = true
-run = ['./tests/link-collections.sh', './tests/runner-host-vault-cli.sh', './tests/stack-playbook.sh', './tests/platform-playbook.sh']
+run = ['./tests/link-collections.sh', './tests/runner-host-vault-cli.sh', './tests/backup-script.sh', './tests/stack-playbook.sh', './tests/platform-playbook.sh']
 # The collections path check-ops fills and reads; link-collections fills it here too, so that the task works alone in a fresh checkout.
 env = { ANSIBLE_HOME = "{{config_root}}/.ansible", ANSIBLE_COLLECTIONS_PATH = "{{config_root}}/.ansible/collections" }
 

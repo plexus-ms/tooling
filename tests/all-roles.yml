@@ -20,6 +20,7 @@
     - plexus.infrastructure.haproxy
     - plexus.infrastructure.pbs
     - plexus.infrastructure.proxmox
+    - plexus.platform.backup
     - plexus.platform.caddy
     - plexus.platform.deploy_user
     - plexus.platform.ingress

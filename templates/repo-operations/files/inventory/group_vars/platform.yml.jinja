@@ -3,6 +3,13 @@
 
 plexus_deploy_user: plexus
 
+# Backups per service (PLX-Backup): uncomment, and add a pointer of each lookup's name to secrets.env.
+# backup_repository: s3:https://s3.example.com/{{ tenant }}-backups
+# backup_s3_region: ""
+# backup_password: "{% raw %}{{ lookup('env', 'BACKUP_PASSWORD') | default('', true) }}{% endraw %}"
+# backup_s3_access_key: "{% raw %}{{ lookup('env', 'BACKUP_S3_ACCESS_KEY') | default('', true) }}{% endraw %}"
+# backup_s3_secret_key: "{% raw %}{{ lookup('env', 'BACKUP_S3_SECRET_KEY') | default('', true) }}{% endraw %}"
+
 plexus_deploy_pubkey: "{% raw %}{{ lookup('env', 'DEPLOY_PUBKEY') | default('', true) }}{% endraw %}"
 plexus_ghcr_user: "{% raw %}{{ lookup('env', 'GHCR_USER') | default('', true) }}{% endraw %}"
 plexus_ghcr_token: "{% raw %}{{ lookup('env', 'GHCR_TOKEN') | default('', true) }}{% endraw %}"
