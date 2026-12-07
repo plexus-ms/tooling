@@ -30,12 +30,11 @@
 // finds to name no app is reported as PLX-Stack/ImageRef in the loader's own
 // words. An app that no stack runs fails PLX-Stack/AppInStack, except where
 // the loader could not name `stack/` (no `repo` key), whose apps are unknown.
-// The loader's other findings are PLX-Stack/Layout (both layouts, a lone
-// directory under `stacks/`, a compose file at the root or in an app) and
-// PLX-Stack/Compose (a stack without a readable compose file); a stack's name
-// that is no project name, and a repo whose `stack/` has no `repo` key in its
-// root marker to name it, are findings of no requirement that no deviation
-// silences.
+// The loader's other findings are PLX-Stack/Layout (both layouts, a
+// compose file at the root or in an app) and PLX-Stack/Compose (a stack
+// without a readable compose file); a stack's name that is no project name,
+// and a repo whose `stack/` has no `repo` key in its root marker to name it,
+// are findings of no requirement that no deviation silences.
 //
 // Beside the checks, and part of none of them: a tracked file of a repo that
 // holds a conflict marker (conflicts.ts) is a failing finding of the repo,
@@ -297,9 +296,7 @@ const COMPOSE_PLACE = "a stack's compose file is stack/compose.yaml or stacks/<s
 
 /** What the loader finds wrong with the directories, and a compose file where only a stack's belongs. */
 function layout(repo: RepoFacts): string[] {
-  const loader = (repo.stacks?.problems ?? [])
-    .filter(({ code }) => code === 'both-layouts' || code === 'lone-stack-directory')
-    .map((p) => p.message);
+  const loader = (repo.stacks?.problems ?? []).filter(({ code }) => code === 'both-layouts').map((p) => p.message);
   const old = (repo.oldComposeFiles ?? []).map(
     (file) =>
       `\`${file}\` is a compose file ${file.includes('/') ? 'inside an app' : "at the repo's root"}; ${COMPOSE_PLACE}`,

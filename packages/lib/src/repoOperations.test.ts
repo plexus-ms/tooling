@@ -128,7 +128,9 @@ test('the marker is written once, and without frontmatter, which plx writes', as
   assert.equal(result.files.get('PLEXUS.md')?.policy, 'born-once');
   assert.match(textOf(result, 'PLEXUS.md'), /^- The operations repo of `acme`/);
   // Third-party software is stacks of no app, as plx deploy reads them; nothing is under apps/.
-  assert.match(textOf(result, 'PLEXUS.md'), /`stacks\/<name>\/`.*`stack\/`/);
+  assert.match(textOf(result, 'PLEXUS.md'), /`stacks\/<name>\/`/);
+  // The marker steers each stack to `stacks/<name>/` and does not name `stack/`.
+  assert.doesNotMatch(textOf(result, 'PLEXUS.md'), /`stack\/`|plx new stack stack/);
   assert.match(textOf(result, 'PLEXUS.md'), /plx deploy --environment <name>`.*a file for that environment/);
   // The workflow deploy deploys each environment from its branch, and the marker names none.
   assert.match(textOf(result, 'PLEXUS.md'), /workflow `deploy` deploys each environment on a push to its branch/);
@@ -139,7 +141,6 @@ test('the marker is written once, and without frontmatter, which plx writes', as
   for (const needed of [
     '`plx new stacks/<name> stack`',
     '`services: {}`',
-    '`repo`',
     '`plexus.tenant: acme`',
     '`127.0.0.1:${PLEXUS_LOOPBACK_PORT:?set by the platform playbook}:<its port>`',
     'healthcheck',

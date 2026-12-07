@@ -1,4 +1,4 @@
-# One stack (PLX-Stack), rendered at stack/ in a repo with one stack and at stacks/<stack>/ in a repo with several:
+# One stack (PLX-Stack), rendered at stack/, where it has the repo's name, or at stacks/<stack>/, where it has its directory's:
 # its compose file, its marker and the file of each environment the repo declares.
 # Its name is its directory's, or at stack/ the repo's, so no question asks it.
 name: stack

@@ -4,13 +4,13 @@
 //
 // A stack is one compose file of zero or more apps and other services, the
 // unit of deployment. A repo holds one stack at `stack/compose.yaml`, which
-// has the repo's name, or several at `stacks/<name>/compose.yaml`, each named
-// after its directory. No compose file of a stack lives at the repo's root or
-// inside an app. A stack's directory may hold `compose.dev.yaml`, which is
-// reported (`dev`) and never read, a `PLEXUS.md`, whose frontmatter is
-// returned as `marker`, and one `<name>.yaml` per environment, returned as
-// `environments` (environments.ts states the file's shape). An app is a directory under `apps/` that holds a
-// `Dockerfile`.
+// has the repo's name, or one or several at `stacks/<name>/compose.yaml`, each
+// named after its directory. No compose file of a stack lives at the repo's
+// root or inside an app. A stack's directory may hold `compose.dev.yaml`,
+// which is reported (`dev`) and never read, a `PLEXUS.md`, whose frontmatter
+// is returned as `marker`, and one `<name>.yaml` per environment, returned as
+// `environments` (environments.ts states the file's shape). An app is a
+// directory under `apps/` that holds a `Dockerfile`.
 //
 // The repo's name is the `repo` key (REPO_KEY) of its root `PLEXUS.md`, a non-empty
 // string, and never the name of the directory at `root`: a checkout in a
@@ -38,7 +38,6 @@
 //
 // What the loader reports as a problem, and never throws:
 //   both-layouts          `stack/` and `stacks/` are both present
-//   lone-stack-directory  exactly one directory under `stacks/`
 //   no-compose            a stack directory without `compose.yaml`
 //   no-repo-name          `stack/` exists and the root marker has no string
 //                         `repo`
@@ -121,7 +120,6 @@ export interface RepoStacks {
 
 export type StackProblemCode =
   | 'both-layouts'
-  | 'lone-stack-directory'
   | 'no-repo-name'
   | 'no-compose'
   | 'bad-name'
@@ -151,7 +149,7 @@ export async function loadStacks(ctx: Context, rootGiven: string): Promise<RepoS
   const repoKey = (await readMarker(ctx, join(root, MARKER_FILE)))?.[REPO_KEY];
   const repoName = typeof repoKey === 'string' && repoKey !== '' ? repoKey : undefined;
   const single = await isDirectory(ctx, join(root, 'stack'));
-  const several = await isDirectory(ctx, join(root, 'stacks'));
+  const named = await isDirectory(ctx, join(root, 'stacks'));
   const names = await directories(ctx, join(root, 'stacks'));
   const apps = await appsOf(ctx, root);
   const composeProblems: StackProblem[] = [];
@@ -160,7 +158,7 @@ export async function loadStacks(ctx: Context, rootGiven: string): Promise<RepoS
   if (single && repoName !== undefined)
     read.push(await stackAt(ctx, join(root, 'stack'), repoName, apps, composeProblems));
   for (const dir of names) read.push(await stackAt(ctx, join(root, 'stacks', dir), dir, apps, composeProblems));
-  if (single && several)
+  if (single && named)
     layoutProblems.push({
       code: 'both-layouts',
       message: 'the repo has both stack/ and stacks/; it has one or the other',
@@ -172,12 +170,6 @@ export async function loadStacks(ctx: Context, rootGiven: string): Promise<RepoS
         repoKey === undefined
           ? `the repo has stack/, whose name is the repo's, and the root ${MARKER_FILE} has no \`repo\` key naming it; set \`repo\` in the root ${MARKER_FILE} to the repo's name`
           : `the repo has stack/, whose name is the repo's, and the \`repo\` key of the root ${MARKER_FILE} is not a name, a non-empty string; set \`repo\` in the root ${MARKER_FILE} to the repo's name`,
-    });
-  if (names.length === 1)
-    layoutProblems.push({
-      code: 'lone-stack-directory',
-      message: `stacks/${names[0]} is the only directory under stacks/; a repo with one stack holds it at stack/`,
-      stack: names[0],
     });
   for (const { stack, hasCompose } of read) {
     const where = relative(root, stack.dir);

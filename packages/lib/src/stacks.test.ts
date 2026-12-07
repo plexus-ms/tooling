@@ -164,13 +164,34 @@ test('stack/ together with stacks/ is a problem, reported without throwing; both
   assert.equal(repo.stacks.length, 3);
 });
 
-test('exactly one directory under stacks/ is a problem; none and two are not', async () => {
+test('stack/ together with a stacks/ of exactly one directory is still both-layouts; both stacks are read', async () => {
+  const repo = await load({
+    stack: { 'compose.yaml': compose('postgres:16') },
+    stacks: { a: { 'compose.yaml': compose('postgres:16') } },
+  });
+  assert.deepEqual(codes(repo), ['both-layouts']);
+  assert.equal(repo.stacks.length, 2);
+});
+
+test('stack/ together with a stacks/ that holds only files is still both-layouts', async () => {
+  const repo = await load({ stack: { 'compose.yaml': compose('postgres:16') }, stacks: { 'README.md': 'x' } });
+  assert.deepEqual(codes(repo), ['both-layouts']);
+  assert.equal(repo.stacks.length, 1);
+});
+
+test('exactly one directory under stacks/ is a stack named after it, and no problem; an empty stacks/ or one of files alone is no stack and no problem', async () => {
   const lone = await load({ stacks: { a: { 'compose.yaml': compose('postgres:16') } } });
-  assert.deepEqual(codes(lone), ['lone-stack-directory']);
-  assert.match(lone.problems[0]?.message ?? '', /stacks\/a/);
-  assert.deepEqual(codes(await load({ stacks: {} })), []);
+  assert.deepEqual(codes(lone), []);
+  assert.deepEqual(
+    lone.stacks.map((s) => s.name),
+    ['a'],
+  );
+  const empty = await load({ stacks: {} });
+  assert.deepEqual(codes(empty), []);
+  assert.deepEqual(empty.stacks, []);
   const files = await load({ stacks: { 'README.md': 'x' } });
   assert.deepEqual(codes(files), []);
+  assert.deepEqual(files.stacks, []);
 });
 
 test('a stack directory without compose.yaml is a problem naming the stack', async () => {
