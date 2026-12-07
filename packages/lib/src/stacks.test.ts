@@ -173,14 +173,16 @@ test('stack/ together with a stacks/ of exactly one directory is still both-layo
   assert.equal(repo.stacks.length, 2);
 });
 
-test('exactly one directory under stacks/ is a stack named after it, and no problem; none is no stack', async () => {
+test('exactly one directory under stacks/ is a stack named after it, and no problem; an empty stacks/ or one of files alone is no stack and no problem', async () => {
   const lone = await load({ stacks: { a: { 'compose.yaml': compose('postgres:16') } } });
   assert.deepEqual(codes(lone), []);
   assert.deepEqual(
     lone.stacks.map((s) => s.name),
     ['a'],
   );
-  assert.deepEqual(codes(await load({ stacks: {} })), []);
+  const empty = await load({ stacks: {} });
+  assert.deepEqual(codes(empty), []);
+  assert.deepEqual(empty.stacks, []);
   const files = await load({ stacks: { 'README.md': 'x' } });
   assert.deepEqual(codes(files), []);
 });
