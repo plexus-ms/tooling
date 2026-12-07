@@ -1,5 +1,5 @@
 {
-  "version": "0.139.1",
+  "version": "0.140.0",
   "citable": [
     "§ 1 PLX",
     "§ 1.1 PLX",
@@ -190,6 +190,10 @@
     "PLX-Tenancy/HypervisorSeparation",
     "PLX-Tenancy/PerTenantPlatform",
     "PLX-Tenancy/WrittenArrangement",
+    "§ 1 PLX-Backup",
+    "§ 2 PLX-Backup",
+    "§ 3 PLX-Backup",
+    "§ 4 PLX-Backup",
     "§ 1 PLX-CLI",
     "§ 2 PLX-CLI",
     "§ 3 PLX-CLI",
