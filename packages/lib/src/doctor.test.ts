@@ -6,7 +6,16 @@ import { REGULAR, readTree, render, type Tree as Template } from '@plexus-ms/cli
 import { type Compose, type Mapping, parseCompose } from './compose.ts';
 import { Context } from './context.ts';
 import { declareEnvironments } from './declaredEnvironments.ts';
-import { type AppFacts, CHECKS, diagnose, examine, type Facts, type RepoFacts, type StackFacts } from './doctor.ts';
+import {
+  type AppFacts,
+  BACKUP_TYPES,
+  CHECKS,
+  diagnose,
+  examine,
+  type Facts,
+  type RepoFacts,
+  type StackFacts,
+} from './doctor.ts';
 import type { Environment } from './environments.ts';
 import { REQUIREMENT_NAME } from './lints.ts';
 import type { MarkerConfig } from './marker.ts';
@@ -363,6 +372,14 @@ const FAILING: Record<string, { unit: (deviations?: string[]) => Facts; problem:
   'PLX-Stack/Stateless/NoState': {
     unit: (d) => stack('stateless', { compose: STATEFUL }, d),
     problem: /declares a `migrate` service|carries a `plexus.backup` label/,
+  },
+  'PLX-Stack/Stateful/BackupLabel': {
+    unit: onStack('stateful', {
+      ...STATEFUL.services,
+      cache: { image: 'redis:8', labels: { ...tenant, 'plexus.backup': 'redis' } },
+    }),
+    problem:
+      /^service `cache` carries `plexus.backup=redis`, and the backup has no handler for it \(it has: postgres\)$/,
   },
   'PLX-Stack/Stateful/MigrateService': {
     unit: onStack('stateful', without(STATEFUL.services, 'migrate').services),
@@ -1879,6 +1896,29 @@ test('PLX-Stack/Stateless/NoState: a migrate service alone fails it, and so does
   assert.deepEqual(label.text('stack', 'PLX-Stack/Stateless/NoState'), [
     'service `db` of a stateless stack carries a `plexus.backup` label',
   ]);
+});
+
+test('PLX-Stack/Stateful/BackupLabel: a label names a type the backup script has a handler for', () => {
+  const labelled = (labels: Mapping | string[]) =>
+    named(
+      stack('stateful', { compose: { services: { ...STATEFUL.services, db: { image: 'postgres:18', labels } } } }),
+      'PLX-Stack/Stateful/BackupLabel',
+    ).map((f) => f.problem);
+  assert.deepEqual(labelled({ ...tenant, 'plexus.backup': 'postgres' }), []);
+  assert.deepEqual(labelled(['plexus.tenant=acme', 'plexus.backup=postgres']), [], 'labels as a list');
+  assert.deepEqual(labelled(tenant), [], 'a data service without the label is not found');
+  assert.deepEqual(labelled({ ...tenant, 'plexus.backup': '' }), [
+    'service `db` carries `plexus.backup=`, and the backup has no handler for it (it has: postgres)',
+  ]);
+  // The list and the script name the same types: a handler is a dump_<type> and a verify_<type>.
+  const script = readFileSync(
+    new URL('../../../ansible/platform/roles/backup/files/plexus-backup', import.meta.url),
+    'utf8',
+  );
+  const functions = (prefix: string) =>
+    [...script.matchAll(new RegExp(`^${prefix}_(\\w+)\\(\\)`, 'gm'))].map((m) => m[1]);
+  assert.deepEqual(functions('dump'), [...BACKUP_TYPES]);
+  assert.deepEqual(functions('verify'), [...BACKUP_TYPES]);
 });
 
 test('PLX-Stack/Stateful/Seed: the package.json of the app whose image migrate runs', async () => {

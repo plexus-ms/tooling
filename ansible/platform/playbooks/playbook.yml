@@ -11,7 +11,8 @@
 # own name, so `--tags platform` is the whole layer and `--tags ingress` one role.
 # It knows no stack: it prepares what every stack's environment needs on the
 # host (the deploy user, the deploy root, the proxy with its directory of route
-# fragments, and the one rule by which the deploy user reloads the proxy), and
+# fragments, the one rule by which the deploy user reloads the proxy, and the
+# backup of every data service that carries a `plexus.backup` label), and
 # the stack playbook (plexus.platform.stack) does everything one environment
 # needs. It starts, re-creates and removes no container, changes nothing below
 # the deploy root, and writes no route. `plexus_apps`, the records of earlier
@@ -23,7 +24,7 @@
 # A fresh host is reached as root once (`-u root`), which creates the admins;
 # every later run connects as an admin, and the first of those closes root
 # logins. The opt-in roles run where their `<role>_enabled` is true; mail
-# runs where `mail_smtp` is set.
+# runs where `mail_smtp` is set, backup where `backup_repository` is.
 - name: Host baseline of the platform hosts
   hosts: platform
   become: true
@@ -77,6 +78,7 @@
     - { role: plexus.platform.deploy_user, tags: [deploy_user] }
     - { role: plexus.platform.caddy, tags: [caddy] }
     - { role: plexus.platform.ingress, tags: [ingress] }
+    - { role: plexus.platform.backup, tags: [backup] } # finds what to back up by its label, so it knows no stack either
 
 - name: Lock down the platform hosts
   hosts: platform

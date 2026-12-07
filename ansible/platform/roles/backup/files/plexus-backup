@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# Managed by Ansible (backup); do not edit.
+#
+# Backs up every running container that carries a `plexus.backup=<type>` label.
+# For each one:
+#
+#   1. the handler of <type> dumps the service from inside its own container
+#      into <root>/<project>/<service>.dump, uncompressed, so that restic
+#      finds the unchanged parts of the previous dump again;
+#   2. the handler reads the dump back; a dump that cannot be read ends the
+#      service's backup here, and nothing is uploaded or rotated;
+#   3. restic backs the file up to <repository>/<project>, creating the
+#      repository on its first run and removing the locks a dead restic left
+#      there, and then forgets what the retention drops;
+#   4. the dump is compressed to <service>-<UTC time>.dump.zst beside it and
+#      the copies older than BACKUP_LOCAL_DAYS are deleted. This happens
+#      whether or not step 3 succeeded, so a host that cannot reach its
+#      repository still has its local copies.
+#
+# <project> is the container's compose project, which the stack playbook names
+# <stack>-<environment> (`shop-production`), and <service> its compose service.
+# Snapshots carry the project as their host, so an environment that moves to
+# another machine continues its history. An environment that is renamed starts
+# a new one: the repository and the local copies under its old name stay as
+# they are, and nothing here prunes them any more.
+#
+# A service that fails does not stop the others; the script exits 1 when any
+# failed, which fails the unit (plexus-backup.service) and mails.
+#
+# Handlers: postgres. A new type is one `dump_<type>` and one `verify_<type>`,
+# and its name in BACKUP_TYPES of packages/lib/src/doctor.ts, which a test
+# holds against the functions here.
+#
+# By hand, as root:
+#
+#   systemctl start plexus-backup.service        # a run now; journalctl -u plexus-backup
+#   set -a; . /etc/plexus-backup.env; set +a      # restic's settings in this shell
+#   export RESTIC_REPOSITORY=$BACKUP_REPOSITORY/<project>
+#   restic snapshots --no-lock
+#   restic dump latest <root>/<project>/<service>.dump | docker exec -i <container> pg_restore -U <user> -d <empty database>
+#   zstd -dc <root>/<project>/<service>-<time>.dump.zst | docker exec -i <container> pg_restore -U <user> -d <empty database>
+#
+# A command that only reads takes `--no-lock`; a `restic dump` that is cut off
+# leaves its lock behind, which the next run removes.
+#
+# Settings come from the environment (/etc/plexus-backup.env): BACKUP_REPOSITORY,
+# BACKUP_KEEP (restic's --keep options), BACKUP_LOCAL_ROOT, BACKUP_LOCAL_DAYS,
+# and what restic reads itself (RESTIC_PASSWORD_FILE, RESTIC_CACHE_DIR, AWS_*).
+set -euo pipefail
+
+: "${BACKUP_REPOSITORY:?}" "${BACKUP_KEEP:?}" "${BACKUP_LOCAL_ROOT:?}" "${BACKUP_LOCAL_DAYS:?}"
+
+# ── handlers ────────────────────────────────────────────────────────────────
+# dump_<type> <container> writes the dump to stdout; verify_<type> <container>
+# reads it from stdin and fails when it is not a complete dump. Called by name.
+
+# The official image admits its own user over the local socket, so the dump
+# needs no password; the client is the server's own version.
+# shellcheck disable=SC2329
+dump_postgres() {
+  docker exec "$1" sh -c \
+    'exec pg_dump --username "$POSTGRES_USER" --dbname "${POSTGRES_DB:-$POSTGRES_USER}" --format=custom --compress=0'
+}
+
+# shellcheck disable=SC2329
+verify_postgres() {
+  docker exec -i "$1" pg_restore --list >/dev/null
+}
+
+# ── one service ─────────────────────────────────────────────────────────────
+label() {
+  docker inspect --format "{{ index .Config.Labels \"$2\" }}" "$1"
+}
+
+# Returns 1 when the file is not in the repository, 2 when it is and the
+# retention did not run. Every step returns by itself, since the caller goes
+# on after a failure and so runs this function without set -e.
+upload() { # <project> <type> <file>
+  local rc=0
+  export RESTIC_REPOSITORY="$BACKUP_REPOSITORY/$1"
+  restic cat config >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -eq 10 ]; then # no repository there yet
+    restic init || return 1
+  fi
+  # Only the locks of a restic that no longer runs; one left by a reader that
+  # was cut off would keep the retention waiting until it gives up. Not this
+  # step's to fail on: without the repository the backup fails next.
+  restic unlock || true
+  restic backup --retry-lock 10m --host "$1" --tag "$2" "$3" || return 1
+  # shellcheck disable=SC2086 # BACKUP_KEEP is a list of options
+  restic forget --retry-lock 10m --host "$1" --prune $BACKUP_KEEP || return 2
+}
+
+backup() { # <container>
+  local type project service dir file stamp rc=0
+  type=$(label "$1" plexus.backup)
+  project=$(label "$1" com.docker.compose.project)
+  service=$(label "$1" com.docker.compose.service)
+  if [ -z "$project" ] || [ -z "$service" ]; then
+    echo "✗ container $1 is not a compose service" >&2
+    return 1
+  fi
+  if ! declare -F "dump_$type" >/dev/null; then
+    echo "✗ $project/$service: no handler for plexus.backup=$type" >&2
+    return 1
+  fi
+
+  dir="$BACKUP_LOCAL_ROOT/$project"
+  file="$dir/$service.dump"
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  install -d -m 0700 "$dir"
+  # shellcheck disable=SC2064 # the path as it is now
+  trap "rm -f '$file.partial'" EXIT # of the caller's subshell
+
+  "dump_$type" "$1" >"$file.partial"
+  "verify_$type" "$1" <"$file.partial"
+  mv "$file.partial" "$file"
+
+  upload "$project" "$type" "$file" || rc=$?
+
+  zstd --quiet --force --rm "$file" -o "$dir/$service-$stamp.dump.zst"
+  find "$dir" -name "$service-*.dump.zst" -mtime "+$BACKUP_LOCAL_DAYS" -delete
+
+  case "$rc" in
+    0) echo "✓ $project/$service" ;;
+    2)
+      echo "✗ $project/$service: backed up to the repository, but its retention did not run, so it keeps what it should have dropped" >&2
+      return 1
+      ;;
+    *)
+      echo "✗ $project/$service: dumped to $dir, but not backed up to the repository" >&2
+      return 1
+      ;;
+  esac
+}
+
+# ── every labelled service ──────────────────────────────────────────────────
+failed=0
+for container in $(docker ps --quiet --filter label=plexus.backup); do
+  # In a subshell with set -e of its own, so that this service's backup ends
+  # at its first failing step and the loop carries on with the next. Not
+  # `(…) || failed=1`: bash ignores set -e in everything left of a `||`.
+  set +e
+  (set -e; backup "$container")
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || failed=1
+done
+exit "$failed"

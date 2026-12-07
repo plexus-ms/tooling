@@ -471,6 +471,33 @@ function noState(compose: Compose): string[] {
   return problems;
 }
 
+/**
+ * The values of `plexus.backup` the backup of plexus.platform has a handler
+ * for: a `dump_<type>` and a `verify_<type>` in its script
+ * (ansible/platform/roles/backup/files/plexus-backup), which a test holds
+ * against this list.
+ */
+export const BACKUP_TYPES: readonly string[] = ['postgres'];
+
+/**
+ * The part of PLX-Stack/Stateful/BackupLabel a compose file shows: a label's
+ * value is one a handler exists for. Which services hold data it cannot tell,
+ * so a data service without the label is not found here.
+ */
+function backupLabel(compose: Compose): string[] {
+  const problems: string[] = [];
+  for (const [name, service] of Object.entries(compose.services)) {
+    const labels = labelsOf(service);
+    if (!('plexus.backup' in labels)) continue;
+    const type = (labels['plexus.backup'] ?? '').trim();
+    if (!BACKUP_TYPES.includes(type))
+      problems.push(
+        `service \`${name}\` carries \`plexus.backup=${type}\`, and the backup has no handler for it (it has: ${BACKUP_TYPES.join(', ')})`,
+      );
+  }
+  return problems;
+}
+
 function migrateService(compose: Compose, stack: StackFacts): string[] {
   const migrate = compose.services[MIGRATE];
   if (!migrate) return ['declares no `migrate` service'];
@@ -548,6 +575,7 @@ export const CHECKS: Readonly<Record<string, RepoCheck | AppCheck | StackCheck>>
   'PLX-Stack/HostnamePort': { binds: 'stack', check: hostnamePort },
   'PLX-Stack/Healthcheck': { binds: 'stack', check: onCompose(healthcheck) },
   'PLX-Stack/Stateless/NoState': { binds: 'stack', profile: 'stateless', check: onCompose(noState) },
+  'PLX-Stack/Stateful/BackupLabel': { binds: 'stack', profile: 'stateful', check: onCompose(backupLabel) },
   'PLX-Stack/Stateful/MigrateService': { binds: 'stack', profile: 'stateful', check: onCompose(migrateService) },
   'PLX-Stack/Stateful/Seed': { binds: 'stack', profile: 'stateful', check: seed },
 };

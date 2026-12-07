@@ -38,6 +38,8 @@ It checks `PLX-Stack/LoopbackPort` and `PLX-Stack/HostnamePort`.
 
 `plx doctor` checks `PLX-Stack/Stateless/NoState`.
 
+`plx doctor` checks of `PLX-Stack/Stateful/BackupLabel` that the value of a `plexus.backup` label is a type the collection has a handler for; which services hold data it cannot tell, so a data service without the label is not found.
+
 `plx doctor` checks of `PLX-Stack/Stateful/MigrateService` that a `migrate` service under `profiles: ["migrate"]` runs the image of one of the stack's apps.
 
 `plx doctor` checks of `PLX-Stack/Stateful/Seed`, where the app whose image `migrate` runs is a JS app, that its `package.json` has a `seed` script.
