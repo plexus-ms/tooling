@@ -164,6 +164,15 @@ test('stack/ together with stacks/ is a problem, reported without throwing; both
   assert.equal(repo.stacks.length, 3);
 });
 
+test('stack/ together with a stacks/ of exactly one directory is still both-layouts; both stacks are read', async () => {
+  const repo = await load({
+    stack: { 'compose.yaml': compose('postgres:16') },
+    stacks: { a: { 'compose.yaml': compose('postgres:16') } },
+  });
+  assert.deepEqual(codes(repo), ['both-layouts']);
+  assert.equal(repo.stacks.length, 2);
+});
+
 test('exactly one directory under stacks/ is a stack named after it, and no problem; none is no stack', async () => {
   const lone = await load({ stacks: { a: { 'compose.yaml': compose('postgres:16') } } });
   assert.deepEqual(codes(lone), []);
