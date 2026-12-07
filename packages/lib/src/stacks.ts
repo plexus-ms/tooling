@@ -5,12 +5,12 @@
 // A stack is one compose file of zero or more apps and other services, the
 // unit of deployment. A repo holds one stack at `stack/compose.yaml`, which
 // has the repo's name, or one or several at `stacks/<name>/compose.yaml`, each
-// named after its directory. No compose file of a stack lives at the repo's root or
-// inside an app. A stack's directory may hold `compose.dev.yaml`, which is
-// reported (`dev`) and never read, a `PLEXUS.md`, whose frontmatter is
-// returned as `marker`, and one `<name>.yaml` per environment, returned as
-// `environments` (environments.ts states the file's shape). An app is a directory under `apps/` that holds a
-// `Dockerfile`.
+// named after its directory. No compose file of a stack lives at the repo's
+// root or inside an app. A stack's directory may hold `compose.dev.yaml`,
+// which is reported (`dev`) and never read, a `PLEXUS.md`, whose frontmatter
+// is returned as `marker`, and one `<name>.yaml` per environment, returned as
+// `environments` (environments.ts states the file's shape). An app is a
+// directory under `apps/` that holds a `Dockerfile`.
 //
 // The repo's name is the `repo` key (REPO_KEY) of its root `PLEXUS.md`, a non-empty
 // string, and never the name of the directory at `root`: a checkout in a
@@ -149,7 +149,7 @@ export async function loadStacks(ctx: Context, rootGiven: string): Promise<RepoS
   const repoKey = (await readMarker(ctx, join(root, MARKER_FILE)))?.[REPO_KEY];
   const repoName = typeof repoKey === 'string' && repoKey !== '' ? repoKey : undefined;
   const single = await isDirectory(ctx, join(root, 'stack'));
-  const several = await isDirectory(ctx, join(root, 'stacks'));
+  const named = await isDirectory(ctx, join(root, 'stacks'));
   const names = await directories(ctx, join(root, 'stacks'));
   const apps = await appsOf(ctx, root);
   const composeProblems: StackProblem[] = [];
@@ -158,7 +158,7 @@ export async function loadStacks(ctx: Context, rootGiven: string): Promise<RepoS
   if (single && repoName !== undefined)
     read.push(await stackAt(ctx, join(root, 'stack'), repoName, apps, composeProblems));
   for (const dir of names) read.push(await stackAt(ctx, join(root, 'stacks', dir), dir, apps, composeProblems));
-  if (single && several)
+  if (single && named)
     layoutProblems.push({
       code: 'both-layouts',
       message: 'the repo has both stack/ and stacks/; it has one or the other',
