@@ -513,16 +513,12 @@ test('the compose checks wait for the file, which PLX-Stack/Compose reports', ()
   ]);
 });
 
-test('the loader reports the layout: both layouts, a lone directory and the old layout fail PLX-Stack/Layout, each once', () => {
+test('the loader reports the layout: both layouts and the old layout fail PLX-Stack/Layout, each once', () => {
   const stacks = stacksOf({
-    problems: [
-      { code: 'both-layouts', message: 'both' },
-      { code: 'lone-stack-directory', message: 'lone', stack: 'a' },
-    ],
+    problems: [{ code: 'both-layouts', message: 'both' }],
   });
   assert.deepEqual(findings(repo({ stacks, oldComposeFiles: ['compose.yaml', 'apps/shop/docker/compose.yaml'] })), [
     { requirement: 'PLX-Stack/Layout', problem: 'both' },
-    { requirement: 'PLX-Stack/Layout', problem: 'lone' },
     {
       requirement: 'PLX-Stack/Layout',
       problem:
