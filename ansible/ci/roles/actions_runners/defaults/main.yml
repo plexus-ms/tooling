@@ -254,7 +254,8 @@ actions_runners_slot_alert_after: 300
 # Nothing removes the service from a host once this role ran there: a host
 # kept while its tenant switches to `github` keeps it running until someone
 # runs `systemctl disable --now ci-buildkit` and
-# deletes the unit, /etc/buildkit, /var/lib/buildkit and the binaries. The
+# deletes the unit, /etc/buildkit, /var/lib/buildkit, the binaries and the
+# firewall's fragment /etc/nftables.d/ci-buildkit.nft. The
 # bridge buildkit0, its route and its NAT rules (iptables chains CNI-*)
 # outlive a stop of the service until a reboot or `ip link delete
 # buildkit0` and the removal of those rules.
@@ -272,8 +273,11 @@ actions_runners_slot_alert_after: 300
 #   buildkit0 (a route on the host, actions_runners_buildkit_subnet),
 #   with the internet through NAT and iptables, which Docker brings: a step
 #   reaches neither the host's loopback nor its traffic, and reaches the
-#   host itself only at the bridge's address, through the host firewall's
-#   input rules; steps of builds running at the same time share the bridge.
+#   host's other addresses only through the host firewall's input rules,
+#   which admit from the bridge DNS alone, so that a step resolves names
+#   with the host's nameservers, the overlay's resolver on the host's own
+#   overlay address among them (tasks/buildkit.yml); steps of builds
+#   running at the same time share the bridge.
 #   RUN --network=host is refused, since the network.host entitlement is
 #   not granted. The pulls and the push are the daemon's, on the host's
 #   network.
