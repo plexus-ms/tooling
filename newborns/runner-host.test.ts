@@ -19,8 +19,12 @@
 // secret; it leaves one unit per slot, each registered under the host's name
 // with the one label of its kind, the jobs' user of its own owning the caches,
 // the two cache servers, BuildKit and the housekeeping, and neither the
-// registry pair nor the Connect server. A second run changes nothing. Needs
-// Docker and the network, as the newborns do.
+// registry pair nor the Connect server. A build through the BuildKit service,
+// as a publish job makes one, resolves a name and fetches over the network in
+// a RUN step where the host's first resolver is the overlay's, on the host's
+// own overlay address, as on a host that has joined the overlay; the overlay
+// is a stand-in, a resolver on an address of a dummy interface wt0. A second
+// run changes nothing. Needs Docker and the network, as the newborns do.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -98,6 +102,39 @@ printf 'subjectAltName=DNS:api.github.com\\nextendedKeyUsage=serverAuth\\n' >ext
 openssl x509 -req -in api.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out api.crt -days 2 -extfile ext 2>/dev/null
 cp ca.crt /usr/local/share/ca-certificates/forge-stand-in.crt && update-ca-certificates >/dev/null
 `;
+/**
+ * The overlay's resolver as NetBird's daemon runs it, on the host's own
+ * overlay address, port 53, forwarding every name to the resolver the host
+ * had before: `resolver.py <address> <upstream>`.
+ */
+const RESOLVER = `import socket, sys, threading
+listen, upstream = sys.argv[1], sys.argv[2]
+server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+server.bind((listen, 53))
+def relay(query, peer):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as out:
+        out.settimeout(5)
+        try:
+            out.sendto(query, (upstream, 53))
+            server.sendto(out.recv(4096), peer)
+        except OSError:
+            pass
+while True:
+    query, peer = server.recvfrom(4096)
+    threading.Thread(target=relay, args=(query, peer), daemon=True).start()
+`;
+/** The host's overlay address, where the overlay's resolver listens. */
+const OVERLAY = '100.64.0.53';
+/**
+ * /etc/resolv.conf of a host that has joined the overlay, as the netbird
+ * role ranks it (netbird-resolvconf.test.ts): the overlay's resolver, then
+ * the provider's, of which resolvconf keeps the two IPv6 ones.
+ */
+const RESOLV_CONF = `nameserver ${OVERLAY}\nnameserver 2001:db8::1\nnameserver 2001:db8::2\n`;
+/** An image whose RUN step resolves a name and fetches over the network, as an app's Dockerfile may. */
+const NETWORK_DOCKERFILE = `FROM debian:trixie-slim
+RUN getent hosts deb.debian.org && apt-get update --error-on=any
+`;
 /** The values the run is given, as the user-data gives them. */
 const VALUES = {
   ci_owner: 'acme',
@@ -121,7 +158,13 @@ const shellOnHost = (line: string) => tryRun('docker', ['exec', host, 'sh', '-c'
 
 before(async () => {
   here = await open('runner-host', { registry: false });
-  put(here, { 'image/Dockerfile': DOCKERFILE, 'stand-in/bin/op': OP, 'stand-in/forge.py': FORGE });
+  put(here, {
+    'image/Dockerfile': DOCKERFILE,
+    'stand-in/bin/op': OP,
+    'stand-in/forge.py': FORGE,
+    'stand-in/resolver.py': RESOLVER,
+    'stand-in/build/Dockerfile': NETWORK_DOCKERFILE,
+  });
   for (const [field, value] of Object.entries(VAULT)) put(here, { [`stand-in/vault/acme-ci-host/${field}`]: value });
   await sh('chmod', ['+x', join(here, 'stand-in/bin/op')], here);
   await sh('docker', ['build', '-q', '-t', IMAGE, join(here, 'image')], here);
@@ -374,6 +417,47 @@ describe('a runner host from one playbook run on itself', () => {
         .map((line) => line.split('=')[0]),
       ['PLX_TURBO_SHARED', 'PLX_TURBO_SHARED_TOKEN', 'PLX_TURBO_TRUSTED', 'PLX_TURBO_TRUSTED_TOKEN'],
     );
+  });
+
+  test('a build through the BuildKit service resolves a name and fetches over the network in a RUN step, where the host’s first resolver is the overlay’s on the host’s own address', async () => {
+    const buildkit = /^BUILDKIT_HOST=(.+)$/m.exec(await onHost('cat', '/etc/ci-runner/slot.env'))?.[1] ?? '';
+    assert.match(buildkit, /^tcp:\/\/127\.0\.0\.1:\d+$/);
+    const upstream = /^nameserver\s+(\S+)/m.exec(await onHost('cat', '/etc/resolv.conf'))?.[1] ?? '';
+    assert.ok(upstream, 'the host has no resolver to forward to');
+    await onHost('cp', '/etc/resolv.conf', '/root/resolv.conf.before');
+    try {
+      // The overlay as the host has joined it: its address on wt0, its resolver there, ranked first.
+      await onHost('sh', '-c', `ip link add wt0 type dummy && ip addr add ${OVERLAY}/32 dev wt0 && ip link set wt0 up`);
+      await onHost('systemd-run', '--unit', 'overlay-resolver', 'python3', '/stand-in/resolver.py', OVERLAY, upstream);
+      await onHost('sh', '-c', `printf '${RESOLV_CONF.replaceAll('\n', '\\n')}' >/etc/resolv.conf`);
+      // The host itself resolves through it, so a build that does not resolve lies with the service.
+      await until('the host to resolve through the overlay’s resolver', async () => {
+        return (await shellOnHost('getent hosts deb.debian.org')).ok;
+      });
+      await onHost('docker', 'buildx', 'create', '--name', 'plexus-buildkit', '--driver', 'remote', buildkit);
+      const built = await tryRun(
+        'docker',
+        [
+          'exec',
+          host,
+          'docker',
+          'buildx',
+          'build',
+          '--builder',
+          'plexus-buildkit',
+          '--no-cache',
+          '--progress',
+          'plain',
+          '/stand-in/build',
+        ],
+        here,
+      );
+      assert.equal(built.ok, true, built.output.slice(-3000));
+    } finally {
+      await shellOnHost(
+        'docker buildx rm plexus-buildkit; systemctl stop overlay-resolver; ip link delete wt0; cat /root/resolv.conf.before >/etc/resolv.conf',
+      );
+    }
   });
 
   test('the host is closed', closed);
