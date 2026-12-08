@@ -691,8 +691,7 @@ test('dry run previews both phases and the consumers in scratch clones, and chan
     'the unreleased templates render at the version being cut: the pin moves',
   );
   assert.ok(has(out, '[dry-run] clean apps/site/template-owned.txt'), "and the app's");
-  assert.ok(has(out, 'acme/platform: housekeeping.yml workflow refs → @0.2.0'), 'preview lists the sweep’s ref bump');
-  assert.ok(!has(out, 'apps.yml workflow refs') && !has(out, 'ci.yml workflow refs'), 'and no other ref');
+  assert.ok(!has(out, 'workflow refs'), 'a hand-written ref of a workflow is left where it is');
   assert.ok(!has(out, 'tooling: .github/workflows'), 'cutting a version writes no workflow ref of tooling');
   assert.ok(has(out, '(preview) acme/web: would commit, push plexus/0.2.0 and open a pull request against develop'));
   assert.ok(has(out, '(preview) acme/platform: would commit, push plexus/0.2.0 and open a pull request against main'));
@@ -854,12 +853,12 @@ test('update --recursive: every repo under the directory takes the version in a 
   assert.match(onVersion('acme-platform', '0.2.0', '.github/workflows/apps.yml'), /deploy\.yml@0\.1\.0/);
   assert.match(
     onVersion('acme-platform', '0.2.0', '.github/workflows/housekeeping.yml'),
-    /_housekeeping\.yml@0\.2\.0/,
-    'the sweep’s ref moves',
+    /_housekeeping\.yml@0\.1\.0/,
+    'a ref a repo wrote by hand stays, whatever workflow it names',
   );
   assert.match(
     onVersion('acme-platform', '0.2.0', '.github/workflows/sweep.yaml'),
-    /_housekeeping\.yml@0\.2\.0/,
+    /_housekeeping\.yml@0\.1\.0/,
     'in a file ending .yaml as in one ending .yml',
   );
   assert.equal(git(remote('acme-web'), 'log', '-1', '--format=%s', 'plexus/0.2.0'), 'chore: Plexus 0.2.0');
