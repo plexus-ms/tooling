@@ -81,7 +81,8 @@
 # is told the first admin's name instead. The handlers of the first play run
 # even when a task of it fails. The second play reads the vault and sets up
 # the rest: the mail, the baseline, the overlay, Docker, the cache servers,
-# the slots.
+# the BuildKit service, whose build steps the firewall admits to the host
+# for DNS alone, the slots.
 #
 # Tags: every play carries its layer (`host`, `ci`) and every role its own
 # name.

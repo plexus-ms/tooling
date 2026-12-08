@@ -133,7 +133,7 @@ const OVERLAY = '100.64.0.53';
 const RESOLV_CONF = `nameserver ${OVERLAY}\nnameserver 2001:db8::1\nnameserver 2001:db8::2\n`;
 /** An image whose RUN step resolves a name and fetches over the network, as an app's Dockerfile may. */
 const NETWORK_DOCKERFILE = `FROM debian:trixie-slim
-RUN getent hosts deb.debian.org && apt-get update --error-on=any
+RUN getent hosts deb.debian.org && apt-get update --error-on=any -o Acquire::Retries=3
 `;
 /** The values the run is given, as the user-data gives them. */
 const VALUES = {

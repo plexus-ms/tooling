@@ -253,12 +253,11 @@ actions_runners_slot_alert_after: 300
 #
 # Nothing removes the service from a host once this role ran there: a host
 # kept while its tenant switches to `github` keeps it running until someone
-# runs `systemctl disable --now ci-buildkit` and
-# deletes the unit, /etc/buildkit, /var/lib/buildkit, the binaries and the
-# firewall's fragment /etc/nftables.d/ci-buildkit.nft. The
-# bridge buildkit0, its route and its NAT rules (iptables chains CNI-*)
-# outlive a stop of the service until a reboot or `ip link delete
-# buildkit0` and the removal of those rules.
+# runs `systemctl disable --now ci-buildkit` and deletes the unit,
+# /etc/buildkit, /var/lib/buildkit, the binaries and the firewall's fragment
+# /etc/nftables.d/ci-buildkit.nft. The bridge buildkit0, its route and its
+# NAT rules (iptables chains CNI-*) outlive a stop of the service until a
+# reboot or `ip link delete buildkit0` and the removal of those rules.
 #
 # One service for every job of every repo the host serves is accepted as it
 # behaves, inside the one tenant the host serves (§ 1 PLX-Tenancy):
