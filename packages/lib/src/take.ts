@@ -1,9 +1,9 @@
 // take: one repo takes a version (§ 3 PLX-Updates), in a scratch checkout of the
 // branch the version lands on (consumers.ts): its sites brought to the
 // version by the caller's step and the lockfile refreshed where manifests moved;
-// then one commit, pushed as `plexus/<version>`, whose message names each site's conflicted paths, the
-// edited files the version drops and the answers the step removed from the
-// markers, and a pull request against the branch. A conflict is
+// then one commit, pushed as `plexus/<version>`, whose message names each
+// site's conflicted paths, the edited files the version drops and the answers
+// the step removed from the markers, and a pull request against the branch. A conflict is
 // committed with its markers and reported, and the pull request is opened all
 // the same, as a draft where the forge offers one, whose body opens with what
 // needs a hand (pull.ts): that is where it gets resolved. Nothing here aborts

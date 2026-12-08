@@ -59,9 +59,10 @@
   changed_when: actions_runners_connect_refresh.stdout | length > 0
 
 # What a slot's container gets, so that the job's secret reads go to the
-# server: plx-ci setup reads with Connect and not with the service
-# account token the workflow also sets. Every slot shares the host's network and uses
-# loopback (ci-runner-slot sets the host).
+# server: `plx-ci setup` and the stack playbook that `plx deploy` runs read
+# with Connect and not with the service account token the workflow also sets.
+# Every slot shares the host's network and uses loopback (ci-runner-slot sets
+# the host).
 - name: Write the slots' Connect token
   when: actions_runners_connect_token | length > 0
   no_log: true
