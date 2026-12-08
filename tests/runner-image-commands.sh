@@ -13,7 +13,8 @@
 # It holds the commands that a job on a self-hosted runner runs: the JS
 # actions the rendered workflows use (git for actions/checkout) and what plx-ci
 # and plx spawn there: plx-ci's setup and image, and plx's deploy, changeset
-# and update.
+# and update. It holds also `jq`, which the image carries for the tasks of a
+# consumer's own jobs and which no step of this repo runs.
 #
 #   ./tests/runner-image-commands.sh         every source is named in the Dockerfile's or mise.toml's text
 #   ./tests/runner-image-commands.sh IMAGE   every command is on the PATH of a container of IMAGE

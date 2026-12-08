@@ -24,16 +24,17 @@
 #                    themselves
 #   docker's client  with buildx, for an image build against a BuildKit
 #                    elsewhere; no daemon, since no job here needs one
-#   packages         git for actions/checkout, jq, unzip, zstd for the cache
-#                    actions, xz and bzip2 for archives mise unpacks,
-#                    libatomic1 for a node 26 mise installs, openssl, by
-#                    which Prisma picks its engine at build time,
+#   packages         git for actions/checkout, jq for a consumer's own
+#                    tasks, unzip, zstd for the cache actions, xz and
+#                    bzip2 for archives mise unpacks, libatomic1 for a
+#                    node 26 mise installs, openssl, by which Prisma picks
+#                    its engine at build time,
 #                    openssh-client for the deploy's ssh-agent, ssh-add and
 #                    ssh, and the libraries a Chromium needs, as Playwright
 #                    lists them
 #
-# tests/runner-image-commands.sh lists every command a job's step runs here,
-# each with the package or step of this file that brings it.
+# tests/runner-image-commands.sh lists every command a job's step runs here, and
+# jq, each with the package or step of this file that brings it.
 #
 # A repo's own pin of a tool wins once the job has run `mise install`: mise.toml
 # here is the lowest of mise's configs, its tools sit in mise's system
