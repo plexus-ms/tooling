@@ -281,7 +281,6 @@ test(`operations: a repo of ${RELEASED} answering hybrid and an address loses th
   assert.ok(taken.ok, taken.output);
   assert.throws(() => taken.read('.github/workflows/housekeeping.yml'));
   assert.doesNotMatch(taken.read('PLEXUS.md'), /^(housekeeping|alerts_email):/m);
-  assert.doesNotMatch(taken.read('mise.toml'), /cli-ci/);
   const message = execFileSync('git', ['log', '-1', '--format=%B', `plexus/${FIRST}`], {
     cwd: originOf(repo),
     encoding: 'utf8',

@@ -2594,7 +2594,6 @@ for (const old of ['hybrid', 'on-prem']) {
     assert.match(marker, new RegExp(`^ci_strategy: ${old}$`, 'm'));
     assert.doesNotMatch(marker, /^alerts_email:/m);
     assert.throws(() => onVersion('acme-operations', CURRENT, '.github/workflows/housekeeping.yml'), 'no sweep');
-    assert.doesNotMatch(onVersion('acme-operations', CURRENT, 'mise.toml'), /cli-ci/);
     const fresh = await renderBundled(['repo-operations', 'updates'], { ...answers, ci_strategy: 'byom' });
     assert.deepEqual(fresh.errors, []);
     sameButMarker('acme-operations', fresh);
@@ -2613,8 +2612,8 @@ for (const old of ['hybrid', 'on-prem']) {
 
 test('update: an operations repo whose version asks housekeeping and alerts_email loses the workflow and both answers, and the commit and the pull request name them', async () => {
   fixture('operations-housekeeping');
-  // The version the repo is on: this checkout's templates with the two questions, the workflow and the plx-ci pin
-  // that mounted the daily sweep.
+  // The version the repo is on: this checkout's templates with the two questions and the
+  // workflow that mounted the daily sweep.
   const before = join(WS, 'before-templates');
   cpSync(templatesRoot(), before, { recursive: true });
   writeVersionFiles(before, '0.1.0');
@@ -2622,7 +2621,7 @@ test('update: an operations repo whose version asks housekeeping and alerts_emai
   put(
     manifest,
     read(manifest).replace(
-      '\npolicies:',
+      '\n# The environments the root marker declares',
       `
   housekeeping:
     type: bool
@@ -2633,7 +2632,7 @@ test('update: an operations repo whose version asks housekeeping and alerts_emai
     default: ""
     when: "{{ housekeeping }}"
 
-policies:`,
+# The environments the root marker declares`,
     ),
   );
   const workflows = join(before, 'repo-operations', 'files', '.github', 'workflows');
