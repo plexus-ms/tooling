@@ -653,7 +653,6 @@ function renderedWorkflows(): { path: string; text: string }[] {
 test('every action a template renders is pinned to a commit, its version in a comment', () => {
   for (const { path, text } of renderedWorkflows())
     for (const [, uses = ''] of text.matchAll(/^\s*(?:- )?uses: (.*)$/gm)) {
-      if (uses.startsWith('plexus-ms/tooling/.github/workflows/')) continue;
       assert.match(uses, /^[\w.-]+\/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, `${path}: ${uses}`);
     }
 });
@@ -724,7 +723,7 @@ test('the test of this repo is one job in full: checkout, mise, test, and on a p
 });
 
 /** Whether a text of YAML has a step or job whose `uses` names a workflow or action of plexus-ms/tooling. */
-const callsTooling = (text: string): boolean => /uses: plexus-ms\/tooling/.test(text);
+const callsTooling = (text: string): boolean => /^\s*(?:- )?uses:\s*["']?plexus-ms\/tooling/m.test(text);
 
 test('a uses of plexus-ms/tooling is seen unquoted, in double quotes and in single quotes, and no other', () => {
   for (const uses of [
