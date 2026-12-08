@@ -125,11 +125,12 @@
 # A build step resolves names with the host's nameservers, as BuildKit copies
 # them from /etc/resolv.conf, leaving out those on loopback. Where the host
 # has joined the overlay the first is the overlay's resolver, on the host's own
-# overlay address (plexus.host.netbird ranks it first), and a build step asks
-# it through the host's input chain, from the bridge; the provider's that
-# follow it can be IPv6 alone, which a build step has none of. So the host
-# admits DNS from the bridge, on whatever address of the host it listens; by
-# the bridge's name, so that a changed subnet keeps it.
+# overlay address (plexus.host.netbird ranks it first where Debian's
+# resolvconf writes /etc/resolv.conf), and a build step asks it through the
+# host's input chain, from the bridge; the provider's that follow it can be
+# IPv6 alone, which a build step has none of. So the host admits DNS from the
+# bridge, on whatever address of the host it listens; by the bridge's name,
+# so that a changed subnet keeps it.
 - name: Admit the build steps' DNS queries to the host's resolvers
   ansible.builtin.include_role:
     name: plexus.host.firewall
