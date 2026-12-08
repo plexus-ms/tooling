@@ -18,7 +18,7 @@ test('bumpGalaxyVersion keeps the trailing comment', () => {
 
 test('bumpRunnerImagePin moves a version tag and leaves a trial tag and other images', () => {
   const defaults =
-    'actions_runners_image: ghcr.io/plexus-ms/ci-runner:0.109.0\n# e.g. ghcr.io/plexus-ms/ci-runner:sha-abc\nactions_runners_registry_image: registry:2\n';
+    'actions_runners_image: ghcr.io/plexus-ms/ci-runner:0.109.0\n# e.g. ghcr.io/plexus-ms/ci-runner:sha-abc\nactions_runners_connect_image_api: 1password/connect-api:1.8.4\n';
   assert.equal(bumpRunnerImagePin(defaults, '0.110.0'), defaults.replace('ci-runner:0.109.0', 'ci-runner:0.110.0'));
 });
 

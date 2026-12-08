@@ -161,28 +161,6 @@
       changed_when: actions_runners_build.stdout | trim != actions_runners_image_before.stdout | trim
       notify: Restart the slots
 
-- name: The registry pair
-  when: actions_runners_registry | bool
-  ansible.builtin.include_tasks: registry.yml
-
-# A host that does not ask for the pair has nothing of it, and one that no
-# longer does loses it.
-- name: No registry pair
-  when: not actions_runners_registry | bool
-  block:
-    - name: Stop the registry pair
-      ansible.builtin.command:
-        cmd: docker rm --force ci-registry ci-registry-previous
-      register: actions_runners_registry_removed
-      changed_when: actions_runners_registry_removed.stdout | length > 0
-      failed_when: false
-
-    - name: Remove the registry's files
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: absent
-      loop: [/etc/ci-registry, /usr/local/sbin/ci-registry-refresh]
-
 - name: The Connect server
   when: actions_runners_connect | bool
   ansible.builtin.include_tasks: connect.yml
@@ -343,8 +321,6 @@
       Type=oneshot
       Environment=IMAGE={{ actions_runners_image }}
       Environment=PULL={{ (not actions_runners_image_build | bool) | lower }}
-      Environment=REGISTRY={{ actions_runners_registry | bool | lower }}
-      Environment=REGISTRY_IMAGE={{ actions_runners_registry_image }}
       ExecStart=/usr/local/sbin/ci-runner-housekeeping
   notify: Reload systemd
 

@@ -18,13 +18,13 @@
 // for every sender but cloud-init's units. A full run, at -vvv, prints no
 // secret; it leaves one unit per slot, each registered under the host's name
 // with the one label of its kind, the jobs' user of its own owning the caches,
-// the two cache servers, BuildKit and the housekeeping, and neither the
-// registry pair nor the Connect server. A build through the BuildKit service,
-// as a publish job makes one, resolves a name and fetches over the network in
-// a RUN step where the host's first resolver is the overlay's, on the host's
-// own overlay address, as on a host that has joined the overlay; the overlay
-// is a stand-in, a resolver on an address of a dummy interface wt0. A second
-// run changes nothing. Needs Docker and the network, as the newborns do.
+// the two cache servers, BuildKit and the housekeeping, and no Connect
+// server. A build through the BuildKit service, as a publish job makes one,
+// resolves a name and fetches over the network in a RUN step where the host's
+// first resolver is the overlay's, on the host's own overlay address, as on a
+// host that has joined the overlay; the overlay is a stand-in, a resolver on
+// an address of a dummy interface wt0. A second run changes nothing. Needs
+// Docker and the network, as the newborns do.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -385,18 +385,9 @@ describe('a runner host from one playbook run on itself', () => {
     const [jobs = '', admin = ''] = (await onHost('getent', 'passwd', 'ci-runner', 'ada')).trim().split('\n');
     assert.match(jobs, /^ci-runner:x:1001:1001:.*:\/usr\/sbin\/nologin$/);
     assert.doesNotMatch(admin, /^ada:x:1001:/);
-    // Neither the registry pair nor the Connect server, unless asked for.
-    assert.equal((await shellOnHost('ls /etc/ci-registry/registry.env /etc/op-connect')).ok, false);
-    // Nothing of the registry pair at all, where it was not asked for.
-    assert.equal(
-      (await shellOnHost('ls -d /etc/ci-registry /usr/local/sbin/ci-registry-refresh')).output
-        .trim()
-        .split('\n')
-        .filter((line) => !/No such file/.test(line))
-        .join('\n'),
-      '',
-    );
-    assert.equal((await onHost('docker', 'ps', '-a', '--format', '{{.Names}}')).match(/registry|op-connect/), null);
+    // No Connect server, unless asked for.
+    assert.equal((await shellOnHost('ls /etc/op-connect')).ok, false);
+    assert.equal((await onHost('docker', 'ps', '-a', '--format', '{{.Names}}')).match(/op-connect/), null);
   });
 
   test('the cache servers, BuildKit and the housekeeping run; a repo slot’s file holds the servers and their tokens', async () => {
