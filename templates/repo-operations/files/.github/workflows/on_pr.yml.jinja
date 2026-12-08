@@ -1,7 +1,7 @@
 {% raw %}name: on_pr
 
-# Generated from plexus-ms/tooling, templates/repo-operations: edit the template, never this file.
-# The check of a pull request, as the merge result (§ 2 PLX-Delivery).
+# Generated from templates/repo-operations of @plexus-ms/cli: edit the template, never this file.
+# The check of a pull request, as the merge result: the job repo runs test, which runs check first.
 
 on:
   pull_request:
@@ -15,9 +15,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    uses: plexus-ms/tooling/.github/workflows/_check.yml@{% endraw %}{{ _plexus_version }}{% raw %}
-    with:
-      strategy: ${{ vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}' }}
-      tasks: test
+  repo:
+    runs-on: ${{ (vars.CI_STRATEGY || '{% endraw %}{{ ci_jobs_strategy }}{% raw %}') == 'github' && 'ubuntu-latest' || 'ci-repo' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: ${{ runner.environment == 'github-hosted' }}
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: plx-ci setup repo --publishes nothing
+      - run: mise run test
 {% endraw %}

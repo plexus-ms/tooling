@@ -9,14 +9,18 @@ import { pathsOf, renderBundled, textOf } from './testing/bundled.ts';
 const [FROM, TO] = ['7.7.7', '8.8.8'];
 
 /** Every shape of repo the templates render, by the templates and answers that make it. */
+/** An environment that promotes itself from main, so that a repo has every workflow it can have. */
+const environments = { live: { promotes_from: 'main', auto_promote: true } };
+
 const SHAPES: Record<string, [names: string[], answers: Record<string, unknown>]> = {
-  'an app repo': [['repo-turbo', 'updates'], { tenant: 'acme' }],
-  'an app repo on its own slots': [['repo-turbo', 'updates'], { tenant: 'acme', ci_strategy: 'byom' }],
+  'an app repo': [['repo-turbo', 'updates'], { tenant: 'acme', environments }],
+  'an app repo on its own slots': [['repo-turbo', 'updates'], { tenant: 'acme', ci_strategy: 'byom', environments }],
+  'an app repo that declares no environment': [['repo-turbo', 'updates'], { tenant: 'acme' }],
   'a package repo': [['repo-turbo', 'updates'], { tenant: 'acme', publishes_packages: true }],
-  'an operations repo': [['repo-operations', 'updates'], { tenant: 'acme' }],
+  'an operations repo': [['repo-operations', 'updates'], { tenant: 'acme', environments }],
   'an operations repo with runners of its own': [
     ['repo-operations', 'updates'],
-    { tenant: 'acme', ci_strategy: 'byom' },
+    { tenant: 'acme', ci_strategy: 'byom', environments },
   ],
 };
 
@@ -60,10 +64,7 @@ test('every template that pins the version is among the shapes: the pins are the
     [
       'ci/main.tf',
       '.github/workflows/deploy.yml',
-      '.github/workflows/on_commit.yml',
-      '.github/workflows/on_pr.yml',
       '.github/workflows/on_push.yml',
-      '.github/workflows/plx-update.yml',
       'mise.toml',
       'requirements.yml',
     ].sort(),

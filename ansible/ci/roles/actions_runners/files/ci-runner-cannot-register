@@ -1,0 +1,48 @@
+#!/bin/sh
+# Says that a slot cannot register, as a unit that fails, so that the host's
+# mail on a failed unit (plexus.host.mail) mails it with a daily budget of its
+# own (ci-runner-cannot-register@<slot>.service): a container of the slot that
+# failed earlier the same day takes nothing from it. Managed by Ansible
+# (actions_runners).
+#
+# The slot's ExecStopPost starts it after every attempt that failed. It fails
+# when the slot's row of failed mintings, /run/ci-runner/<slot>.failing (the
+# host's uptime in seconds as the row's first attempt started, which
+# ci-runner-jit writes), is older than ALERT_AFTER seconds, and says for how
+# long; the mail carries what it says and the slot's last lines. Without a
+# row, or with a younger one, it exits 0 and nobody is mailed. It fails
+# towards mailing: a row or a threshold that is no number fails at once and
+# says what it holds. Hand-runnable as root:
+#
+#   ALERT_AFTER=300 ci-runner-cannot-register repo-1; echo $?
+slot=${1:?the slot, e.g. repo-1}
+row=/run/ci-runner/$slot.failing
+[ -e "$row" ] || exit 0
+since=$(cat "$row" 2>/dev/null)
+after=${ALERT_AFTER:-}
+
+fail() {
+  echo "ci-runner-cannot-register: $*"
+  echo "The last lines of ci-runner@$slot.service:"
+  journalctl --no-pager -o cat -n 20 -u "ci-runner@$slot.service" || true
+  exit 1
+}
+
+case $since in
+  '' | *[!0-9]*) fail "the slot $slot has failed to mint its runner config, and its row $row holds no number but '$since'" ;;
+esac
+case $after in
+  '' | *[!0-9]*) fail "the slot $slot has failed to mint its runner config, and the threshold ALERT_AFTER is no number but '$after'" ;;
+esac
+read -r up _ </proc/uptime
+took=$((${up%.*} - since))
+[ "$took" -ge 0 ] || fail "the slot $slot has failed to mint its runner config, and its row $row holds a time ahead of the uptime, $since"
+[ "$took" -ge "$after" ] || exit 0
+if [ "$took" -ge 3600 ]; then
+  took="$((took / 3600)) h $((took % 3600 / 60)) min"
+elif [ "$took" -ge 60 ]; then
+  took="$((took / 60)) min $((took % 60)) s"
+else
+  took="$took s"
+fi
+fail "the slot $slot has failed to mint its runner config at every attempt for $took; its jobs wait for another slot"

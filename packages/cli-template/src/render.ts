@@ -64,7 +64,8 @@
 // forbids for questions and reads. `_templates` is the names of the templates
 // rendered together, sorted by name so that it does not depend on the order
 // given, for a file that is written only when another template is present
-// (`{% if 'shelf' in _templates %}`). The others are the template's own: the
+// (`{% if 'shelf' in _templates %}`). `_item` is the item a file listed under
+// `each` is rendered for, which that file alone sees (files.ts). The others are the template's own: the
 // values of its `variables.json` (manifest.ts), which only that template sees
 // and which are in no answer and no manifest. The engine knows no name among
 // them. A variable the template's file lacks is undefined, an error that names

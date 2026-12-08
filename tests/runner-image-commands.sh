@@ -10,13 +10,10 @@
 #   base          the FROM image, node's slim Debian: node with npm, npx and
 #                 corepack, and Debian's essential packages
 #
-# It holds the steps of the reusable workflows (.github/workflows/_*.yml)
-# that run off the forge's runners, the composite actions under
-# .github/actions with their scripts, the image's ci-mise-install, the JS
-# actions those steps use (git for actions/checkout and changesets/action, op
-# for 1password/load-secrets-action, tar and gzip for actions/setup-node), and
-# what plx-ci and plx spawn there: plx-ci's setup and image, and
-# plx's deploy, deploy-targets, changeset and update.
+# It holds the commands that a job on a self-hosted runner runs: the JS
+# actions the rendered workflows use (git for actions/checkout) and what plx-ci
+# and plx spawn there: plx-ci's setup and image, and plx's deploy, changeset
+# and update.
 #
 #   ./tests/runner-image-commands.sh         every source is named in the Dockerfile's or mise.toml's text
 #   ./tests/runner-image-commands.sh IMAGE   every command is on the PATH of a container of IMAGE
@@ -26,7 +23,7 @@
 # holds a `base` command, or a package or a step really brings its command,
 # which only the second form shows; and the tools a repo pins and mise installs per job (plx, turbo,
 # a repo's own node, pnpm or PostgreSQL), which are the repo's and not the
-# image's.
+# image's, and Ansible, which the job deploy installs for plx deploy.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -42,7 +39,6 @@ jq                 apt jq
 curl               apt curl
 openssl            apt openssl
 mise               file /usr/local/bin/mise
-ci-mise-install    file /usr/local/bin/ci-mise-install
 docker             file docker/docker
 pnpm               file corepack enable
 plx-ci             mise npm:@plexus-ms/cli-ci
@@ -57,8 +53,6 @@ sh                 base
 awk                base
 sed                base
 tr                 base
-tac                base
-od                 base
 wc                 base
 tee                base
 mktemp             base

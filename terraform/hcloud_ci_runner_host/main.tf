@@ -8,11 +8,17 @@
 # plexus.ci at the Plexus version and runs plexus.ci.playbook on the machine
 # itself, with the slots and the owner as values and one secret, a service
 # account token for the vault <owner>-ci-host, from which the playbook reads
-# the rest. The role is the implementation; the user-data holds no logic, and
+# the rest, the credentials of the host's Connect server (connect_server)
+# among them. The role is the implementation; the user-data holds no logic, and
 # is rendered by ../ci_runner_host_user_data, which a machine of another kind
 # can use alone. The user-data holds the token, so a plan file of the caller
 # does too, and the state keeps a hash of it: the module marks it sensitive,
 # which keeps it out of the plan's text, not out of the files.
+#
+# The host mails the tenant through the relay that the vault's item
+# mail-relay names; plexus.ci's playbooks/vars/vault.yml states its fields.
+# Without the item a host is set up all the same, sends no mail, and says so
+# in its journal; a host takes a new item only when it is replaced.
 #
 # What the module creates: the machine, and a firewall attached to it at
 # creation. A runner host needs nothing inbound at the provider: the slots
@@ -54,6 +60,7 @@ module "user_data" {
   plexus_version           = var.plexus_version
   slots                    = var.slots
   turbo_cache_overlay      = var.turbo_cache_overlay
+  connect_server           = var.connect_server
   overlay_management_url   = var.overlay_management_url
   iam_admins               = var.iam_admins
   op_service_account_token = var.op_service_account_token

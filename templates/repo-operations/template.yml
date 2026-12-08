@@ -7,10 +7,29 @@ questions:
     type: str
     help: "Tenant slug (URL-friendly)"
 
+  # The repo's name: the name of its one stack at stack/, and so of that stack's directory and Compose project on a host
+  # (PLX-Stack/HostDirectory). plx new writes the answer, which is never taken from the checkout's directory. Empty
+  # by default, so that a repo taking a version gets the key without an error; plx doctor names it where stack/ needs
+  # a name. The pattern ^[a-z0-9][a-z0-9_-]*$ as string tests: the engine has no regex.
+  repo:
+    type: str
+    help: "The repo's name, as in shop: the name of its one stack at stack/ and of that stack's directory and Compose project on each host (PLX-Stack); lowercase letters, digits, - and _, from a letter or digit; empty only where the repo has no stack/"
+    default: ""
+    validator: "{% if repo %}{% set bad %}{% for c in repo %}{% if c not in 'abcdefghijklmnopqrstuvwxyz0123456789-_' %}x{% endif %}{% endfor %}{% endset %}{% if bad or repo[0] in '-_' %}A Compose project name: lowercase letters, digits, - and _, from a letter or digit; or empty{% endif %}{% endif %}"
+
   github_org:
     type: str
     help: "GitHub org of the tenant (image registry owner and forge org)"
     default: "{{ tenant }}"
+
+  # The repo's environments (§ 3 PLX-Delivery): a map from each environment's name to where it promotes from, `main` or
+  # another declared name, and optionally `auto_promote`. The answer is structured and the engine hands it on as given;
+  # it is read and validated in one place, lib's declaredEnvironments.ts, which `plx doctor` runs over it, so no
+  # validator is written here a second time. Empty by default: a repo that declares none deploys nothing.
+  environments:
+    type: yaml
+    help: "The environments of the repo's stacks, as a map of each name (one lowercase word, never main) to promotes_from (main, or another declared name) and optionally auto_promote (true or false), as in {staging: {promotes_from: main, auto_promote: true}, production: {promotes_from: staging}}; each deploys from its branch env/<name>"
+    default: {}
 
   infrastructure:
     type: bool
@@ -42,21 +61,80 @@ questions:
 
   ci_overlay:
     type: str
-    help: "How a deploy of a third-party app reaches its host (§ 8 PLX-Delivery): none, as the inventory names it; netbird, over the tenant's overlay, which a job on the forge's runners joins for its length"
+    help: "How a deploy of a third-party app reaches its host (§ 8 PLX-Delivery): none, as the host of each environment file names it; netbird, over the tenant's overlay, which a job on the forge's runners joins for its length"
     choices:
       - none
       - netbird
     default: none
+
+  # Where the state of ci/ is kept: the only record of which runner hosts exist. An S3-compatible store of the tenant's
+  # choice, so no provider is assumed and the endpoint and the region have no default. The answers write ci/backend.tf
+  # once, at birth; the file is the tenant's after it (born-once), so a later answer changes nothing in it. Each
+  # validator is guarded by the bucket: it runs on a given answer even where the question is skipped.
+  ci_state_bucket:
+    type: str
+    help: "The bucket that keeps the state of the Terraform root ci/ (an S3-compatible store: its name; empty: the state stays on the disk of whoever runs Terraform, which loses the record of the runner hosts with it). Its keys are read from the vault item bucket-ci-state, fields access-key-id and secret-access-key, which the tenant creates"
+    default: ""
+    when: "{{ ci_jobs_strategy == 'byom' }}"
+    validator: >-
+      {% if ci_state_bucket and ('"' in ci_state_bucket or '${' in ci_state_bucket or '%{' in ci_state_bucket or
+      '\\' in ci_state_bucket) %}A bucket name without quote, backslash, dollar-brace or percent-brace{% endif %}
+
+  ci_state_endpoint:
+    type: str
+    help: "The S3 endpoint of the bucket, a URL starting with http:// or https:// (the tenant's store, none assumed)"
+    default: ""
+    when: "{{ ci_jobs_strategy == 'byom' and ci_state_bucket != '' }}"
+    validator: >-
+      {% if ci_state_bucket %}{% if not (ci_state_endpoint.startswith('http://') or
+      ci_state_endpoint.startswith('https://')) %}is needed where a bucket is named, a URL starting with http:// or
+      https://{% elif '"' in ci_state_endpoint or '${' in ci_state_endpoint or '%{' in ci_state_endpoint or '\\' in
+      ci_state_endpoint %}without quote, backslash, dollar-brace or percent-brace{% endif %}{% endif %}
+
+  ci_state_region:
+    type: str
+    help: "The region of the bucket as its store names it (the s3 backend needs one; a store without regions takes any name it accepts)"
+    default: ""
+    when: "{{ ci_jobs_strategy == 'byom' and ci_state_bucket != '' }}"
+    validator: >-
+      {% if ci_state_bucket %}{% if ci_state_region == '' %}is needed where a bucket is named{% elif '"' in
+      ci_state_region or '${' in ci_state_region or '%{' in ci_state_region or '\\' in ci_state_region %}without quote,
+      backslash, dollar-brace or percent-brace{% endif %}{% endif %}
+
+  ci_state_key:
+    type: str
+    help: "The key of the state within the bucket; the default holds the tenant, so that the roots of two tenants in one bucket never meet"
+    default: "{{ tenant }}/ci/terraform.tfstate"
+    when: "{{ ci_jobs_strategy == 'byom' and ci_state_bucket != '' }}"
+    validator: >-
+      {% if ci_state_bucket and (ci_state_key == '' or '"' in ci_state_key or '${' in ci_state_key or '%{' in
+      ci_state_key or '\\' in ci_state_key) %}A key without quote, backslash, dollar-brace or percent-brace, not empty{% endif %}
+
+# The environments the root marker declares, as plx computes them for every render: the branches the workflows run
+# on, and one promotion workflow for each that promotes itself. The plx of an earlier version, which renders this one
+# when a repo takes it, hands the answers alone, and it renders as for a repo that declares none. And whether the
+# promotion and the deploy hand their setup the vault's token, which nothing here asks: the repo deploys and so reads
+# the vault, where the deploy key, and the App's credentials where the forge holds none, are (PLX-Delivery/CIVault),
+# and the token is how the setup finds them there.
+reads:
+  declared_environments:
+    default: []
+  ci_service_account:
+    default: true
+
+each:
+  ".github/workflows/{% if _item.auto_promote %}promote-{{ _item.name }}.yml{% endif %}.jinja": declared_environments
 
 policies:
   # The marker is born once: its body is the repo's own prose, which an update would conflict with, and
   # its frontmatter is plx's.
   PLEXUS.md.jinja: born-once
   # The state's place and the hosts are the tenant's facts: created once, never re-synced, never deleted.
-  "{% if ci_jobs_strategy == 'byom' %}ci{% endif %}/backend.tf": born-once
+  "{% if ci_jobs_strategy == 'byom' %}ci{% endif %}/backend.tf.jinja": born-once
   "{% if ci_jobs_strategy == 'byom' %}ci{% endif %}/hosts.auto.tfvars": born-once
 
 birth:
-  - [git, init]
+  # --initial-branch needs git 2.28 or newer; an older git refuses the flag here.
+  - [git, init, --initial-branch=main]
   - [mise, trust]
   - [mise, install]

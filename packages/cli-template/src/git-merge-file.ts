@@ -41,10 +41,8 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { LABELS } from './labels.ts';
 import type { FileSides, MergedFile } from './types.ts';
-
-/** The labels of the three sides, in the order git merge-file takes them. */
-const LABELS = { current: 'current', old: 'old render', new: 'new render' } as const;
 
 /** The lines that open and close a conflict, without their line ending. */
 const MARKERS = new Set([`<<<<<<< ${LABELS.current}`, `>>>>>>> ${LABELS.new}`]);

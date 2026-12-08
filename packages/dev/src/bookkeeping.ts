@@ -1,9 +1,8 @@
 // The version bookkeeping as text transforms: every version number a versioned repo
 // carries becomes the Plexus version, so cross-repo pins are right by
 // construction (§ 1.5 PLX). Pure functions from a file's text to its new text;
-// `ship` reads, transforms and plans a write for each one that changed. The
-// workflow refs are moved by the same transform a repo taking the version runs,
-// `bumpWorkflowRefs` of @plexus-ms/lib. The templates are no part of it: the
+// `ship` reads, transforms and plans a write for each one that changed. No
+// workflow ref is among them. The templates are no part of it: the
 // build of `@plexus-ms/cli` writes the Plexus version into the templates it packs
 // (templateVersion.ts of @plexus-ms/lib), so no file below `templates/` is ever
 // written.

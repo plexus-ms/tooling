@@ -4,8 +4,8 @@
 // renders the report: which repo was checked when the directory is inside
 // one; a failing check is one line, `✗ <requirement> <unit>: <what is
 // wrong>`, and a file holding a conflict marker, which is no requirement's,
-// `✗ <repo>: <file> holds a conflict marker`; a unit with none is `✓ <unit>`, with its profile and the
-// deviations its marker lists; a hint, which fails nothing, as `• <unit>:
+// `✗ <repo>: <file> holds a conflict marker`; a unit with none is `✓ <unit>`,
+// with its profile and the deviations its marker lists; a hint, which fails nothing, as `• <unit>:
 // <hint>`; in a workspace, one line naming the git roots
 // that are not Plexus repos; one naming the symbolic links not followed (an
 // app or a repo behind one is not checked); one naming the directories that

@@ -61,8 +61,11 @@
 // returns the report with `apply`, which makes the directory hold the result.
 // Nothing is written before `apply`, so a caller can show the report first; the
 // merge of the command `plx-template merge` is the same plan applied at once.
+// A caller that knows what its files must be gives `planMerge` a check, and each
+// file's merge is then held to it (checked-merge-file.ts); the command gives none.
 import { chmod, lstat, mkdir, readdir, readFile, readlink, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { checkedMergeFile, type MergeCheck } from './checked-merge-file.ts';
 import { InputError, messageOf } from './errors.ts';
 import { gitMergeFile } from './git-merge-file.ts';
 import { readTemplate } from './manifest.ts';
@@ -291,7 +294,7 @@ export const policiesOf = (dir: string): string => `${resolve(dir)}.plx-template
 /** The version of the policies file `render` writes and `readRender` reads. */
 export const POLICIES_VERSION = 1;
 
-const POLICIES: readonly string[] = ['merge', 'born-once'] satisfies Policy[];
+const POLICIES: readonly string[] = ['merge', 'born-once', 'birth-only'] satisfies Policy[];
 
 /** Whether `value` is a JSON object: not null, not a list. */
 export function isObject(value: unknown): value is Record<string, unknown> {
@@ -334,7 +337,7 @@ async function readPolicies(dir: string, tree: Tree): Promise<Policies> {
   if (!isObject(parsed.files)) return fail('has no files: a map of path to { template, policy }');
   const files = Object.entries(parsed.files);
   const bad = files.filter(([, v]) => !isObject(v) || !POLICIES.includes(v.policy as string)).map(([path]) => path);
-  if (bad.length > 0) return fail(`gives no policy, merge or born-once, to ${bad.join(', ')}`);
+  if (bad.length > 0) return fail(`gives no policy, merge, born-once or birth-only, to ${bad.join(', ')}`);
   const lacking = [...tree.keys()].filter((path) => !(path in (parsed.files as object)));
   if (lacking.length > 0) return fail(`lacks ${lacking.join(', ')}, which its render holds`);
   const extra = files.map(([path]) => path).filter((path) => !tree.has(path));
@@ -363,11 +366,16 @@ export interface MergePlan {
 }
 
 /** The merge of `old` and `next` into the directory `target`, as the header says. */
-export async function planMerge(target: string, old: RenderedSide, next: RenderedSide): Promise<MergePlan> {
+export async function planMerge(
+  target: string,
+  old: RenderedSide,
+  next: RenderedSide,
+  check?: MergeCheck,
+): Promise<MergePlan> {
   const current = await readCurrent(target, new Set([...old.tree.keys(), ...next.tree.keys()]));
   const { tree, report } = await merge(
     { old: old.tree, new: next.tree, current, files: { old: old.policies, new: next.policies } },
-    gitMergeFile,
+    check ? checkedMergeFile(gitMergeFile, check) : gitMergeFile,
   );
   const changes = new Map<string, Entry | undefined>();
   for (const { path, outcome } of report) {

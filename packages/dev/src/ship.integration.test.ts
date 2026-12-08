@@ -371,9 +371,10 @@ const fakeLog = () => read(FAKE_LOG()).split('\n').filter(Boolean);
 const up = (r: string) => join(WS, 'plexus-ms', r);
 const remote = (r: string) => join(WS, 'remotes', `${r}.git`);
 
-/** A bare origin for a repo, with its branches and tags pushed. */
+/** A bare origin for a repo, with its branches and tags pushed, and the branch the repo is on as its default. */
 const withOrigin = (path: string, name: string) => {
   git(WS, 'init', '--quiet', '--bare', remote(name));
+  git(remote(name), 'symbolic-ref', 'HEAD', `refs/heads/${git(path, 'symbolic-ref', '--short', 'HEAD')}`);
   git(path, 'remote', 'add', 'origin', remote(name));
   git(path, 'push', '--quiet', 'origin', '--all');
   git(path, 'push', '--quiet', 'origin', '--tags');
@@ -500,6 +501,14 @@ function fixture(name: string, kind: 'engine' | 'uncrossed' = 'engine'): void {
     put(join(tplat, 'mise.toml'), miseToml('0.1.0'));
   }
   put(join(tplat, '.github/workflows/apps.yml'), `jobs:\n  apps:\n    uses: ${TOOLING_REF}deploy.yml@0.1.0\n`);
+  put(
+    join(tplat, '.github/workflows/housekeeping.yml'),
+    `jobs:\n  housekeeping:\n    uses: ${TOOLING_REF}_housekeeping.yml@0.1.0\n`,
+  );
+  put(
+    join(tplat, '.github/workflows/sweep.yaml'),
+    `jobs:\n  sweep:\n    uses: ${TOOLING_REF}_housekeeping.yml@0.1.0\n`,
+  );
   put(join(tplat, 'template-owned.txt'), 'generated\n');
   commit(tplat, 'initial');
   withOrigin(tplat, 'acme-platform');
@@ -682,7 +691,9 @@ test('dry run previews both phases and the consumers in scratch clones, and chan
     'the unreleased templates render at the version being cut: the pin moves',
   );
   assert.ok(has(out, '[dry-run] clean apps/site/template-owned.txt'), "and the app's");
-  assert.ok(has(out, 'acme/platform: apps.yml workflow refs → @0.2.0'), 'preview lists the ref bumps');
+  assert.ok(has(out, 'acme/platform: housekeeping.yml workflow refs → @0.2.0'), 'preview lists the sweep’s ref bump');
+  assert.ok(!has(out, 'apps.yml workflow refs') && !has(out, 'ci.yml workflow refs'), 'and no other ref');
+  assert.ok(!has(out, 'tooling: .github/workflows'), 'cutting a version writes no workflow ref of tooling');
   assert.ok(has(out, '(preview) acme/web: would commit, push plexus/0.2.0 and open a pull request against develop'));
   assert.ok(has(out, '(preview) acme/platform: would commit, push plexus/0.2.0 and open a pull request against main'));
   assert.ok(!fakeLog().some((l) => has(l, 'pr create')), 'no pull request opened');
@@ -716,7 +727,7 @@ test('happy path: tooling first, the npm wait, the rest, and no pull request in 
   for (const p of ['cli', 'cli-ci', 'cli-template', 'lib'])
     assert.match(read(join(prim, `packages/${p}/package.json`)), /"version": "0\.2\.0"/, `${p} at the Plexus version`);
   assert.match(read(join(prim, 'package.json')), /"@plexus-ms\/config": "\^0\.0\.1"/, 'the config range left alone');
-  assert.match(read(join(prim, '.github/workflows/pipeline.yml')), /ci\.yml@0\.2\.0/);
+  assert.match(read(join(prim, '.github/workflows/pipeline.yml')), /ci\.yml@0\.1\.0/, 'no workflow ref is bookkeeping');
   assert.deepEqual(
     JSON.parse(read(join(prim, 'packages/lib/src/standard-index.json'))),
     // Put together, not written out: this repo's own citation check reads this file.
@@ -838,9 +849,19 @@ test('update --recursive: every repo under the directory takes the version in a 
     marker('version: 0.2.0\ntemplates: [repo-operations]\n').trimEnd(),
   );
   const ci = onVersion('acme-web', '0.2.0', '.github/workflows/ci.yml');
-  assert.match(ci, /changes\.yml@0\.2\.0/);
-  assert.match(ci, /pipeline\.yml@0\.2\.0/);
-  assert.match(onVersion('acme-platform', '0.2.0', '.github/workflows/apps.yml'), /deploy\.yml@0\.2\.0/);
+  assert.match(ci, /changes\.yml@0\.1\.0/, 'a ref of any other workflow stays');
+  assert.match(ci, /pipeline\.yml@0\.1\.0/);
+  assert.match(onVersion('acme-platform', '0.2.0', '.github/workflows/apps.yml'), /deploy\.yml@0\.1\.0/);
+  assert.match(
+    onVersion('acme-platform', '0.2.0', '.github/workflows/housekeeping.yml'),
+    /_housekeeping\.yml@0\.2\.0/,
+    'the sweep’s ref moves',
+  );
+  assert.match(
+    onVersion('acme-platform', '0.2.0', '.github/workflows/sweep.yaml'),
+    /_housekeeping\.yml@0\.2\.0/,
+    'in a file ending .yaml as in one ending .yml',
+  );
   assert.equal(git(remote('acme-web'), 'log', '-1', '--format=%s', 'plexus/0.2.0'), 'chore: Plexus 0.2.0');
   assert.equal(
     git(remote('acme-web'), 'rev-list', '--count', 'develop..plexus/0.2.0'),
@@ -1192,7 +1213,7 @@ test('disagreeing latest tags refuse a derived version; a hand-made tag refuses 
     assert.match(second.error ?? '', /^ {2}tooling: ansible\/host\/galaxy\.yml: plexus\.host version → 0\.2\.0$/m);
     assert.doesNotMatch(second.error ?? '', /templates\//, 'no template is bookkeeping');
     assert.match(second.error ?? '', /^ {2}tooling: packages\/lib\/package\.json: @plexus-ms\/lib → 0\.2\.0$/m);
-    assert.match(second.error ?? '', /^ {2}tooling: \.github\/workflows\/pipeline\.yml: workflow refs → @0\.2\.0$/m);
+    assert.doesNotMatch(second.error ?? '', /workflow refs/, 'no workflow ref is bookkeeping');
     assert.match(second.error ?? '', /^tooling: 0\.2\.0 has no GitHub release$/m, 'which tag a release locks, said');
     assert.ok(has(second.error ?? '', `git -C ${up('tooling')} tag -d 0.2.0\n`), 'the commands that delete it');
     assert.ok(has(second.error ?? '', `git -C ${up('tooling')} push origin :refs/tags/0.2.0`), second.error);
@@ -1222,8 +1243,8 @@ test('a release that cannot be read is no evidence: the after-tag refusal and th
   const full = await run({ yes: true });
   assert.equal(full.error, undefined, full.out);
   const prim = up('tooling');
-  put(join(prim, '.github/workflows/extra.yml'), `jobs:\n  ci:\n    uses: ${TOOLING_REF}ci.yml@0.1.0\n`);
-  commit(prim, 'a workflow with the old ref');
+  put(join(prim, 'extra.toml'), miseToml('0.1.0'));
+  commit(prim, 'a pin of the old version');
   git(prim, 'push', '--quiet', 'origin', 'main');
   process.env.FAKE_GH_RELEASE_VIEW_FAIL = '1';
   const after = await run({ yes: true }, { to: '0.2.0' });
@@ -1238,22 +1259,22 @@ test('a release that cannot be read is no evidence: the after-tag refusal and th
   assert.ok(noneTagged('0.3.0'));
 });
 
-test('a commit with an old ref on main after the tag refuses the re-run; matching it by hand lets the re-run finish', async () => {
+test('a commit with an old pin on main after the tag refuses the re-run; matching it by hand lets the re-run finish', async () => {
   fixture('after-tag');
   process.env.FAKE_NPM_NEVER = '1';
   const first = await run({ yes: true });
   delete process.env.FAKE_NPM_NEVER;
   assert.match(first.error ?? '', /re-run with --to 0\.2\.0/);
   const prim = up('tooling');
-  put(join(prim, '.github/workflows/extra.yml'), `jobs:\n  ci:\n    uses: ${TOOLING_REF}ci.yml@0.1.0\n`);
-  commit(prim, 'a workflow with the old ref');
+  put(join(prim, 'extra.toml'), miseToml('0.1.0'));
+  commit(prim, 'a pin of the old version');
   git(prim, 'push', '--quiet', 'origin', 'main');
   const head = git(prim, 'rev-parse', 'main');
 
   for (const options of [{ yes: true }, { dryRun: true }]) {
     const refused = await run(options, { to: '0.2.0' });
     assert.match(refused.error ?? '', /^tooling is tagged 0\.2\.0 already, and the bookkeeping would still write:$/m);
-    assert.match(refused.error ?? '', /^ {2}tooling: \.github\/workflows\/extra\.yml: workflow refs → @0\.2\.0$/m);
+    assert.match(refused.error ?? '', /^ {2}tooling: extra\.toml: plx pin → 0\.2\.0$/m);
     assert.match(refused.error ?? '', /^tooling: 0\.2\.0 has a GitHub release$/m);
     assert.match(refused.error ?? '', /re-run with --to 0\.2\.0, or cut a new version \(--to 0\.3\.0\)/);
     assert.doesNotMatch(refused.error ?? '', /delete the tag/, 'a released tag stays');
@@ -1263,8 +1284,8 @@ test('a commit with an old ref on main after the tag refuses the re-run; matchin
   }
 
   // Made to match by hand, the re-run has nothing to write to tooling and finishes the version.
-  put(join(prim, '.github/workflows/extra.yml'), `jobs:\n  ci:\n    uses: ${TOOLING_REF}ci.yml@0.2.0\n`);
-  commit(prim, 'the workflow at the version');
+  put(join(prim, 'extra.toml'), miseToml('0.2.0'));
+  commit(prim, 'the pin at the version');
   git(prim, 'push', '--quiet', 'origin', 'main');
   const finished = await run({ yes: true }, { to: '0.2.0' });
   assert.equal(finished.error, undefined, finished.out);
@@ -1455,24 +1476,59 @@ test('update --recursive: a named version is validated, and asks every repo for 
   assert.ok(has(out, '• acme/web: takes 0.2.0 — asked for (--to 0.2.0)'), out);
   assert.ok(!fakeLog().some((l) => has(l, '/releases')), 'the forge is not asked for the versions');
   assert.match(onVersion('acme-web', '0.2.0', 'template-owned.txt'), /updated from 0\.2\.0/);
-  assert.match(onVersion('acme-web', '0.2.0', '.github/workflows/ci.yml'), /changes\.yml@0\.2\.0/);
+  assert.match(onVersion('acme-web', '0.2.0', '.github/workflows/ci.yml'), /changes\.yml@0\.1\.0/, 'refs left');
   assert.equal(result?.version, '0.2.0');
   assert.equal(result?.pulls.length, 2);
 });
 
-test('update --recursive: a repo whose origin lacks the branch the version lands on is skipped, with the reason', async () => {
-  fixture('no-branch');
+test('update --recursive: an app repo whose default branch is main, with no develop, takes the version on main', async () => {
+  fixture('default-main');
+  git(remote('acme-web'), 'branch', '--quiet', '-m', 'develop', 'main');
+  git(remote('acme-web'), 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  const { result, error, out } = await runRecursive({ yes: true }, { to: '0.2.0' });
+  assert.equal(error, undefined, out);
+  assert.deepEqual(result?.skipped, []);
+  assert.equal(pull('acme-web', '0.2.0', '.base'), 'main');
+  assert.equal(git(remote('acme-web'), 'rev-list', '--count', 'main..plexus/0.2.0'), '1');
+  const alone = await runUpdate({ yes: true }, { repo: join(WS, 'acme/platform'), to: '0.2.0' });
+  assert.equal(alone.error, undefined, alone.out);
+  assert.equal(pull('acme-platform', '0.2.0', '.base'), 'main');
+});
+
+test('update: an operations repo takes the version on its default branch, whatever it is called', async () => {
+  fixture('default-trunk');
+  git(remote('acme-platform'), 'branch', '--quiet', '-m', 'main', 'trunk');
+  git(remote('acme-platform'), 'symbolic-ref', 'HEAD', 'refs/heads/trunk');
+  const { result, error, out } = await runUpdate({ yes: true }, { repo: join(WS, 'acme/platform'), to: '0.2.0' });
+  assert.equal(error, undefined, out);
+  assert.deepEqual(result?.skipped, []);
+  assert.equal(pull('acme-platform', '0.2.0', '.base'), 'trunk');
+});
+
+test('update --recursive: a repo whose origin says no default branch is skipped, with why and what to do', async () => {
+  fixture('no-default');
   git(remote('acme-web'), 'update-ref', '-d', 'refs/heads/develop');
   const { result, error, out } = await runRecursive({ yes: true }, { to: '0.2.0' });
   assert.equal(error, undefined, out);
-  const reason = 'origin has no branch `develop`, the one the version lands on';
-  assert.ok(has(out, `⚠ acme/web: ${reason} — skipped`), out);
-  assert.deepEqual(result?.skipped, [{ path: 'acme/web', reason }]);
+  assert.match(
+    out,
+    /⚠ acme\/web: origin's HEAD names no existing branch.*set the default branch on the forge.* — skipped/,
+  );
+  assert.equal(result?.skipped.length, 1);
   assert.deepEqual(result?.failed, []);
   assert.equal(result?.pulls.length, 1, 'the other repo takes the version');
-  const alone = await runUpdate({ yes: true }, { repo: join(WS, 'acme/web'), to: '0.2.0' });
-  assert.equal(alone.error, undefined, alone.out);
-  assert.deepEqual(alone.result?.skipped, [{ path: 'web', reason }]);
+});
+
+test('update --recursive: a clone made while develop was the default lands the version on the default branch origin has now', async () => {
+  fixture('stale-record');
+  git(join(WS, 'acme/web'), 'remote', 'set-head', 'origin', 'develop');
+  git(remote('acme-web'), 'branch', '--quiet', 'main', 'develop');
+  git(remote('acme-web'), 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  const { result, error, out } = await runRecursive({ yes: true }, { to: '0.2.0' });
+  assert.equal(error, undefined, out);
+  assert.deepEqual(result?.skipped, []);
+  assert.equal(pull('acme-web', '0.2.0', '.base'), 'main');
+  assert.equal(git(remote('acme-web'), 'rev-list', '--count', 'main..plexus/0.2.0'), '1');
 });
 
 test('the confirmation aborts cleanly without a terminal', async () => {
@@ -2268,23 +2324,24 @@ for (const [template, answers, edits] of [
     const end = snapshot(human);
     const expected = { ...start };
     expected['PLEXUS.md'] = {
-      // The questions the templates have gained since the move are spliced into the marker, as their defaults, and the
+      // The questions the templates have gained since the move are spliced into the marker, as their defaults (an empty declaration of environments among them), and the
       // answer to ci_registry, which the version no longer asks, leaves it (the package repo was never asked it).
       text: removeMarkerKeys(
         setMarkerKeys(start['PLEXUS.md']?.text ?? '', {
           version: CURRENT,
           templates: [template, 'updates'],
-          ...(template === 'repo-turbo' ? { postgres: '', turbo_cache_host: '' } : {}),
+          ...(template === 'repo-turbo'
+            ? { postgres: '', repo: '', turbo_cache_host: '' }
+            : { environments: {}, repo: '' }),
         }),
         template === 'repo-operations' ? ['ci_registry'] : [],
       ),
       executable: false,
     };
-    const workflow = start[MOVED[0] ?? ''];
-    expected[MOVED[0] ?? ''] = {
-      executable: false,
-      text: (workflow?.text ?? '').replace(`templates/${template}: edit`, 'templates/updates: edit'),
-    };
+    // The workflow is what the template renders for the repo's answers: the update deleted it, and `plx apply` made it again.
+    const fresh = await renderBundled([template, 'updates'], { tenant: 'acme', pr_reviewers: 'alice', ...answers });
+    assert.deepEqual(fresh.errors, []);
+    expected[MOVED[0] ?? ''] = { executable: false, text: textOf(fresh, MOVED[0] ?? '') };
     // Both templates have changed since the move (their verbs, their hooks, questions more in repo-turbo), so what the
     // update took in of them is no longer the repo as it was: the marker, with those questions added, and the files the
     // move concerns are compared.
@@ -2375,7 +2432,11 @@ test('update: an app repo born on the reusable workflows takes the workflows in 
   // A file the version no longer renders is gone from the branch.
   for (const path of Object.keys(born).filter((p) => !fresh.files.has(p)))
     assert.throws(() => onVersion('acme-shop', CURRENT, path), `${path} is still on the branch`);
-  for (const path of now.slice(0, 3)) assert.doesNotMatch(onVersion('acme-shop', CURRENT, path), /plexus-ms\/tooling/);
+  // No workflow calls one of tooling's: on_push names it only for the collection its job deploy installs.
+  const collection =
+    /^ +run: ansible-galaxy collection install 'git\+https:\/\/github\.com\/plexus-ms\/tooling\.git#.*$/m;
+  for (const path of now.slice(0, 3))
+    assert.doesNotMatch(onVersion('acme-shop', CURRENT, path).replace(collection, ''), /plexus-ms\/tooling/);
   assert.match(onVersion('acme-shop', CURRENT, 'mise.toml'), /^\[tasks\.mine\]\nrun = "echo mine"$/m, 'the edit kept');
 });
 
@@ -2677,7 +2738,7 @@ test('update: a repo takes the newest version itself, in a worktree, and leaves 
   assert.match(onVersion('acme-web', '0.2.0', 'template-owned.txt'), /updated from 0\.2\.0/);
   assert.match(onVersion('acme-web', '0.2.0', 'apps/site/template-owned.txt'), /updated from 0\.2\.0/);
   assert.match(onVersion('acme-web', '0.2.0', 'PLEXUS.md'), /^version: 0\.2\.0$/m, 'the version moves with the files');
-  assert.match(onVersion('acme-web', '0.2.0', '.github/workflows/ci.yml'), /pipeline\.yml@0\.2\.0/, 'refs bumped');
+  assert.match(onVersion('acme-web', '0.2.0', '.github/workflows/ci.yml'), /pipeline\.yml@0\.1\.0/, 'refs left');
   assert.equal(git(remote('acme-web'), 'rev-list', '--count', 'develop..plexus/0.2.0'), '1', 'one commit');
   assert.equal(pull('acme-web', '0.2.0', '.base'), 'develop');
   assert.match(
@@ -2768,7 +2829,7 @@ test('update: the dry run says a conflict would be committed with its markers, n
   assert.ok(!has(out, 'CONFLICTS at web/apps/site, committed'), 'nothing is committed in a dry run');
 });
 
-test('the preview reports a consumer without an origin, one that cannot be cloned and one that has not crossed over, and removes its scratch', async () => {
+test('the preview reports a consumer without an origin, one whose origin cannot be asked and one that has not crossed over, and removes its scratch', async () => {
   fixture('dry-others');
   const tmp = join(WS, 'tmp');
   mkdirSync(tmp);
@@ -2794,10 +2855,16 @@ test('the preview reports a consumer without an origin, one that cannot be clone
     else process.env.TMPDIR = outer;
   });
   assert.equal(error, undefined, out);
-  assert.deepEqual(result?.skipped, [{ path: 'acme/noorigin', reason: 'no origin remote' }]);
+  assert.deepEqual(
+    result?.skipped.map((s) => s.path),
+    ['acme/gone', 'acme/noorigin'],
+  );
   assert.ok(has(out, '⚠ acme/noorigin: no origin remote — not previewed'), out);
-  assert.deepEqual([...(result?.failed ?? [])].sort(), ['acme/gone', 'acme/legacy']);
-  assert.ok(has(out, '✗ FAILED — clone'), 'the clone that failed is named');
+  assert.ok(
+    has(out, '⚠ acme/gone: origin did not answer') && has(out, '— not previewed'),
+    'an origin that cannot be asked leaves no default branch to clone',
+  );
+  assert.deepEqual(result?.failed, ['acme/legacy']);
   assert.ok(has(out, 'acme/legacy: ') && has(out, 'still tracks a .copier-answers.yml'), out);
   assert.deepEqual(result?.clean, ['acme/platform', 'acme/web', 'acme/web/apps/site'], 'the others are previewed');
   assert.ok(has(out, join(tmp, 'plx-preview')), 'the scratch is made where TMPDIR says, on every system');

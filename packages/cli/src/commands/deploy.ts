@@ -1,132 +1,101 @@
-// plx deploy [<host> <app>]: launch a released artifact into an
-// execution environment (§ 6 PLX-Delivery), from a checkout of the app's
-// source repo.
+// plx deploy: every stack of the checkout that has an environment's file,
+// onto the host the file names, through the stack playbook
+// (§ 6 PLX-Delivery). lib's `deploy` does the work, and its header says how,
+// in order; this file maps the arguments and sets the exit code.
 //
-// lib's `deploy` does the work; this file maps the arguments and prints the
-// live image. Exit code 1 when the app is not healthy at the end, rolled back
-// or not. An empty option value is the same as an absent one, so a mount can
-// always pass the flag. `-n` prints every ssh line the deploy would run.
+// The environment is --environment, which must name an environment the root
+// marker declares, else follows from the branch of the forge's run
+// (GITHUB_EVENT_NAME, GITHUB_REF_NAME); a repo that declares none, or whose
+// declaration is invalid, deploys nowhere. Nothing but the checkout
+// is read: the host is in each stack's file, and the secrets the file points
+// at are read by the playbook, with the `op` of whoever runs the verb, in a job
+// with its service account's token (OP_SERVICE_ACCOUNT_TOKEN) and by a person
+// with their own session. The images are the commit's, --commit (a full hash, SHA-1 or SHA-256), else
+// the checkout's HEAD. Arguments after `--` go to every run of
+// ansible-playbook; an operand before it is refused. Exit code 1 when any
+// stack failed or none was deployed. An empty option value is the same as an
+// absent one, so a mount can always pass the flag.
 //
-// With neither host nor app, every app of the checkout that has a record in
-// the environment is deployed at once (lib's `deployEnvironment`, whose header
-// says how): the environment is --environment, else follows from the branch of
-// the forge's run (GITHUB_EVENT_NAME, GITHUB_REF_NAME), the images live at
-// IMAGE_PREFIX, else ghcr.io/<owner of GITHUB_REPOSITORY>, and the commit is
-// --commit, else the checkout's HEAD. Exit code 1 when any app failed.
-//
-//   plx deploy --environment staging --inventory ../operations/inventory
-//   plx deploy --inventory ../operations/inventory       # on a push to main or develop in a job of the forge
-//   plx deploy deploy@1.2.3.4 website --image ghcr.io/org/website:<sha>
-//   plx deploy deploy@1.2.3.4 beszel            # third-party: image pinned in the file
-//   plx deploy deploy@1.2.3.4 website -e staging --image …   # the staging deployment, /opt/stacks/website-staging
-//   plx deploy deploy@1.2.3.4 website --image … --commit-sha <sha>
-//                                               # the app shows it, where its file uses ${PLEXUS_COMMIT_SHA}
+//   plx deploy --environment staging
+//   plx deploy                                  # in a job, on a push to a declared env/<name> branch
+//   plx deploy -e production -- -e stack_wait_timeout=180
 import { resolve } from 'node:path';
-import { deploy, deployEnvironment, describeDeploy, environmentOf, imagePrefix, UsageError } from '@plexus-ms/lib';
+import {
+  declarationRefusal,
+  deploy,
+  describeBranches,
+  environmentOf,
+  environmentRefusal,
+  readDeclaredEnvironments,
+  UsageError,
+} from '@plexus-ms/lib';
 import type { Command } from 'commander';
-import { contextOf } from '../program.ts';
+import { contextOf, version } from '../program.ts';
 
 interface Opts {
-  image?: string;
-  commitSha?: string;
-  retries: string;
   environment?: string;
-  appDir?: string;
-  source?: string;
-  inventory?: string;
   commit?: string;
   dir: string;
 }
-
-/** The options of the form for one app only, by the key of the option and as typed. */
-const ONE_APP_FLAGS: [keyof Opts, string][] = [
-  ['image', '--image'],
-  ['commitSha', '--commit-sha'],
-  ['appDir', '--app-dir'],
-  ['source', '--source'],
-];
-
-/** The options of the form for a whole repo only. */
-const REPO_FLAGS: [keyof Opts, string][] = [
-  ['inventory', '--inventory'],
-  ['commit', '--commit'],
-];
 
 export function register(program: Command): void {
   program
     .command('deploy')
     .description(
-      'render the app’s compose file with the image pinned, stage it on the host, pull, migrate, swap, up, wait for the healthcheck, roll back on failure',
+      'deploy every stack of the checkout that has a file for the environment: render its compose file with each app’s image pinned by digest, run the stack playbook against its host, all stacks at once',
     )
-    .argument('[host]', 'ssh target, deploy@host; with no host and app, every app of the checkout')
-    .argument('[app]', 'the app, apps/<app> in the checkout')
-    .option('--image <ref>', 'the image ref to pin; absent for a third-party app whose compose.yaml pins its own')
-    .option(
-      '--commit-sha <sha>',
-      'the commit the deployment is started from, a full hash, pinned where its compose.yaml uses ${PLEXUS_COMMIT_SHA}; ignored where it does not',
-    )
-    .option('--retries <n>', 'looks at the app container’s health status, two seconds apart', '30')
+    .argument('[ansible-playbook-arguments...]', 'after --: arguments for every run of ansible-playbook')
     .option(
       '-e, --environment <name>',
-      'the environment deployed into; decides the app dir’s slug (default: production; for every app, from the branch)',
+      'the environment deployed into (default: from the branch, in a job of the forge)',
     )
-    .option(
-      '--app-dir <path>',
-      'the app dir on the host (default: /opt/stacks/<app>, or <app>-<environment> outside production)',
-    )
-    .option('--source <path>', 'the app’s dir in the checkout (default: apps/<app>)')
-    .option('--inventory <dir>', 'with no host and app: the operations repo’s inventory, where each app’s target is')
-    .option(
-      '--commit <sha>',
-      'with no host and app: the commit whose images are deployed (default: the checkout’s HEAD)',
-    )
+    .option('--commit <sha>', 'the commit whose images are deployed (default: the checkout’s HEAD)')
     .option('-C, --dir <dir>', 'the checkout to read', '.')
-    .action(async (host: string | undefined, app: string | undefined, opts: Opts, command: Command) => {
+    .action(async (operands: string[], opts: Opts, command: Command) => {
       const ctx = contextOf(command);
-      if (host === undefined && app === undefined) {
-        // An empty value is an absent one, so a mount can always pass the flag.
-        const stray = ONE_APP_FLAGS.filter(([key]) => opts[key]);
-        if (stray.length > 0)
-          throw new UsageError(
-            `deploying every app takes no ${stray.map(([, flag]) => flag).join(', ')}: each app’s image follows from the commit`,
-          );
-        if (!opts.inventory) throw new UsageError('deploying every app needs --inventory, the operations repo’s');
-        if (opts.commit && !/^[0-9a-f]{40}$/.test(opts.commit))
-          throw new UsageError(`--commit ${opts.commit}: a full commit hash, 40 hex digits in lower case`);
-        const env = process.env;
-        const environment = environmentOf(env.GITHUB_EVENT_NAME ?? '', env.GITHUB_REF_NAME ?? '', opts.environment);
-        if (!environment)
-          throw new UsageError('no environment: pass --environment, or run on a push to main or develop');
-        const result = await deployEnvironment(ctx, {
-          environment,
-          inventory: resolve(opts.inventory),
-          prefix: imagePrefix(env),
-          commit: opts.commit,
-          retries: Number(opts.retries),
-          dir: resolve(opts.dir),
-        });
-        ctx.result(result, () => '');
-        if (!result.ok) process.exitCode = 1;
-        return;
-      }
-      if (host === undefined || app === undefined) throw new UsageError('give both the host and the app, or neither');
-      const misplaced = REPO_FLAGS.filter(([key]) => opts[key]).map(([, flag]) => flag);
-      if (misplaced.length > 0)
+      const ansible = afterDoubleDash(command, operands);
+      if (opts.commit && !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(opts.commit))
+        throw new UsageError(`--commit ${opts.commit}: a full commit hash, 40 or 64 hex digits in lower case`);
+      const env = process.env;
+      const declared = await readDeclaredEnvironments(ctx, resolve(opts.dir));
+      const refused = opts.environment ? environmentRefusal(declared, opts.environment) : undefined;
+      if (refused) throw new UsageError(`--environment ${opts.environment}: ${refused}`);
+      const environment = environmentOf(
+        declared,
+        env.GITHUB_EVENT_NAME ?? '',
+        env.GITHUB_REF_NAME ?? '',
+        opts.environment,
+      );
+      if (!environment)
         throw new UsageError(
-          `${misplaced.join(', ')} belongs to the form for a whole repo, which takes no host and app (--commit-sha is the commit the one app shows)`,
+          `no environment: pass --environment; ${declarationRefusal(declared) ?? `or run on a push to ${describeBranches(declared, 'or')}`}`,
         );
       const result = await deploy(ctx, {
-        host,
-        app,
-        image: opts.image,
-        commitSha: opts.commitSha,
-        retries: Number(opts.retries),
-        environment: opts.environment,
-        appDir: opts.appDir,
-        source: opts.source,
+        environment,
+        commit: opts.commit || undefined,
         dir: resolve(opts.dir),
+        ansible,
+        version,
       });
-      ctx.result(result, describeDeploy);
-      if (!result.healthy) process.exitCode = 1;
+      ctx.result(result, () => '');
+      if (!result.ok) process.exitCode = 1;
     });
+}
+
+/**
+ * The operands that came after `--`, which commander gives with those before
+ * it; an operand before it is a usage error, since the verb takes none.
+ */
+function afterDoubleDash(command: Command, operands: string[]): string[] {
+  let root = command;
+  while (root.parent) root = root.parent;
+  const raw = (root as unknown as { rawArgs: string[] }).rawArgs;
+  const at = raw.indexOf('--');
+  const after = at < 0 ? 0 : raw.length - at - 1;
+  const before = operands.slice(0, operands.length - after);
+  if (before.length > 0)
+    throw new UsageError(
+      `plx deploy takes no operand (${before.join(' ')}); arguments for ansible-playbook go after --`,
+    );
+  return operands.slice(operands.length - after);
 }

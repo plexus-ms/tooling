@@ -13,15 +13,15 @@
 #
 #   the runner       GitHub's Actions runner and the libraries it needs, run
 #                    as the user runner (1001), with sudo where the engine
-#                    allows it (a slot's no-new-privileges does not)
+#                    allows it (a slot's container, which ci-runner-slot
+#                    starts with no capability, does not)
 #   node, pnpm       node from the base; pnpm and yarn through corepack, at
 #                    the version a repo's packageManager names, downloaded
 #                    into ~/.cache/node/corepack
 #   mise             and, from mise.toml beside this file (mise's system
 #                    config), plx-ci at the Plexus version, the vault's CLI
-#                    for load-secrets-action and gh, which jobs installed
-#                    for themselves;
-#                    ci-mise-install beside it is a job's mise-action here
+#                    for plx-ci setup, and gh, which jobs installed for
+#                    themselves
 #   docker's client  with buildx, for an image build against a BuildKit
 #                    elsewhere; no daemon, since no job here needs one
 #   packages         git for actions/checkout, jq, unzip, zstd for the cache
@@ -127,7 +127,6 @@ RUN curl -fsSL -o /usr/local/bin/mise "https://github.com/jdx/mise/releases/down
  && echo "${MISE_SHA256}  /usr/local/bin/mise" | sha256sum -c - \
  && chmod 0755 /usr/local/bin/mise
 COPY mise.toml /etc/mise/config.toml
-COPY --chmod=0755 ci-mise-install /usr/local/bin/ci-mise-install
 RUN mise install --system && mise reshim --system && rm -rf /root/.cache /root/.local /root/.npm
 # The data directory's shims first, then the system's: either dispatches by
 # the config of the directory a command runs in. A job's checkout is under

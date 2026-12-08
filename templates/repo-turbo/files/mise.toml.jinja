@@ -38,8 +38,10 @@ hk = "latest"
 # The plx pins are written with each Plexus version, never by the update bot (§ 1 PLX-Updates);
 # allow_low_downloads only waives npm's young-package heuristics.
 "npm:@plexus-ms/cli" = { version = "{{ _plexus_version }}", allow_low_downloads = true }
-{%- if not publishes_packages %}
 "npm:@plexus-ms/cli-ci" = { version = "{{ _plexus_version }}", allow_low_downloads = true }
+{%- if not publishes_packages %}
+# What plx-ci image makes the image of a version with, in the registry, from the image of its build: no build, no layer moved.
+crane = "0.22"
 {%- endif %}
 {%- if postgres %}
 # The database of test and e2e: a real server from a binary, never a container or an emulation.
@@ -65,12 +67,6 @@ PLX_PLATFORM = "{% raw %}{{ os() }}-{{ arch() }}{% endraw %}"
 PLX_POSTGRES_MAJOR = "{{ postgres.split('.')[0] }}"
 {%- endif %}
 
-{% if not publishes_packages -%}
-[tasks.promote]
-description = "Promote staging to prod: fast-forward main to what is on develop (§ 3 PLX-Delivery); refused unless it is a fast-forward"
-run = 'git fetch -q origin && git push origin origin/develop:refs/heads/main'
-
-{% endif -%}
 [tasks.dev]
 {%- if publishes_packages %}
 description = "No-op: a package repo has no development environment to start; build builds its packages and test exercises them"
@@ -107,7 +103,7 @@ run = '''
 {{ scoped("check") }}
 mise run lint
 plx doctor
-./turbow shared run check ${dir:+--filter="{./$dir}..."}
+./turbow shared{% if publishes_packages %}+builds{% endif %} run check ${dir:+--filter="{./$dir}..."}
 '''
 
 [tasks.test]
@@ -117,7 +113,7 @@ description = "Run check, then every test that lives beside the code; no built a
 run = '''
 {{ scoped("test") }}
 mise run check ${usage_name:+"$usage_name"}
-./turbow shared run test ${dir:+--filter="{./$dir}..."}
+./turbow shared{% if publishes_packages %}+builds{% endif %} run test ${dir:+--filter="{./$dir}..."}
 '''
 
 [tasks.e2e]
@@ -139,13 +135,14 @@ usage = 'arg "[name]" hide=#true'
 # before it.
 run = 'pnpm exec changeset publish'
 {%- else %}
-description = "Publish what the repo ships: the publish script of each app or package, after its own build, never cached"
-{{ name_arg("publish") }}
-# Each project's own publish script puts its artifact in a registry; a project without one publishes nothing. Turbo
-# runs it after the build of the same project, and no other verb runs.
+description = "Publish what the repo ships: each project's publish script after its build, then every app's image; a name is accepted and ignored"
+usage = 'arg "[name]" hide=#true'
+# Turbo builds every project and runs the publish script of each that has one, never cached, and no other verb. Then
+# plx-ci image makes the image of every app from what its build left, here, outside any Turbo task, where the
+# environment holds every variable a build's hash reads. No name: an app outside a filter would be imaged unbuilt.
 run = '''
-{{ scoped("publish") }}
-./turbow trusted run publish ${dir:+--filter="{./$dir}"}
+./turbow trusted run publish
+plx-ci image
 '''
 {%- endif %}
 

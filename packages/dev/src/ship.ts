@@ -9,13 +9,12 @@
 //   bookkeeping left to write in a repo already tagged)
 //   → phase one: tooling's bookkeeping (galaxy versions, the Plexus-versioned
 //     packages' manifests, the runner image's tag, the plx and plx-ci pins of
-//     every `mise.toml` and the reusable-workflow refs of every `.yml` and
-//     `.yaml` outside `templates/`, the citable index read from the
+//     every `mise.toml` outside `templates/`, the citable index read from the
 //     compendium), commit, tag, push, GitHub release — which locks the tag and
 //     runs tooling's release workflow
 //   → wait until the packages are on npm at the Plexus version
-//   → phase two: the compendium's bookkeeping (the same pins and refs, the
-//     map's version and timestamp), commit, tag, push, release
+//   → phase two: the compendium's bookkeeping (the same pins, the map's
+//     version and timestamp), commit, tag, push, release
 //
 // and there it ends. Cutting a version and a repo taking it are separate events
 // (§ 3 PLX-Updates): ship looks for no consumer and opens no pull request; a
@@ -38,7 +37,10 @@
 // variable, and the build of `@plexus-ms/cli` writes it into the templates it
 // packs with the version of the package (templateVersion.ts of @plexus-ms/lib),
 // which this commit stamps, so cutting a version writes no file below
-// `templates/`.
+// `templates/`. Nor is any workflow ref: every workflow a template renders is
+// in full, and the one that mounts the sweep names the Plexus version through
+// that same variable, so cutting a version writes no workflow ref in any repo
+// (a repo taking the version moves the sweep's, take.ts of @plexus-ms/lib).
 //
 // The wait is what lets phase two pin the Plexus version: the compendium's
 // commit hook installs plx at that pin. Substance commits stay human; ship
@@ -70,10 +72,10 @@
 //   mise ship -- -y              # unattended: no prompt
 import { join } from 'node:path';
 import {
-  bumpWorkflowRefs,
   COMPENDIUM,
   type Context,
   checkRepo,
+  codeSpan,
   compareVersions,
   type FetchVersion,
   frontmatterField,
@@ -88,7 +90,6 @@ import {
   STANDARD_INDEX_FILE,
   type Summary,
   summarize,
-  WORKFLOW_REF,
   write,
 } from '@plexus-ms/lib';
 import {
@@ -193,7 +194,7 @@ async function preflightImmutable(ctx: Context, versioned: Versioned): Promise<v
  * the compendium under its hook, which runs plx at the new pin; a repo that
  * fails there stops the version halfway, after tooling and the templates are
  * released. Tooling's pre-push after its tag runs the same check. The
- * bookkeeping itself writes only frontmatter, pins, refs and the citable index,
+ * bookkeeping itself writes only frontmatter, pins and the citable index,
  * which no lint reads as a violation, so a repo that passes here passes there.
  */
 async function preflightRequirements(ctx: Context, versioned: Versioned): Promise<void> {
@@ -393,19 +394,6 @@ async function releaseNotes(ctx: Context, repo: VersionedRepo, next: string, ref
 }
 
 /**
- * A commit subject as a Markdown code span, so that nothing in it is live on
- * the forge: no `@scope/package` mention, no `#` heading or reference, no
- * emphasis or link. The fence is one backtick longer than the longest run in
- * the subject, padded with a space where the subject begins or ends with one.
- */
-export function codeSpan(text: string): string {
-  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
-  const fence = '`'.repeat(longest + 1);
-  const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : '';
-  return `${fence}${pad}${text}${pad}${fence}`;
-}
-
-/**
  * Between the phases: tooling's release workflow publishes the three
  * Plexus-versioned packages, and phase two pins them. Polled with the same
  * question an operator would ask (`npm view <name>@<version> version`); the dry
@@ -510,8 +498,6 @@ async function planBookkeeping(
     }
   }
   for (const r of repos) {
-    for (const f of await grep(r, WORKFLOW_REF, ['*.yml', '*.yaml', ':!templates']))
-      await edit(r, f, `workflow refs → @${next}`, (t) => bumpWorkflowRefs(t, next));
     for (const f of await grep(r, PLX_PIN, ['*.toml', ':!templates']))
       await edit(r, f, `plx pin → ${next}`, (t) => bumpPlxPin(t, next));
   }

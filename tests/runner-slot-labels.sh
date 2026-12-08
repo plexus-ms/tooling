@@ -4,8 +4,9 @@
 # ci-repo, `<host>-delivery-1` with ci-delivery, and nothing besides, whatever
 # else runner.env holds; a slot named for no kind registers nothing. Runs the
 # script itself, its paths moved into a directory of its own, with a
-# throwaway key for the App and curl replaced by a stub that answers as the
-# forge does and keeps the body of each registration.
+# throwaway key for the App, curl replaced by a stub that answers as the
+# forge does and keeps the body of each registration, systemctl by one that
+# reports a first start, and /proc/uptime by a file of the directory.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,11 +15,14 @@ dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 mkdir "$dir/etc" "$dir/run" "$dir/bin"
 sed -e "s|/etc/ci-runner/|$dir/etc/|g" -e "s|/run/ci-runner|$dir/run|g" -e 's/sleep [0-9]*/true/' \
-  -e "s|/usr/local/lib/ci-runner/forge|$dir/forge|" "$jit" >"$dir/ci-runner-jit"
+  -e "s|/usr/local/lib/ci-runner/forge|$dir/forge|" -e "s|/proc/uptime|$dir/uptime|" "$jit" >"$dir/ci-runner-jit"
 sed -e "s|/etc/ci-runner/|$dir/etc/|g" "$(dirname "$jit")/ci-runner-forge" >"$dir/forge"
 openssl genrsa -out "$dir/etc/app.pem" 2048 2>/dev/null
 printf 'APP_CLIENT_ID=client\n' >"$dir/etc/app.env"
 printf "SCOPE=org\nREPO=\nORG=acme\nGROUP='Default'\nHOST=runner-a\nEXTRA_LABELS=other\n" >"$dir/etc/runner.env"
+echo '100.00 200.00' >"$dir/uptime"
+printf '#!/usr/bin/env bash\necho 0\n' >"$dir/bin/systemctl"
+chmod +x "$dir/bin/systemctl"
 cat >"$dir/bin/curl" <<EOF
 #!/usr/bin/env bash
 body= url= write=

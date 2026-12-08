@@ -68,8 +68,17 @@
 # file a repo slot reads (turbo_cache). The role opens no port: the runner
 # polls the forge.
 #
-# A runner host sends no mail: the playbook mounts no mail relay, so a failed
-# unit, the housekeeping's disk alert among them, shows in the journal alone.
+# Where the playbook sets up the host's mail (plexus.host.mail), a unit that
+# fails is a mail, at most once a day per unit: a slot's container, BuildKit,
+# the housekeeping. Two units exist to fail, so that a mail says so, each with
+# a budget of its own: ci-runner-disk, hourly, on a disk fuller than
+# actions_runners_disk_alert_percent, and ci-runner-cannot-register@<slot>,
+# on a slot whose minting has failed at every attempt for
+# actions_runners_slot_alert_after, which says for how long. A slot fails at
+# every attempt that fails, and is started again; its own mail is held back
+# for a failed minting (files/ci-runner-mail-hold), so that one refusal of the
+# forge mails nobody. Without the host's mail every failure shows in the
+# journal alone.
 
 # Where the slots register: `org` at the organisation, in a runner group of
 # it, `repo` on one repository (they are then that repository's alone,
@@ -104,7 +113,7 @@ actions_runners_slots:
 # or builds it (below). A new pin reaches each slot when its current
 # container ends; `systemctl restart ci-runner@<slot>` takes it at once,
 # cutting off a job the slot is running.
-actions_runners_image: ghcr.io/plexus-ms/ci-runner:0.135.0
+actions_runners_image: ghcr.io/plexus-ms/ci-runner:0.140.1
 # Build the image on the host from the Dockerfile this role ships
 # (files/ci-runner) instead of pulling it, tagged actions_runners_image: a
 # trial of an unreleased role, or a tenant that wants no upstream registry
@@ -181,8 +190,8 @@ actions_runners_metadata_addresses: [169.254.169.254, "fe80::a9fe:a9fe"]
 # loopback by another, so that the jobs on the slots read their secrets here
 # and never count against the account's service-account limits, which a day
 # of CI exhausts on the smaller plans (§ 8 PLX-Delivery). The slots get the
-# server's address and token in their environment, and load-secrets-action
-# prefers them over the service account token the workflows set; the forge's
+# server's address and token in their environment, and plx-ci setup reads
+# with them and not with the service account token the workflows set; the forge's
 # runners keep the service account. Created once
 # per tenant in 1Password (Developer tools, Infrastructure Secrets
 # Management): a Connect server with access to the CI vault, its
@@ -193,7 +202,9 @@ actions_runners_metadata_addresses: [169.254.169.254, "fe80::a9fe:a9fe"]
 # Connect server's credentials serve several hosts at once is untried. With
 # it every slot of both kinds holds a token that reads whatever the Connect
 # server's vault holds: a repo slot, which runs a repo's own code, then reads
-# the deploy key too, which the CI vault holds for the delivery jobs.
+# the deploy key and the runtime secrets of the stacks too, which the CI vault
+# holds for the delivery jobs; a deploy on a slot resolves its pointers
+# through the server, so the CI vault is the vault they name.
 actions_runners_connect: false
 actions_runners_connect_credentials: ""
 actions_runners_connect_token: ""
@@ -208,9 +219,14 @@ actions_runners_connect_uid: 999
 actions_runners_connect_port: 8080
 
 # Housekeeping, hourly: the registry pair onto this week's buckets, the
-# pinned image pulled, stopped containers, unused images and volumes removed;
-# fails when the root file system is fuller than this afterwards.
+# pinned image pulled, stopped containers, unused images and volumes removed.
+# The disk check, hourly too, a unit of its own: fails when the root file
+# system is fuller than this, in percent.
 actions_runners_disk_alert_percent: 85
+
+# How long, in seconds, a slot's minting fails at every attempt before the
+# host mails about it; an attempt takes about 50 s with the wait after it.
+actions_runners_slot_alert_after: 300
 
 # The BuildKit service (§ 8 PLX-Delivery): one buildkitd on the host, the
 # systemd unit ci-buildkit, through which the publish step of a job builds
@@ -237,11 +253,11 @@ actions_runners_disk_alert_percent: 85
 #
 # Nothing removes the service from a host once this role ran there: a host
 # kept while its tenant switches to `github` keeps it running until someone
-# runs `systemctl disable --now ci-buildkit` and
-# deletes the unit, /etc/buildkit, /var/lib/buildkit and the binaries. The
-# bridge buildkit0, its route and its NAT rules (iptables chains CNI-*)
-# outlive a stop of the service until a reboot or `ip link delete
-# buildkit0` and the removal of those rules.
+# runs `systemctl disable --now ci-buildkit` and deletes the unit,
+# /etc/buildkit, /var/lib/buildkit, the binaries and the firewall's fragment
+# /etc/nftables.d/ci-buildkit.nft. The bridge buildkit0, its route and its
+# NAT rules (iptables chains CNI-*) outlive a stop of the service until a
+# reboot or `ip link delete buildkit0` and the removal of those rules.
 #
 # One service for every job of every repo the host serves is accepted as it
 # behaves, inside the one tenant the host serves (§ 1 PLX-Tenancy):
@@ -256,8 +272,11 @@ actions_runners_disk_alert_percent: 85
 #   buildkit0 (a route on the host, actions_runners_buildkit_subnet),
 #   with the internet through NAT and iptables, which Docker brings: a step
 #   reaches neither the host's loopback nor its traffic, and reaches the
-#   host itself only at the bridge's address, through the host firewall's
-#   input rules; steps of builds running at the same time share the bridge.
+#   host's other addresses only through the host firewall's input rules,
+#   which admit from the bridge DNS alone, so that a step resolves names
+#   with the host's nameservers, the overlay's resolver on the host's own
+#   overlay address among them (tasks/buildkit.yml); steps of builds
+#   running at the same time share the bridge.
 #   RUN --network=host is refused, since the network.host entitlement is
 #   not granted. The pulls and the push are the daemon's, on the host's
 #   network.

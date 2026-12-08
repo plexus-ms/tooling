@@ -1,6 +1,6 @@
 {
   "name": "@plexus-ms/cli-ci",
-  "version": "0.135.0",
+  "version": "0.140.1",
   "description": "plx-ci, the CI verbs of Plexus: the setup of a job and the publish of an app's image",
   "license": "GPL-3.0-or-later",
   "type": "module",
@@ -30,8 +30,7 @@
   },
   "dependencies": {
     "@plexus-ms/lib": "workspace:*",
-    "commander": "^15.1.0",
-    "yaml": "^2.9.1"
+    "commander": "^15.1.0"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",

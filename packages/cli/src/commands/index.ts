@@ -11,10 +11,11 @@ import type { Command } from 'commander';
 import { register as apply } from './apply.ts';
 import { register as changeset } from './changeset.ts';
 import { register as deploy } from './deploy.ts';
-import { register as deployTargets } from './deploy-targets.ts';
 import { register as doctor } from './doctor.ts';
 import { register as newSite } from './new.ts';
 import { register as overview } from './overview.ts';
+import { register as promote } from './promote.ts';
+import { register as release } from './release.ts';
 import { register as requirements } from './requirements.ts';
 import { register as umbrella } from './umbrella.ts';
 import { register as update } from './update.ts';
@@ -28,6 +29,7 @@ export const commands: ((program: Command) => void)[] = [
   umbrella,
   requirements,
   changeset,
-  deployTargets,
   deploy,
+  promote,
+  release,
 ];

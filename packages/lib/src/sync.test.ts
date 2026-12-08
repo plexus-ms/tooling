@@ -3,12 +3,16 @@
 // written into the root marker with the defaults. `apply`'s use of it is
 // tested through `apply` (apply.test.ts).
 import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { type Answers, readTree, render } from '@plexus-ms/cli-template';
 import { planSync, type Source } from './index.ts';
-import { resolvedAnswers } from './sync.ts';
-import { quietContext, repoWith, scratchDir, templatesAt, text } from './testing/siteRepo.ts';
+import { type RenderTemplates, resolvedAnswers, type Templates } from './sync.ts';
+import { templatesRoot } from './templatesRoot.ts';
+import { APP_COMPOSE, CURRENT, REUSED, templatesBefore } from './testing/before.ts';
+import { renderAt } from './testing/bundled.ts';
+import { git, quietContext, repoWith, scratchDir, templatesAt, text, write } from './testing/siteRepo.ts';
 
 const scratch = scratchDir('sync');
 after(scratch.remove);
@@ -55,9 +59,10 @@ test("planSync renders a side by that side's own render, the root first and its 
     { dir: 'apps/x', old: crate, new: crate },
     { dir: '.', old: basket, new: basket },
   ]);
+  // Every render is given the declaration of the environments, computed, here of none.
   assert.deepEqual(given, [
-    { names: ['basket'], answers: { fruit: 'apple' } },
-    { names: ['crate'], answers: { fruit: 'apple', count: 3 } },
+    { names: ['basket'], answers: { fruit: 'apple', declared_environments: [] } },
+    { names: ['crate'], answers: { fruit: 'apple', count: 3, declared_environments: [] } },
   ]);
   await plan.perform();
   assert.equal(text(repo, 'list.txt'), '3 apples\nfresh\n');
@@ -198,6 +203,139 @@ test('planSync names the paths a version drops that the user edited, which are k
   assert.deepEqual(plan.dropped, { '.': ['old.txt'] }, 'the edited file the version drops, not the text conflict');
 });
 
+/** A template whose next version starts to pin a tool, at the end of its tools. */
+const TOOLS = (tools: string) => ({
+  manifest: 'name: tools\n',
+  files: { 'mise.toml': `[tools]\nnode = "24"\nhk = "latest"\n${tools}\n[tasks.check]\nrun = "true"\n` },
+});
+
+test('planSync conflicts where the merge would leave a TOML file with a key that a repo already has twice', async () => {
+  const old = templatesAt(scratch.fresh('v1'), { tools: TOOLS('') });
+  const next = templatesAt(scratch.fresh('v2'), { tools: TOOLS('terraform = "1"\n') });
+  const repo = repoWith(scratch.fresh('repo'), {
+    'PLEXUS.md': marker('version: 0.1.0\ntemplates: [tools]\n'),
+    'mise.toml': '[tools]\nnode = "24"\nterraform = "1.9.0" # ours\nhk = "latest"\n\n[tasks.check]\nrun = "true"\n',
+  });
+  const tools: Source = { templates: ['tools'], answers: {} };
+  const plan = await planSync(quietContext(), repo, { old: { root: old }, new: { root: next } }, [
+    { dir: '.', old: tools, new: tools },
+  ]);
+  await plan.perform();
+  assert.deepEqual(plan.sites[0]?.report, [{ path: 'mise.toml', outcome: 'conflicted' }], text(repo, 'mise.toml'));
+  assert.equal(plan.conflicted, 1);
+  assert.equal(
+    text(repo, 'mise.toml'),
+    [
+      '[tools]',
+      'node = "24"',
+      'terraform = "1.9.0" # ours',
+      'hk = "latest"',
+      '<<<<<<< current',
+      '=======',
+      'terraform = "1"',
+      '>>>>>>> new render',
+      '',
+      '[tasks.check]',
+      'run = "true"',
+      '',
+    ].join('\n'),
+    "the template's line between markers, the repo's own where it was",
+  );
+});
+
+/** The templates below `root` rendered as a version's plx renders them, with the variables of this workspace's version. */
+const renderFrom =
+  (root: string, version = CURRENT): RenderTemplates =>
+  async (names, answers) => {
+    const result = renderAt(await Promise.all(names.map((n) => readTree(join(root, n)))), answers, version);
+    return {
+      rendered: { tree: result.tree, policies: result.files, answers: result.answers },
+      errors: result.errors.map((e) => e.message),
+    };
+  };
+
+test('planSync conflicts in mise.toml where repo-operations starts to pin terraform after 0.134.1 and the repo pins it already', async () => {
+  const into = scratch.fresh('before');
+  mkdirSync(into);
+  const before = templatesBefore(into, CURRENT, REUSED);
+  const answers = { tenant: 'acme', ci_strategy: 'on-prem' };
+  const old = await renderFrom(before)(['repo-operations'], answers);
+  assert.deepEqual(old.errors, []);
+  const files = Object.fromEntries(
+    [...(old.rendered?.tree ?? [])].map(([path, entry]) => [path, Buffer.from(entry.bytes).toString()]),
+  );
+  const ours = 'terraform = "1.9.8" # ours';
+  files['mise.toml'] = files['mise.toml']?.replace('node = "24"\n', `node = "24"\n${ours}\n`) ?? '';
+  assert.ok(files['mise.toml'].includes(ours));
+  files['PLEXUS.md'] = marker(
+    `version: ${CURRENT}\ntemplates: [repo-operations]\ntenant: acme\nci_strategy: on-prem\n`,
+  );
+  const repo = repoWith(scratch.fresh('repo'), files);
+  const site: Source = { templates: ['repo-operations'], answers };
+  const plan = await planSync(
+    quietContext(),
+    repo,
+    {
+      old: { root: before, render: renderFrom(before) },
+      new: { root: templatesRoot(), render: renderFrom(templatesRoot()) },
+    },
+    [{ dir: '.', old: site, new: site }],
+  );
+  await plan.perform();
+  const mise = text(repo, 'mise.toml');
+  assert.deepEqual(
+    plan.sites[0]?.report.filter((e) => e.path === 'mise.toml'),
+    [{ path: 'mise.toml', outcome: 'conflicted' }],
+    mise,
+  );
+  const [outside, between] = mise
+    .split(/^<<<<<<< current\n|^>>>>>>> new render\n/m)
+    .reduce<[string, string]>(([o, b], part, i) => (i % 2 === 0 ? [o + part, b] : [o, b + part]), ['', '']);
+  assert.deepEqual(outside.match(/^terraform = .*$/gm), [ours], "the repo's own pin, once, outside the markers");
+  assert.match(
+    between,
+    /^=======\n(?:.*\n)*terraform = /m,
+    "the template's pin between them, on the new render's side",
+  );
+});
+
+test('a repo that kept its own terraform line at the crossing after 0.134.1 takes the next version with mise.toml clean', async () => {
+  const into = scratch.fresh('before');
+  mkdirSync(into);
+  // The pins of 0.134.1 left as they were, so that the crossing moves them as a real one does.
+  const before = templatesBefore(into, REUSED, REUSED);
+  const answers = { tenant: 'acme', ci_strategy: 'on-prem' };
+  const old = await renderFrom(before)(['repo-operations'], answers);
+  const files = Object.fromEntries(
+    [...(old.rendered?.tree ?? [])].map(([path, entry]) => [path, Buffer.from(entry.bytes).toString()]),
+  );
+  const ours = 'terraform = "1.9.8" # ours';
+  files['mise.toml'] = files['mise.toml']?.replace('node = "24"\n', `node = "24"\n${ours}\n`) ?? '';
+  files['PLEXUS.md'] = marker(`version: ${REUSED}\ntemplates: [repo-operations]\ntenant: acme\nci_strategy: on-prem\n`);
+  const repo = repoWith(scratch.fresh('repo'), files);
+  const site: Source = { templates: ['repo-operations'], answers };
+  const cross = async (from: Templates, to: Templates) => {
+    const plan = await planSync(quietContext(), repo, { old: from, new: to }, [{ dir: '.', old: site, new: site }]);
+    await plan.perform();
+    return plan.sites[0]?.report.find((e) => e.path === 'mise.toml')?.outcome;
+  };
+  const here = { root: templatesRoot(), render: renderFrom(templatesRoot()) };
+  assert.equal(await cross({ root: before, render: renderFrom(before) }, here), 'conflicted');
+  // Resolved as a person who keeps the repo's own pin does: the new render's side, without the template's terraform.
+  const resolved = text(repo, 'mise.toml')
+    .replace(/^<<<<<<< current\n(?:.*\n)*?=======\n((?:.*\n)*?)>>>>>>> new render\n/gm, '$1')
+    .replace(/^terraform = (?!"1\.9\.8").*\n/m, '');
+  assert.deepEqual(resolved.match(/^terraform = .*$/gm), [ours]);
+  write(repo, { 'mise.toml': resolved });
+  git(repo, 'commit', '-qam', 'resolved');
+  const next = { root: templatesRoot(), render: renderFrom(templatesRoot(), '0.999.0') };
+  const outcome = await cross(here, next);
+  const mise = text(repo, 'mise.toml');
+  assert.equal(outcome, 'clean', mise);
+  assert.match(mise, /^"npm:@plexus-ms\/cli" = \{ version = "0\.999\.0"/m);
+  assert.deepEqual(mise.match(/^terraform = .*$/gm), [ours]);
+});
+
 test('planSync renders each side with the variables its templates carry, in this process', async () => {
   const stamped = {
     manifest: ['name: basket', 'questions:', '  fruit:', '    type: str', ''].join('\n'),
@@ -241,3 +379,42 @@ test('resolvedAnswers renders with the variables the templates carry, so that th
   const bare = templatesAt(scratch.fresh('bare'), { basket: stamped });
   assert.deepEqual(await resolvedAnswers(bare, basket), { fruit: 'apple' }, 'without them the render fails');
 });
+
+for (const [profile, migrates] of [
+  ['stateful', true],
+  ['stateless', false],
+] as const)
+  test(`an unedited ${profile} app of ${APP_COMPOSE}, which answered profile, keeps migrate and seed where it had them, and its marker is given migrates: ${migrates}`, async () => {
+    const into = scratch.fresh('before');
+    mkdirSync(into);
+    const before = templatesBefore(into, CURRENT, APP_COMPOSE);
+    const answers = { tenant: 'acme', name: 'web', profile };
+    const old = await renderFrom(before)(['app-nextjs'], answers);
+    assert.deepEqual(old.errors, []);
+    const files = Object.fromEntries(
+      [...(old.rendered?.tree ?? [])].map(([path, entry]) => [path, Buffer.from(entry.bytes).toString()]),
+    );
+    const scripts = JSON.parse(files['package.json'] ?? '{}').scripts;
+    assert.equal('migrate' in scripts, migrates, 'as the old template rendered them');
+    files['PLEXUS.md'] = marker(`templates: [app-nextjs]\nname: web\nprofile: ${profile}\n`);
+    const repo = repoWith(scratch.fresh('repo'), files);
+    const site: Source = { templates: ['app-nextjs'], answers: { name: 'web', profile } };
+    const plan = await planSync(
+      quietContext(),
+      repo,
+      {
+        old: { root: before, render: renderFrom(before) },
+        new: { root: templatesRoot(), render: renderFrom(templatesRoot()) },
+      },
+      [{ dir: '.', old: { ...site, answers }, new: site }],
+    );
+    await plan.perform();
+    const report = plan.sites[0]?.report ?? [];
+    assert.deepEqual(
+      report.filter((e) => e.outcome === 'conflicted'),
+      [],
+    );
+    const kept = JSON.parse(text(repo, 'package.json')).scripts;
+    for (const script of ['migrate', 'seed']) assert.equal(script in kept, migrates, script);
+    assert.match(text(repo, 'PLEXUS.md'), new RegExp(`\\nprofile: ${profile}\\nmigrates: ${migrates}\\n---\\n`));
+  });

@@ -1,6 +1,6 @@
 {
   "name": "@plexus-ms/lib",
-  "version": "0.135.0",
+  "version": "0.140.1",
   "description": "The Plexus verbs as a library: the plan-then-apply core behind plx, and the one parser of Plexus's own file shapes",
   "license": "GPL-3.0-or-later",
   "type": "module",
@@ -35,6 +35,7 @@
   "dependencies": {
     "@plexus-ms/cli-template": "workspace:*",
     "semver": "^7.8.6",
+    "smol-toml": "^1.9.1",
     "yaml": "^2.9.1"
   },
   "devDependencies": {

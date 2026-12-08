@@ -33,9 +33,33 @@ esac
 name="$HOST-$instance"
 out=/run/ci-runner/$instance.env
 
+# The row of failed attempts, $failing: the host's uptime in seconds as the
+# row's first attempt started, a clock no time step moves and that starts
+# again with /run at a boot. Each attempt starts the row where there is none,
+# so that an attempt systemd ends for its time counts too, and a minting that
+# succeeds ends it. A start of the slot that is not one of systemd's restarts
+# (NRestarts 0) begins a new row, since a stop between two attempts runs no
+# ExecStopPost and leaves the old one. After an attempt that failed the
+# slot's ExecStopPost starts ci-runner-cannot-register@<slot>, which mails
+# once the row is older than a few minutes; ci-runner-mail-hold keeps the
+# slot's own mail for a container that failed after it minted.
+failing=/run/ci-runner/$instance.failing
+mkdir -p /run/ci-runner
+if [ "$(systemctl show -P NRestarts "ci-runner@$instance.service")" = 0 ]; then
+  rm -f "$failing"
+fi
+if [ ! -e "$failing" ]; then
+  read -r up _ </proc/uptime
+  echo "${up%.*}" >"$failing"
+fi
+
 # A failure waits before it fails, so that a forge outage costs one attempt
 # per slot every half minute rather than every restart interval.
-trap 'echo "ci-runner-jit: minting the config of $name failed" >&2; sleep 30' ERR
+minting_failed() {
+  echo "ci-runner-jit: minting the config of $name failed" >&2
+  sleep 30
+}
+trap minting_failed ERR
 
 forge_login
 
@@ -92,4 +116,5 @@ done
 umask 077
 mkdir -p /run/ci-runner
 printf 'ACTIONS_RUNNER_INPUT_JITCONFIG=%s\n' "$jit" >"$out"
+rm -f "$failing"
 echo "$name: registered on $base with $labels"

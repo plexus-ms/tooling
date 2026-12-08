@@ -5,7 +5,7 @@
       "inputs": ["$TURBO_DEFAULT$", "../../templates/**"]
     },
     "test": {
-      "inputs": ["$TURBO_DEFAULT$", "../../templates/**"]
+      "inputs": ["$TURBO_DEFAULT$", "../../templates/**", "../../ansible/**"]
     }
   }
 }

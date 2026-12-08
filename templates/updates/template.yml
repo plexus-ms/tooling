@@ -2,10 +2,10 @@ name: updates
 
 # What PLX-Updates gives a repo, applied beside the repo's template: the workflow that runs plx update
 # and the update bot's configuration. Each file uses answers of other approaches, which a repo template
-# owns. ci_strategy is asked by both repo templates. What a repo publishes is asked by repo-turbo alone,
-# so where nothing owns it the defaults mean that the repo publishes no package and installs no private
-# one. Whether the repo is the operations repo is no answer: the files ask `_templates` for
-# repo-operations.
+# owns. ci_strategy is asked by both repo templates. What a repo publishes, and whether its workflows hand
+# their jobs the service account token, is asked by repo-turbo alone, so where nothing owns it the defaults
+# mean that the repo publishes no package, installs no private one and hands the token. Whether the repo is
+# the operations repo is no answer: the files ask `_templates` for repo-operations.
 reads:
   ci_strategy:
   ci_jobs_strategy:
@@ -13,6 +13,8 @@ reads:
     default: false
   private_packages_scope:
     default: ""
+  ci_service_account:
+    default: true
 
 questions:
   pr_reviewers:
@@ -25,6 +27,3 @@ questions:
     help: "How old, in days, the oldest Plexus version this repo has not taken must be before it takes a minor one (§ 3 PLX-Updates): a patch is taken at once, a major only when asked; 0 takes every version, and more than 30 is discouraged"
     default: 7
     validator: "{% if update_max_age < 0 %}A number of days, zero or more{% endif %}"
-# The workflow ends in a blank line beside repo-turbo and not beside repo-operations, as each repo
-# template wrote it before the files moved here, so that the move changed no line but the one naming
-# the template.

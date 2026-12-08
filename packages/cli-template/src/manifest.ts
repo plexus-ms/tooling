@@ -15,7 +15,7 @@
 // beside the manifest and not below `files/`, so that no file a template
 // renders can be it. A template without the file has no variables.
 //
-// The manifest is YAML, a map of five keys, of which only `name` is required:
+// The manifest is YAML, a map of six keys, of which only `name` is required:
 //
 //   name: fruit-basket            # lowercase letters, digits and hyphens, from a letter
 //   questions:                    # the answers this template owns, in the order they resolve
@@ -31,14 +31,17 @@
 //     colour:                     # required: an error when nothing supplies it
 //     size: {default: small}      # optional: the default when nothing supplies it
 //   policies:                     # by source path below files/, as written there
-//     "notes.md.jinja": born-once # merge (every path not listed) or born-once
+//     "notes.md.jinja": born-once # merge (every path not listed), born-once or birth-only
+//   each:                         # by source path below files/, as written there: the file
+//     "{{ _item }}.md.jinja": fruits # is rendered once per item of the list the variable holds
 //   birth:                        # commands for whoever creates a directory from the
 //     - [git, init]               # template, each an argument vector; never run here
 //
 // What a question's fields mean when its answer is resolved is questions.ts's.
 // The reader checks the shape: every key known, every value of its kind, every
-// policy naming a file below `files/`, no read of a question the template owns
-// itself. Names starting with `_` are left to the engine's own variables. Each
+// policy and every `each` naming a file below `files/`, every `each` a question
+// or read of the template's own or an engine variable, no read of a question the
+// template owns itself. Names starting with `_` are left to the engine's own variables. Each
 // problem is an error of the render naming `template.yml`, the template, and
 // the question or read where there is one; the reader reports all of them, and
 // a template with any is not rendered. Until its name is read, a template is
@@ -76,15 +79,19 @@ export const FILES = 'files/';
 /** Where a template's tree holds its variables. */
 export const VARIABLES = 'variables.json';
 
-const KEYS = ['name', 'questions', 'reads', 'policies', 'birth'];
+const KEYS = ['name', 'questions', 'reads', 'policies', 'each', 'birth'];
 const FIELDS = ['type', 'default', 'help', 'when', 'validator', 'choices'];
 const TYPES: readonly string[] = ['str', 'int', 'float', 'bool', 'yaml', 'json'] satisfies QuestionType[];
-const POLICIES: readonly string[] = ['merge', 'born-once'] satisfies Policy[];
+const POLICIES: readonly string[] = ['merge', 'born-once', 'birth-only'] satisfies Policy[];
 /** What a template is called: lowercase letters, digits and hyphens, from a letter. */
 export const TEMPLATE_NAME = /^[a-z][a-z0-9-]*$/;
 const VARIABLE = /^[A-Za-z][A-Za-z0-9_]*$/;
+/** The name of an engine variable: `_`, then a letter, then letters, digits and `_`. */
+const ENGINE_VARIABLE = /^_[A-Za-z][A-Za-z0-9_]*$/;
 /** The one variable the engine makes itself, the names of the templates rendered together. */
 export const TEMPLATES_VARIABLE = '_templates';
+/** The variable the engine binds to the item a file listed under `each` is rendered for. */
+export const ITEM_VARIABLE = '_item';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
@@ -118,10 +125,11 @@ export function readTemplate(tree: Tree, position: number, errors: RenderError[]
   const questions = readQuestions(data.questions, doc, problem);
   const reads = readReads(data.reads, questions, problem);
   const policies = readPolicies(data.policies, files, problem);
+  const each = readEach(data.each, files, [...questions, ...reads], problem);
   const birth = readBirth(data.birth, problem);
   const variables = readVariables(tree, problem);
   if (failed) return undefined;
-  return { manifest: { name: template, questions, reads, policies, birth }, files, variables };
+  return { manifest: { name: template, questions, reads, policies, each, birth }, files, variables };
 }
 
 /** The variables of the tree's `variables.json`, none where it has none; its problems go to `problem`. */
@@ -140,9 +148,9 @@ function readVariables(tree: Tree, problem: Problem): Record<string, unknown> {
     return {};
   }
   for (const name of Object.keys(data)) {
-    if (!name.startsWith('_') || name === TEMPLATES_VARIABLE)
+    if (!name.startsWith('_') || name === TEMPLATES_VARIABLE || name === ITEM_VARIABLE)
       problem(
-        name === TEMPLATES_VARIABLE
+        name === TEMPLATES_VARIABLE || name === ITEM_VARIABLE
           ? `${VARIABLES} names \`${name}\`, which is the engine's own`
           : `${VARIABLES} names \`${name}\`, and the names of variables start with \`_\``,
         undefined,
@@ -259,6 +267,26 @@ function readPolicies(value: unknown, files: Tree, problem: Problem): Map<string
     else policies.set(path, policy as Policy);
   }
   return policies;
+}
+
+function readEach(
+  value: unknown,
+  files: Tree,
+  scope: readonly { name: string }[],
+  problem: Problem,
+): Map<string, string> {
+  const each = new Map<string, string>();
+  for (const [path, name] of section(value, 'each', problem)) {
+    const entry = files.get(path);
+    if (entry === undefined || (entry.mode & MODE_TYPE) !== REGULAR)
+      problem(`each names ${path}, which is no file below ${FILES}`);
+    else if (typeof name !== 'string' || !(VARIABLE.test(name) || ENGINE_VARIABLE.test(name)))
+      problem(`each names ${path} by ${String(name)}, which is no variable name`);
+    else if (!name.startsWith('_') && !scope.some((s) => s.name === name))
+      problem(`each names ${name} for ${path}, which the template neither asks nor reads`);
+    else each.set(path, name);
+  }
+  return each;
 }
 
 function readBirth(value: unknown, problem: Problem): string[][] {

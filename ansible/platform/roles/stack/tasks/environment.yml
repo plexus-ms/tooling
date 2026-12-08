@@ -1,0 +1,137 @@
+---
+# Steps 1 and 2 of the playbook's header, where the playbook runs: the
+# variables, the environment's file, its secrets, and the one host it names,
+# added to the group stack_host with what the deploy there reads.
+- name: Read the environment
+  block:
+    # The run is whole and its one host the file's: a --limit or a tag would
+    # leave out the deploy, or the line that says how it ended.
+    - name: Check the arguments
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is not defined
+          - ansible_run_tags | list == ['all']
+          - ansible_skip_tags | length == 0
+        fail_msg: the stack playbook takes no --limit, --tags or --skip-tags; it deploys the environment's file whole
+        quiet: true
+
+    - name: Check the variables
+      ansible.builtin.assert:
+        that:
+          - stack_name | default('') is match('^[a-z0-9][a-z0-9_-]*$')
+          - stack_environment_file | default('') | basename is match('^[a-z]+\.yaml$')
+          - stack_compose_file | default('') | length > 0
+        fail_msg: >-
+          the stack playbook deploys one environment of a stack: a stack_name of lowercase letters, digits, - and _,
+          a stack_environment_file named after the environment, <lowercase letters>.yaml, and a stack_compose_file
+        quiet: true
+
+    - name: Name the environment's project after the stack and the file
+      ansible.builtin.set_fact:
+        stack_project: "{{ stack_name }}-{{ stack_environment_file | basename | regex_replace('\\.yaml$', '') }}"
+
+    - name: Read the environment's file
+      ansible.builtin.set_fact:
+        stack_file: "{{ lookup('ansible.builtin.file', stack_environment_file) | from_yaml }}"
+
+    # What the playbook needs to write the files faithfully; plx doctor checks
+    # the file whole (packages/lib/src/environments.ts). The forms are the
+    # role's vars.
+    - name: Check the environment's file
+      vars:
+        file: "{{ stack_file if stack_file is mapping else {} }}"
+        env: "{{ file.env | default({}, true) }}"
+        secrets: "{{ file.secrets | default({}, true) }}"
+        names: "{{ (env.keys() | list) + (secrets.keys() | list) if env is mapping and secrets is mapping else [] }}"
+      ansible.builtin.assert:
+        that:
+          - stack_file is mapping
+          - file.keys() | difference(['host', 'hostname', 'env', 'secrets']) | length == 0
+          - file.host | default('') is string
+          - file.host | default('') is match(stack_host_form)
+          - file.hostname is not defined or (file.hostname is string and file.hostname | lower is match(stack_hostname_form))
+          - env is mapping and env.values() | select('string') | list | length == env | length
+          - secrets is mapping and secrets.values() | select('string') | select('match', 'op://') | list | length == secrets | length
+          - names | reject('match', '^[A-Za-z_][A-Za-z0-9_]*$') | list | length == 0
+          - names | length == names | unique | length
+          # Of the names PLATFORM_VARIABLES lists (packages/lib/src/environments.ts), the two this playbook writes.
+          - names | intersect(['COMPOSE_PROJECT_NAME', 'PLEXUS_LOOPBACK_PORT']) | length == 0
+        fail_msg: >-
+          {{ stack_environment_file }} is not an environment the playbook can write: a map of host, an SSH destination
+          [user@]address[:port], hostname, a DNS name, env, names to strings, and secrets, names to op:// pointers, no
+          name in both and none the playbook writes itself; plx doctor says what is wrong
+        quiet: true
+
+    # Each pointer resolved where the playbook runs, by the vault's CLI and the
+    # session or token it finds there; the value as the vault holds it, a
+    # trailing newline included. Read in a dry run too, to tell whether
+    # .env.secret would change. Each read is given stack_secret_timeout seconds
+    # by the Python that runs Ansible, which kills op where it does not answer
+    # and exits 124.
+    - name: Resolve the secrets
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - |
+            import subprocess, sys
+            try:
+                sys.exit(subprocess.run(['op', 'read', '--no-newline', sys.argv[2]], timeout=float(sys.argv[1])).returncode)
+            except subprocess.TimeoutExpired:
+                sys.exit(124)
+            except FileNotFoundError:
+                sys.exit('op, the vault\'s CLI, is not on the PATH')
+          - "{{ stack_secret_timeout }}"
+          - "{{ item.value }}"
+        strip_empty_ends: false
+      loop: "{{ stack_file.secrets | default({}, true) | dict2items }}"
+      register: stack_reads
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      no_log: true
+
+    # A value that is empty in the vault is refused: it is never a secret, and
+    # mostly a field that was never filled. The line names the pointer, never
+    # a value.
+    - name: Check that every secret was read
+      when: (stack_failed_reads + stack_empty_reads) | length > 0
+      vars:
+        stack_failed_reads: "{{ stack_reads.results | default([]) | rejectattr('rc', 'equalto', 0) | list }}"
+        stack_empty_reads: "{{ stack_reads.results | default([]) | selectattr('rc', 'equalto', 0) | selectattr('stdout', 'equalto', '') | list }}"
+        stack_failed: "{{ (stack_failed_reads + stack_empty_reads) | first }}"
+      ansible.builtin.fail:
+        msg: >-
+          the secret {{ stack_failed.item.key }} ({{ stack_failed.item.value }})
+          {{ 'is empty in the vault' if stack_failed.rc == 0
+             else ('could not be read: op read did not answer within ' ~ stack_secret_timeout ~ ' seconds, mostly because it waits'
+                   ~ ' for an unlock nobody answers: a locked app or an expired session where it runs') if stack_failed.rc == 124
+             else ('could not be read: ' ~ (stack_failed.stderr | default('', true) or stack_failed.msg | default('no message')).splitlines() | last) }}
+
+    - name: Add the environment's host
+      vars:
+        target: "{{ stack_file.host | regex_search(stack_host_form, '\\1', '\\2', '\\3', '\\4', '\\5', '\\6') }}"
+      ansible.builtin.add_host:
+        name: "{{ target[1] or target[3] or target[5] }}"
+        groups: [stack_host]
+        ansible_host: "{{ target[1] or target[3] or target[5] }}"
+        ansible_user: "{{ target[0] or plexus_deploy_user }}"
+        ansible_port: "{{ target[2] or target[4] or 22 }}"
+        stack_project: "{{ stack_project }}"
+        stack_hostname: "{{ stack_file.hostname | default('') | lower }}"
+        stack_env: "{{ stack_file.env | default({}, true) }}"
+        stack_secrets: >-
+          {{ dict(stack_reads.results | default([]) | map(attribute='item.key')
+                  | zip(stack_reads.results | default([]) | map(attribute='stdout'))) }}
+      no_log: true
+      changed_when: false
+
+  rescue:
+    - name: Note why the environment was not read
+      ansible.builtin.set_fact:
+        stack_outcome: >-
+          failed: '{{ ansible_failed_task.name }}' failed:
+          {{ (ansible_failed_result.msg | default('no message') | string).splitlines() | first | default('') }}
+
+    - name: Say why
+      ansible.builtin.include_tasks: result.yml

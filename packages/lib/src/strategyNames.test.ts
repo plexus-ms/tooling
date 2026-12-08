@@ -1,7 +1,6 @@
 // `on-prem` and `hybrid`, the old names of `byom` that both repo templates
 // accept for one more version, so that `plx update` takes a marker answering
-// them to this version: a marker that answers one renders what `byom` renders,
-// and an operations repo asks no housekeeping or alerts_email.
+// them to this version: a marker that answers one renders what `byom` renders.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Answers, RenderResult } from '@plexus-ms/cli-template';
@@ -37,7 +36,7 @@ test('a marker answering on-prem or hybrid renders every file exactly as byom do
     }
 });
 
-test('repo-turbo asks no alerts_email', async () => {
+test('repo-turbo asks no alerts_email any more', async () => {
   const result = await renderBundled(['repo-turbo'], { tenant: 'acme', ci_strategy: 'hybrid', alerts_email: 'a@b.c' });
   assert.deepEqual(result.errors, []);
   assert.ok(result.unused.includes('alerts_email'), `${result.unused}`);
@@ -46,7 +45,7 @@ test('repo-turbo asks no alerts_email', async () => {
 
 const operations = (answers: Answers = {}) => renderBundled(['repo-operations'], { tenant: 'acme', ...answers });
 
-test('an operations repo asks neither housekeeping nor alerts_email, mounts no workflow for them and pins no plx-ci', async () => {
+test('an operations repo asks neither housekeeping nor alerts_email and mounts no workflow for them', async () => {
   for (const ci_strategy of ['github', 'byom', 'on-prem', 'hybrid']) {
     const result = await operations({ ci_strategy, housekeeping: true, alerts_email: 'ops@acme.example' });
     assert.deepEqual(result.errors, [], ci_strategy);
@@ -55,7 +54,13 @@ test('an operations repo asks neither housekeeping nor alerts_email, mounts no w
       assert.ok(!(key in result.answers), `${ci_strategy} ${key}`);
     }
     assert.ok(!result.files.has('.github/workflows/housekeeping.yml'), ci_strategy);
-    assert.ok(!textOf(result, 'mise.toml').includes('cli-ci'), ci_strategy);
+  }
+});
+
+test('an operations repo pins plx-ci beside plx, whatever it answers for the strategy', async () => {
+  for (const ci_strategy of ['github', 'byom', 'on-prem', 'hybrid']) {
+    const mise = textOf(await operations({ ci_strategy }), 'mise.toml');
+    assert.ok(mise.includes('"npm:@plexus-ms/cli-ci"'), ci_strategy);
   }
 });
 

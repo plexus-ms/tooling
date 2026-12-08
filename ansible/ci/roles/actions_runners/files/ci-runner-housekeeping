@@ -1,12 +1,13 @@
 #!/bin/sh
 # Hourly housekeeping of a CI runner host. Managed by Ansible
 # (actions_runners); IMAGE, PULL (false for an image built on the host),
-# REGISTRY (true | false), REGISTRY_IMAGE and DISK_ALERT_PERCENT come from
-# the unit's environment. Hand-runnable as root:
+# REGISTRY (true | false) and REGISTRY_IMAGE come from the unit's
+# environment. How full the disk is, ci-runner-disk says, a unit of its own.
+# Hand-runnable as root:
 #   IMAGE=ghcr.io/plexus-ms/ci-runner:<version> PULL=true REGISTRY=true \
-#   REGISTRY_IMAGE=registry:2 DISK_ALERT_PERCENT=85 ci-runner-housekeeping
+#   REGISTRY_IMAGE=registry:2 ci-runner-housekeeping
 set -eu
-: "${IMAGE:?}" "${PULL:?}" "${REGISTRY:?}" "${REGISTRY_IMAGE:?}" "${DISK_ALERT_PERCENT:?}"
+: "${IMAGE:?}" "${PULL:?}" "${REGISTRY:?}" "${REGISTRY_IMAGE:?}"
 
 # The registry pair onto this week's buckets, first: a failure here is the
 # one that costs every run of the week a cold cache.
@@ -31,10 +32,3 @@ done
 # The BuildKit service (ci-buildkit) keeps its cache in /var/lib/buildkit,
 # outside this daemon, and bounds it by its own garbage collection; nothing
 # here touches it, since a build may be using it.
-
-used=$(df --output=pcent / | tail -1 | tr -dc '0-9')
-echo "root file system ${used}% used"
-if [ "$used" -gt "$DISK_ALERT_PERCENT" ]; then
-  echo "above ${DISK_ALERT_PERCENT}%: look at /var/cache/ci-runner (the repo slots' caches: the pnpm store, mise, corepack, Playwright), docker system df, and du -sh /var/lib/buildkit against maxUsedSpace in /etc/buildkit/buildkitd.toml" >&2
-  exit 1
-fi

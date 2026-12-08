@@ -50,6 +50,7 @@ import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { render, Tree } from '@plexus-ms/cli-template';
 import { readTemplate } from './bundled.ts';
+import { templateAnswers } from './declaredEnvironments.ts';
 import { engine } from './engine.ts';
 import { MARKER_FILE } from './marker.ts';
 import { type MarkerSite, siteAnswers } from './sites.ts';
@@ -139,8 +140,9 @@ function judge(
     const root = dir === '.';
     const mine = [...new Set(listed(site))];
     if (!config || (root ? everywhere.length === 0 : mine.length === 0)) continue;
-    const given = answersOf(sites, dir, rootAnswers);
-    if (!given) continue;
+    const marked = answersOf(sites, dir, rootAnswers);
+    if (!marked) continue;
+    const given = templateAnswers(marked);
     const own = mine.length > 0 ? bundled.render(trees(mine), given) : undefined;
     for (const { question, template, message } of own?.errors ?? []) {
       if (question === undefined) continue;
