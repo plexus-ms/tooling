@@ -45,12 +45,11 @@ test('a package repo has changesets instead of apps and the commit workflows', a
   assert.deepEqual(pathsOf(result), [...COMMON, '.changeset/config.json', '.github/workflows/on_push.yml'].sort());
 });
 
-test('no repo, in any shape, holds a housekeeping workflow or anything of the registry pair and its question', async () => {
+test('no repo, in any shape, holds anything of the registry pair and its question', async () => {
   for (const ci_strategy of ['github', 'byom'])
     for (const publishes_packages of [false, true]) {
       const result = await render({ ci_strategy, publishes_packages });
       const shape = `${ci_strategy} ${publishes_packages}`;
-      assert.ok(!result.files.has('.github/workflows/housekeeping.yml'), shape);
       for (const path of pathsOf(result))
         assert.doesNotMatch(
           textOf(result, path),

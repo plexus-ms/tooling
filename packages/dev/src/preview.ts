@@ -14,7 +14,7 @@
 // and copied with the version being cut as the build of plx writes it into
 // the templates it packs, rendered by this build's engine and merged, so the
 // conflicts show before a tag exists. The run is a dry run: nothing is written
-// to the clone but the sweep's workflow ref, and nothing is committed to an origin,
+// to the clone, and nothing is committed to an origin,
 // pushed or opened. The templates are read as the working tree holds them and
 // rendered at the version being cut, as a repo that takes it will have them
 // (templateVersion.ts of @plexus-ms/lib), and the lockfile refresh is not

@@ -501,14 +501,8 @@ function fixture(name: string, kind: 'engine' | 'uncrossed' = 'engine'): void {
     put(join(tplat, 'mise.toml'), miseToml('0.1.0'));
   }
   put(join(tplat, '.github/workflows/apps.yml'), `jobs:\n  apps:\n    uses: ${TOOLING_REF}deploy.yml@0.1.0\n`);
-  put(
-    join(tplat, '.github/workflows/housekeeping.yml'),
-    `jobs:\n  housekeeping:\n    uses: ${TOOLING_REF}_housekeeping.yml@0.1.0\n`,
-  );
-  put(
-    join(tplat, '.github/workflows/sweep.yaml'),
-    `jobs:\n  sweep:\n    uses: ${TOOLING_REF}_housekeeping.yml@0.1.0\n`,
-  );
+  put(join(tplat, '.github/workflows/nightly.yml'), `jobs:\n  nightly:\n    uses: ${TOOLING_REF}_nightly.yml@0.1.0\n`);
+  put(join(tplat, '.github/workflows/weekly.yaml'), `jobs:\n  weekly:\n    uses: ${TOOLING_REF}_nightly.yml@0.1.0\n`);
   put(join(tplat, 'template-owned.txt'), 'generated\n');
   commit(tplat, 'initial');
   withOrigin(tplat, 'acme-platform');
@@ -852,13 +846,13 @@ test('update --recursive: every repo under the directory takes the version in a 
   assert.match(ci, /pipeline\.yml@0\.1\.0/);
   assert.match(onVersion('acme-platform', '0.2.0', '.github/workflows/apps.yml'), /deploy\.yml@0\.1\.0/);
   assert.match(
-    onVersion('acme-platform', '0.2.0', '.github/workflows/housekeeping.yml'),
-    /_housekeeping\.yml@0\.1\.0/,
+    onVersion('acme-platform', '0.2.0', '.github/workflows/nightly.yml'),
+    /_nightly\.yml@0\.1\.0/,
     'a ref a repo wrote by hand stays, whatever workflow it names',
   );
   assert.match(
-    onVersion('acme-platform', '0.2.0', '.github/workflows/sweep.yaml'),
-    /_housekeeping\.yml@0\.1\.0/,
+    onVersion('acme-platform', '0.2.0', '.github/workflows/weekly.yaml'),
+    /_nightly\.yml@0\.1\.0/,
     'in a file ending .yaml as in one ending .yml',
   );
   assert.equal(git(remote('acme-web'), 'log', '-1', '--format=%s', 'plexus/0.2.0'), 'chore: Plexus 0.2.0');
