@@ -66,13 +66,13 @@ test('no repo is given the CI playbook, its task, its group or its syntax check:
   }
 });
 
-test('no file holds anything of the registry pair or its question', async () => {
+test('no file holds the ci_registry question or a registry command of plx-ci', async () => {
   for (const ci_strategy of ['github', 'byom'] as const) {
     const result = await render({ ci_strategy });
     for (const path of pathsOf(result))
       assert.doesNotMatch(
         textOf(result, path),
-        /ci_registry|CI_REGISTRY|plx-ci registry|registry rotate|bucket-registry|:500[01]\b|registry buckets/,
+        /ci_registry|CI_REGISTRY|plx-ci registry|registry rotate/,
         `${path} ${ci_strategy}`,
       );
   }

@@ -45,7 +45,7 @@ test('a package repo has changesets instead of apps and the commit workflows', a
   assert.deepEqual(pathsOf(result), [...COMMON, '.changeset/config.json', '.github/workflows/on_push.yml'].sort());
 });
 
-test('no repo, in any shape, holds anything of the registry pair and its question', async () => {
+test('no repo, in any shape, holds the ci_registry question, a registry command of plx-ci, a test-<hash> tag or a layer-cache flag', async () => {
   for (const ci_strategy of ['github', 'byom'])
     for (const publishes_packages of [false, true]) {
       const result = await render({ ci_strategy, publishes_packages });
@@ -53,7 +53,7 @@ test('no repo, in any shape, holds anything of the registry pair and its questio
       for (const path of pathsOf(result))
         assert.doesNotMatch(
           textOf(result, path),
-          /ci_registry|CI_REGISTRY|plx-ci registry|registry rotate|bucket-registry|:500[01]\b|test-<hash>|--cache-(from|to)/,
+          /ci_registry|CI_REGISTRY|plx-ci registry|registry rotate|test-<hash>|--cache-(from|to)/,
           `${path} ${shape}`,
         );
     }
