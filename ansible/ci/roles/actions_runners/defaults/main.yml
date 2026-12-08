@@ -172,9 +172,10 @@ actions_runners_metadata_addresses: [169.254.169.254, "fe80::a9fe:a9fe"]
 # loopback by another, so that the jobs on the slots read their secrets here
 # and never count against the account's service-account limits, which a day
 # of CI exhausts on the smaller plans (§ 8 PLX-Delivery). The slots get the
-# server's address and token in their environment, and load-secrets-action
-# prefers them over the service account token the workflows set; the forge's
-# runners keep the service account. Created once
+# server's address and token in their environment, and `plx-ci setup` and
+# the stack playbook that `plx deploy` runs read with them and not with the
+# service account token the workflows set; the forge's runners keep the
+# service account. Created once
 # per tenant in 1Password (Developer tools, Infrastructure Secrets
 # Management): a Connect server with access to the CI vault, its
 # 1password-credentials.json, and an access token for that vault, both kept

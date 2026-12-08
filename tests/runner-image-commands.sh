@@ -10,12 +10,11 @@
 #   base          the FROM image, node's slim Debian: node with npm, npx and
 #                 corepack, and Debian's essential packages
 #
-# It holds the steps of the reusable workflow (.github/workflows/_housekeeping.yml)
-# that run off the forge's runners, the image's ci-mise-install, the JS
-# actions those steps use (git for actions/checkout and changesets/action, op
-# for 1password/load-secrets-action), and
-# what plx-ci and plx spawn there: plx-ci's setup, image and hybrid, and
-# plx's deploy, changeset and update.
+# It holds the commands that a job on a self-hosted runner runs: the JS
+# actions the rendered workflows use (git for actions/checkout) and what plx-ci
+# and plx spawn there: plx-ci's setup and image, and plx's deploy, changeset
+# and update. It holds also `jq`, which the image carries for the tasks of a
+# consumer's own jobs and which no step of this repo runs.
 #
 #   ./tests/runner-image-commands.sh         every source is named in the Dockerfile's or mise.toml's text
 #   ./tests/runner-image-commands.sh IMAGE   every command is on the PATH of a container of IMAGE
@@ -41,13 +40,11 @@ jq                 apt jq
 curl               apt curl
 openssl            apt openssl
 mise               file /usr/local/bin/mise
-ci-mise-install    file /usr/local/bin/ci-mise-install
 docker             file docker/docker
 pnpm               file corepack enable
 plx-ci             mise npm:@plexus-ms/cli-ci
 op                 mise aqua:1password/cli
 gh                 mise gh
-exo                mise github:exoscale/cli
 node               base
 npm                base
 npx                base
@@ -57,8 +54,6 @@ sh                 base
 awk                base
 sed                base
 tr                 base
-tac                base
-od                 base
 wc                 base
 tee                base
 mktemp             base

@@ -550,7 +550,7 @@ export function pullBody(p: PullState): string {
         ]
       : []),
     ...(removed.length > 0 ? [`${REMOVED(p.version)}:\n${removed.join('\n')}`] : []),
-    `Plexus ${p.version} (§ 1.5 PLX): the templates at ${p.sites.map(site).join(', ')}, the version in the root marker, the lockfile where manifests moved, and the sweep’s workflow ref where a workflow of the repo’s own calls it.`,
+    `Plexus ${p.version} (§ 1.5 PLX): the templates at ${p.sites.map(site).join(', ')}, the version in the root marker, and the lockfile where manifests moved.`,
     p.note,
   ].join('\n\n');
 }

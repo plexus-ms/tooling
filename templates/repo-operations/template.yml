@@ -110,19 +110,6 @@ questions:
       {% if ci_state_bucket and (ci_state_key == '' or '"' in ci_state_key or '${' in ci_state_key or '%{' in
       ci_state_key or '\\' in ci_state_key) %}A key without quote, backslash, dollar-brace or percent-brace, not empty{% endif %}
 
-  # Stays for the transition of the consumers that have not migrated; the issues labelled Contraction track its
-  # removal.
-  housekeeping:
-    type: bool
-    help: "Does the operations repo mount the daily sweep of the throwaway instances that the pipelines of an earlier version launched (§ 8 PLX-Delivery)? For a tenant in transition, off by default; a repo that answered hybrid is taken to have it on"
-    default: "{{ ci_strategy == 'hybrid' }}"
-
-  alerts_email:
-    type: str
-    help: "The address the daily sweep mails when it removes an instance or a kept one is still there (empty: no mail); a fact, so an answer here and never a vault item"
-    default: ""
-    when: "{{ housekeeping }}"
-
 # The environments the root marker declares, as plx computes them for every render: the branches the workflows run
 # on, and one promotion workflow for each that promotes itself. The plx of an earlier version, which renders this one
 # when a repo takes it, hands the answers alone, and it renders as for a repo that declares none. And whether the

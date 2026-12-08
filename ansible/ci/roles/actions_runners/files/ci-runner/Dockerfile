@@ -19,21 +19,22 @@
 #                    the version a repo's packageManager names, downloaded
 #                    into ~/.cache/node/corepack
 #   mise             and, from mise.toml beside this file (mise's system
-#                    config), plx-ci at the Plexus version, the vault's CLI,
-#                    gh and exo, tools jobs installed for themselves;
-#                    ci-mise-install beside it is a job's mise-action here
+#                    config), plx-ci at the Plexus version, the vault's CLI
+#                    for plx-ci setup, and gh, which jobs installed for
+#                    themselves
 #   docker's client  with buildx, for an image build against a BuildKit
 #                    elsewhere; no daemon, since no job here needs one
-#   packages         git for actions/checkout, jq, unzip, zstd for the cache
-#                    actions, xz and bzip2 for archives mise unpacks,
-#                    libatomic1 for a node 26 mise installs, openssl, by
-#                    which Prisma picks its engine at build time,
+#   packages         git for actions/checkout, jq for a consumer's own
+#                    tasks, unzip, zstd for the cache actions, xz and
+#                    bzip2 for archives mise unpacks, libatomic1 for a
+#                    node 26 mise installs, openssl, by which Prisma picks
+#                    its engine at build time,
 #                    openssh-client for the deploy's ssh-agent, ssh-add and
 #                    ssh, and the libraries a Chromium needs, as Playwright
 #                    lists them
 #
-# tests/runner-image-commands.sh lists every command a job's step runs here,
-# each with the package or step of this file that brings it.
+# tests/runner-image-commands.sh lists every command a job's step runs here, and
+# jq, each with the package or step of this file that brings it.
 #
 # A repo's own pin of a tool wins once the job has run `mise install`: mise.toml
 # here is the lowest of mise's configs, its tools sit in mise's system
@@ -127,7 +128,6 @@ RUN curl -fsSL -o /usr/local/bin/mise "https://github.com/jdx/mise/releases/down
  && echo "${MISE_SHA256}  /usr/local/bin/mise" | sha256sum -c - \
  && chmod 0755 /usr/local/bin/mise
 COPY mise.toml /etc/mise/config.toml
-COPY --chmod=0755 ci-mise-install /usr/local/bin/ci-mise-install
 RUN mise install --system && mise reshim --system && rm -rf /root/.cache /root/.local /root/.npm
 # The data directory's shims first, then the system's: either dispatches by
 # the config of the directory a command runs in. A job's checkout is under

@@ -1,10 +1,8 @@
 // The pipeline of a repo from repo-turbo as its workflows run it (§§ 1 and 2
 // PLX-Delivery): an app repo's three workflows, rendered in full, each with the
 // job repo, the repo's verbs in one checkout, and on a push to an environment
-// branch the job deploy after it; the one reusable workflow of this repo left,
-// the housekeeping's, which an operations repo's workflow calls; and this
-// repo's own test.yml, in full. No machine here
-// runs a workflow: actionlint checks every rendered workflow, and
+// branch the job deploy after it; and this repo's own test.yml, in full. No
+// machine here runs a workflow: actionlint checks every rendered workflow, and
 // newborns/pipeline.test.ts runs a newborn app repo through the steps of its
 // job repo as its on_push.yml lists them.
 import assert from 'node:assert/strict';
@@ -51,18 +49,6 @@ interface Workflow {
   env?: Record<string, string>;
   jobs: Record<string, Job>;
 }
-interface Declared {
-  required?: boolean;
-  default?: unknown;
-  description?: string;
-}
-interface Reusable {
-  on: { workflow_call: { inputs?: Record<string, Declared>; secrets?: Record<string, Declared> } };
-  jobs: Record<string, Job>;
-}
-
-/** A reusable workflow of this repo, parsed. */
-const reusable = (name: string): Reusable => parse(readFileSync(join(WORKFLOWS, name), 'utf8'));
 
 /** The three workflows of an app repo. */
 const APP = ['on_commit', 'on_pr', 'on_push'] as const;
@@ -667,16 +653,14 @@ function renderedWorkflows(): { path: string; text: string }[] {
 test('every action a template renders is pinned to a commit, its version in a comment', () => {
   for (const { path, text } of renderedWorkflows())
     for (const [, uses = ''] of text.matchAll(/^\s*(?:- )?uses: (.*)$/gm)) {
-      if (uses.startsWith('plexus-ms/tooling/.github/workflows/')) continue;
       assert.match(uses, /^[\w.-]+\/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, `${path}: ${uses}`);
     }
 });
 
-/** A size or a strategy that is gone, the first a text names; the sweep's own command aside. */
-const sized = (text: string) =>
-  /ci-small|ci-medium|ci-large|on-prem|hybrid/.exec(text.replaceAll('hybrid sweep-instances', ''))?.[0];
+/** A size or a strategy name that is gone, the first a text names. */
+const sized = (text: string) => /ci-small|ci-medium|ci-large|on-prem|hybrid/.exec(text)?.[0];
 
-test('no workflow of this repo and none a template renders names a size, on-prem or hybrid, the sweep’s own command aside', () => {
+test('no workflow of this repo and none a template renders names a size, on-prem or hybrid', () => {
   for (const name of readdirSync(WORKFLOWS))
     assert.equal(sized(readFileSync(join(WORKFLOWS, name), 'utf8')), undefined, name);
   for (const { path, text } of renderedWorkflows()) assert.equal(sized(text), undefined, `${path}:\n${text}`);
@@ -708,38 +692,8 @@ test('no workflow template and no workflow of this repo names verify, as a phase
     assert.doesNotMatch(readFileSync(join(WORKFLOWS, name), 'utf8'), /verify/i, name);
 });
 
-/** The reusable workflows, by the slot their job asks for: a repo slot where it runs the repo's own code. */
-const LABELS: Record<string, string> = {
-  '_housekeeping.yml': 'ci-delivery',
-};
-
-test('the workflows of this repo are its own three and the one reusable workflow an operations repo calls', () => {
-  assert.deepEqual(
-    readdirSync(WORKFLOWS).sort(),
-    [...Object.keys(LABELS), 'release.yml', 'runner-image.yml', 'test.yml'].sort(),
-  );
-});
-
-test('each reusable workflow takes github or byom and asks for the forge’s runner or the slot of its kind', () => {
-  for (const [name, label] of Object.entries(LABELS)) {
-    const workflow = reusable(name);
-    const strategy = workflow.on.workflow_call.inputs?.strategy;
-    assert.equal(strategy?.default, 'github', name);
-    assert.match(
-      strategy?.description ?? '',
-      new RegExp(`\`github\`, the forge's runners;\\s+\`byom\`, a ${label.replace('ci-', '')} slot`),
-      name,
-    );
-    for (const [job, { 'runs-on': runsOn }] of Object.entries(workflow.jobs))
-      assert.equal(runsOn, `\${{ inputs.strategy == 'github' && 'ubuntu-latest' || '${label}' }}`, `${name} ${job}`);
-  }
-});
-
-test('no reusable workflow takes a size or tooling of a ref', () => {
-  for (const name of Object.keys(LABELS)) {
-    const inputs = Object.keys(reusable(name).on.workflow_call.inputs ?? {});
-    for (const gone of ['size', 'tooling-ref']) assert.ok(!inputs.includes(gone), `${name} takes ${gone}`);
-  }
+test('the workflows of this repo are its own three', () => {
+  assert.deepEqual(readdirSync(WORKFLOWS).sort(), ['release.yml', 'runner-image.yml', 'test.yml']);
 });
 
 test('the test of this repo is one job in full: checkout, mise, test, and on a pull request e2e, each action pinned as the templates pin it', async () => {
@@ -768,88 +722,26 @@ test('the test of this repo is one job in full: checkout, mise, test, and on a p
   for (const step of steps) assert.doesNotMatch(step.run ?? '', /\$\{\{|&&|\|\||;|\bfor\b|\bif\b/, what(step));
 });
 
-test('no file under templates renders a uses of plexus-ms/tooling but the housekeeping’s', async () => {
-  for (const { path, text } of renderedWorkflows())
-    for (const [, uses = ''] of text.matchAll(/^\s*(?:- )?uses: (.*)$/gm))
-      if (/plexus-ms\/tooling/.test(uses))
-        assert.match(uses, /^plexus-ms\/tooling\/\.github\/workflows\/_housekeeping\.yml@\S+$/, `${path}: ${uses}`);
+/** Whether a text of YAML has a step or job whose `uses` names a workflow or action of plexus-ms/tooling. */
+const callsTooling = (text: string): boolean => /^\s*(?:- )?uses:\s*["']?plexus-ms\/tooling/m.test(text);
+
+test('a uses of plexus-ms/tooling is seen unquoted, in double quotes and in single quotes, and no other', () => {
+  for (const uses of [
+    'plexus-ms/tooling/.github/workflows/_x.yml@1.0.0',
+    '"plexus-ms/tooling/.github/workflows/_x.yml@1.0.0"',
+    "'plexus-ms/tooling/.github/workflows/_x.yml@1.0.0'",
+  ])
+    for (const line of [`    uses: ${uses}`, `      - uses: ${uses}`])
+      assert.ok(callsTooling(`jobs:\n  a:\n${line}\n`), line);
+  assert.ok(!callsTooling('jobs:\n  a:\n    uses: actions/checkout@v4\n'));
+  assert.ok(!callsTooling('run: ansible-galaxy collection install git+https://github.com/plexus-ms/tooling.git\n'));
+});
+
+test('no file under templates renders a uses of plexus-ms/tooling', async () => {
+  for (const { path, text } of renderedWorkflows()) assert.ok(!callsTooling(text), path);
   const wanted = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
       e.isDirectory() ? wanted(join(dir, e.name)) : [join(dir, e.name)],
     );
-  for (const file of wanted(templatesRoot()))
-    for (const [, uses = ''] of readFileSync(file, 'utf8').matchAll(/^\s*(?:- )?uses: (.*)$/gm))
-      if (/plexus-ms\/tooling/.test(uses))
-        assert.match(uses, /^plexus-ms\/tooling\/\.github\/workflows\/_housekeeping\.yml@/, `${file}: ${uses}`);
-});
-
-test('the sweep runs wherever the operations repo mounts it, under either strategy', () => {
-  const steps = Object.values(reusable('_housekeeping.yml').jobs).flatMap((job) => job.steps ?? []);
-  assert.ok(
-    steps.some((s) => /hybrid sweep-instances/.test(s.run ?? '')),
-    'the sweep',
-  );
-  for (const step of steps) assert.doesNotMatch(step.if ?? '', /strategy/, what(step));
-});
-
-// The callers a template renders against the reusable workflows of this repo: actionlint reads a reusable workflow
-// of another repository by its ref, which here is a version not yet cut, so the YAML of both sides is read here.
-
-/** What a caller owes and may pass a reusable workflow: its declared inputs and secrets, and the names it requires. */
-function contractOf(name: string): {
-  inputs: string[];
-  secrets: string[];
-  required: string[];
-  requiredSecrets: string[];
-} {
-  const { inputs = {}, secrets = {} } = reusable(name).on.workflow_call;
-  const owed = (declared: Record<string, Declared>) =>
-    Object.entries(declared)
-      .filter(([, d]) => d.required === true && d.default === undefined)
-      .map(([key]) => key);
-  return {
-    inputs: Object.keys(inputs),
-    secrets: Object.keys(secrets),
-    required: owed(inputs),
-    requiredSecrets: owed(secrets),
-  };
-}
-
-test('every caller a template renders passes what the reusable workflow declares, and everything it requires; the housekeeping’s is the caller left', () => {
-  const callers = new Set<string>();
-  for (const { path, text } of renderedWorkflows()) {
-    for (const [name, job] of Object.entries((parse(text) as Workflow).jobs)) {
-      const workflow = /^plexus-ms\/tooling\/\.github\/workflows\/([^@]+)@/.exec(job.uses ?? '')?.[1];
-      if (!workflow) continue;
-      callers.add(`${path} calls ${workflow}`);
-      const where = `${path} job ${name} calls ${workflow}:\n${text}`;
-      const contract = contractOf(workflow);
-      const passed = Object.keys(job.with ?? {});
-      assert.deepEqual(
-        passed.filter((key) => !contract.inputs.includes(key)),
-        [],
-        `${where} with an input it does not declare`,
-      );
-      assert.deepEqual(
-        contract.required.filter((key) => !passed.includes(key)),
-        [],
-        `${where} without an input it requires`,
-      );
-      if (typeof job.secrets === 'object' && job.secrets !== null) {
-        const given = Object.keys(job.secrets);
-        assert.deepEqual(
-          given.filter((key) => !contract.secrets.includes(key)),
-          [],
-          `${where} with a secret it does not declare`,
-        );
-        assert.deepEqual(
-          contract.requiredSecrets.filter((key) => !given.includes(key)),
-          [],
-          `${where} without a secret it requires`,
-        );
-      } else if (job.secrets !== 'inherit')
-        assert.deepEqual(contract.requiredSecrets, [], `${where} without a secret it requires`);
-    }
-  }
-  assert.deepEqual([...callers].sort(), ['.github/workflows/housekeeping.yml calls _housekeeping.yml']);
+  for (const file of wanted(templatesRoot())) assert.ok(!callsTooling(readFileSync(file, 'utf8')), file);
 });

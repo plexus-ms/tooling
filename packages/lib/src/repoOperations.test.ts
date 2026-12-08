@@ -68,7 +68,7 @@ test('no repo is given the CI playbook, its task, its group or its syntax check:
 
 test('no file holds the ci_registry question or a registry command of plx-ci', async () => {
   for (const ci_strategy of ['github', 'byom'] as const) {
-    const result = await render({ ci_strategy, alerts_email: 'ops@acme.example' });
+    const result = await render({ ci_strategy });
     for (const path of pathsOf(result))
       assert.doesNotMatch(
         textOf(result, path),
@@ -86,7 +86,6 @@ test('the answers are the questions’ defaults, and the org follows the tenant'
     infrastructure: false,
     ci_strategy: 'github',
     ci_overlay: 'none',
-    housekeeping: false,
     environments: {},
   });
   const byom = await render({ ci_strategy: 'byom', github_org: 'acme-gh' });
@@ -708,7 +707,7 @@ test('the free text of the state is refused where it would break the file, each 
 });
 
 test('the help of the state’s questions says the tenant fills in the vault item, and cites no planning document', () => {
-  const part = TEMPLATE.slice(TEMPLATE.indexOf('ci_state_bucket:'), TEMPLATE.indexOf('housekeeping:'));
+  const part = TEMPLATE.slice(TEMPLATE.indexOf('ci_state_bucket:'), TEMPLATE.indexOf('\n# The environments'));
   assert.match(part, /vault item/);
   assert.doesNotMatch(part, /§ 7\.14|pointers[^\n]*fills in/);
 });

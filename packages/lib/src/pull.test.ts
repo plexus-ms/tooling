@@ -10,7 +10,7 @@ test('a body that needs no hand says so first, then what the pull request is', (
   assert.equal(needsAHand(base), false);
   assert.equal(
     pullBody(base),
-    'Nothing needs a hand: every site merged clean.\n\nPlexus 0.2.0 (§ 1.5 PLX): the templates at the root, `apps/site`, the version in the root marker, the lockfile where manifests moved, and the sweep’s workflow ref where a workflow of the repo’s own calls it.\n\nOpened by `plx update`.',
+    'Nothing needs a hand: every site merged clean.\n\nPlexus 0.2.0 (§ 1.5 PLX): the templates at the root, `apps/site`, the version in the root marker, and the lockfile where manifests moved.\n\nOpened by `plx update`.',
   );
 });
 

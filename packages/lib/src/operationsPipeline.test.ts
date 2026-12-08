@@ -280,33 +280,30 @@ test('an environment of an operations repo that promotes itself has the app repo
   );
 });
 
-test('no workflow of an operations repo but the housekeeping’s names plexus-ms/tooling, but to install the collection, and only deploy.yml names a Plexus version', async () => {
-  for (const answers of SHAPES)
-    for (const housekeeping of [false, true]) {
-      const result = await renderBundled(
-        ['repo-operations'],
-        { tenant: 'acme', environments: DECLARED, ...answers, housekeeping },
-        VERSION,
-      );
-      const workflows = pathsOf(result).filter((path) => path.startsWith('.github/workflows/'));
-      assert.deepEqual(
-        workflows,
-        [
-          '.github/workflows/deploy.yml',
-          ...(housekeeping ? ['.github/workflows/housekeeping.yml'] : []),
-          '.github/workflows/on_commit.yml',
-          '.github/workflows/on_pr.yml',
-          '.github/workflows/promote-qa.yml',
-        ],
-        JSON.stringify(answers),
-      );
-      for (const path of workflows) {
-        const text = textOf(result, path);
-        if (path.endsWith('housekeeping.yml')) continue;
-        assert.doesNotMatch(withoutCollection(text), /plexus-ms\/tooling/, path);
-        assert.equal(text.includes(VERSION), path.endsWith('deploy.yml'), path);
-      }
+test('no workflow of an operations repo names plexus-ms/tooling but to install the collection, and only deploy.yml names a Plexus version', async () => {
+  for (const answers of SHAPES) {
+    const result = await renderBundled(
+      ['repo-operations'],
+      { tenant: 'acme', environments: DECLARED, ...answers },
+      VERSION,
+    );
+    const workflows = pathsOf(result).filter((path) => path.startsWith('.github/workflows/'));
+    assert.deepEqual(
+      workflows,
+      [
+        '.github/workflows/deploy.yml',
+        '.github/workflows/on_commit.yml',
+        '.github/workflows/on_pr.yml',
+        '.github/workflows/promote-qa.yml',
+      ],
+      JSON.stringify(answers),
+    );
+    for (const path of workflows) {
+      const text = textOf(result, path);
+      assert.doesNotMatch(withoutCollection(text), /plexus-ms\/tooling/, path);
+      assert.equal(text.includes(VERSION), path.endsWith('deploy.yml'), path);
     }
+  }
 });
 
 test('a job that may join the overlay leaves it last, and a repo with no overlay has no step for it', async () => {

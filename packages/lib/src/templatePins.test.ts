@@ -51,7 +51,7 @@ for (const [shape, [names, answers]] of Object.entries(SHAPES))
       }
   });
 
-test('every template that pins the version is among the shapes: the pins are the plx and plx-ci tools, the collections and the reusable workflows', async () => {
+test('every template that pins the version is among the shapes: the pins are the plx and plx-ci tools, the collections and the Terraform module of ci/', async () => {
   const pinned = new Set<string>();
   for (const [names, answers] of Object.values(SHAPES))
     for (const path of differing(
@@ -71,13 +71,12 @@ test('every template that pins the version is among the shapes: the pins are the
   );
 });
 
-/** The lines that pin the Plexus version in a text: a tool of the mise tools, a reusable workflow of tooling, a collection of tooling. */
+/** The lines that pin the Plexus version in a text: a tool of the mise tools, the Terraform module of tooling, a collection of tooling. */
 const pinnedLines = (text: string): string[] => {
   const lines = text.split('\n');
   return lines.filter(
     (line, i) =>
       /"npm:@plexus-ms\/cli(-ci)?"\s*=/.test(line) ||
-      /plexus-ms\/tooling\/\.github\/workflows\/[\w.-]+@/.test(line) ||
       /plexus-ms\/tooling\.git\/\/terraform\/[\w-]+\?ref=|^\s*plexus_version\s+=/.test(line) ||
       (/^\s*version:/.test(line) &&
         lines
@@ -89,7 +88,7 @@ const pinnedLines = (text: string): string[] => {
 };
 
 for (const [shape, [names, answers]] of Object.entries(SHAPES))
-  test(`${shape}: every line that pins a tool, a collection or a reusable workflow holds the version, and so moves with it`, async () => {
+  test(`${shape}: every line that pins a tool, a collection or the Terraform module holds the version, and so moves with it`, async () => {
     for (const version of [FROM, TO]) {
       const result = await renderBundled(names, answers, version);
       for (const path of pathsOf(result))

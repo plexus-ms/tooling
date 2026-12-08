@@ -1,12 +1,12 @@
 # tooling ships the methodology's primitives (§ 1.6 PLX): the four plexus.*
-# collections and the Terraform modules, the one reusable workflow (the sweep's), the
-# Plexus-versioned packages @plexus-ms/{cli,cli-ci,cli-template,lib,config}, and the shared
-# Renovate preset; and, never published, plx-dev, which cuts the version
-# (`mise ship`). Two toolchains live here, owned in PLEXUS.md: the JS/TS one of
-# PLX-JS (node pinned here, everything else a devDependency) and the ops one
-# (ansible and ansible-lint for the roles, actionlint for the workflows). The
-# contract verbs compose both; the ops side is checked mechanically, never on
-# the honor system, because the roles run as root on every tenant's hosts.
+# collections and the Terraform modules, the Plexus-versioned packages
+# @plexus-ms/{cli,cli-ci,cli-template,lib,config}, and the shared Renovate
+# preset; and, never published, plx-dev, which cuts the version (`mise ship`).
+# Two toolchains live here, owned in PLEXUS.md: the JS/TS one of PLX-JS (node
+# pinned here, everything else a devDependency) and the ops one (ansible and
+# ansible-lint for the roles, actionlint for the workflows). The contract
+# verbs compose both; the ops side is checked mechanically, never on the
+# honor system, because the roles run as root on every tenant's hosts.
 monorepo_root = true
 
 [monorepo]
