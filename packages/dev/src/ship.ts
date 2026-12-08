@@ -38,9 +38,7 @@
 // packs with the version of the package (templateVersion.ts of @plexus-ms/lib),
 // which this commit stamps, so cutting a version writes no file below
 // `templates/`. Nor is any workflow ref: every workflow a template renders is
-// in full, and the one that mounts the sweep names the Plexus version through
-// that same variable, so cutting a version writes no workflow ref in any repo
-// (a repo taking the version moves the sweep's, take.ts of @plexus-ms/lib).
+// in full, so cutting a version writes no workflow ref in any repo.
 //
 // The wait is what lets phase two pin the Plexus version: the compendium's
 // commit hook installs plx at that pin. Substance commits stay human; ship

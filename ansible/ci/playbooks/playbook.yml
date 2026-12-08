@@ -33,16 +33,16 @@
 # What a slot's container holds (plexus.ci.actions_runners, its defaults):
 # every slot the job's single-use runner config, its kind's memory limit,
 # the host's network, on which it reaches what listens on loopback (the
-# BuildKit service, the cache servers, the registry pair and the Connect
-# server where they run) and the overlay where the host has joined it, and
-# what its job brings, the forge's token for the job and the secrets the job
-# reads. A `repo` slot, which runs a repo's own code, besides mounts the
-# caches the repo slots share and holds the two cache servers' addresses and
-# tokens. A `delivery` slot, whose jobs hold the deploy key, holds nothing
-# besides. With actions_runners_connect every slot of both kinds holds the
-# Connect server's token, which reads every secret of the CI vault, the
-# deploy key among them. No slot holds a capability (so no sudo), the Docker
-# socket, the App's key, the host vault's token or a bucket's key.
+# BuildKit service, the cache servers and the Connect server where it runs)
+# and the overlay where the host has joined it, and what its job brings, the
+# forge's token for the job and the secrets the job reads. A `repo` slot,
+# which runs a repo's own code, besides mounts the caches the repo slots share
+# and holds the two cache servers' addresses and tokens. A `delivery` slot,
+# whose jobs hold the deploy key, holds nothing besides. With
+# actions_runners_connect every slot of both kinds holds the Connect server's
+# token, which reads every secret of the CI vault, the deploy key among them.
+# No slot holds a capability (so no sudo), the Docker socket, the App's key,
+# the host vault's token or a bucket's key.
 #
 # The one secret is OP_SERVICE_ACCOUNT_TOKEN in the run's environment, a
 # service account's token that reads the host's vault, <ci_owner>-ci-host,
@@ -131,8 +131,8 @@
       vars:
         ci_not_boolean: "{{ ci_not_boolean_names | default('', true) | split }}"
         ci_not_boolean_names: >-
-          {% for name in ['netbird_enabled', 'turbo_cache_overlay', 'actions_runners_registry',
-          'actions_runners_connect', 'actions_runners_image_build']
+          {% for name in ['netbird_enabled', 'turbo_cache_overlay', 'actions_runners_connect',
+          'actions_runners_image_build']
           if lookup('ansible.builtin.vars', name, default=false) is not boolean %}{{ name }} {% endfor %}
       tags: [always]
 

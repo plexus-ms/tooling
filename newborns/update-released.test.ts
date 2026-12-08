@@ -265,6 +265,29 @@ for (const kind of ['app', 'operations'] as const) {
   });
 }
 
+test(`operations: a repo of ${RELEASED} answering hybrid and an address loses the housekeeping workflow and the address, and the commit names the address`, async () => {
+  const repo = await repoAt(RELEASED, 'operations', [
+    '-a',
+    'ci_strategy=hybrid',
+    '-a',
+    'alerts_email=ops@acme.example',
+  ]);
+  assert.match(
+    readFileSync(join(repo, '.github', 'workflows', 'housekeeping.yml'), 'utf8'),
+    /^name: housekeeping$/m,
+    'born with the sweep',
+  );
+  const taken = await take(FIRST, repo, FIRST);
+  assert.ok(taken.ok, taken.output);
+  assert.throws(() => taken.read('.github/workflows/housekeeping.yml'));
+  assert.doesNotMatch(taken.read('PLEXUS.md'), /^(housekeeping|alerts_email):/m);
+  const message = execFileSync('git', ['log', '-1', '--format=%B', `plexus/${FIRST}`], {
+    cwd: originOf(repo),
+    encoding: 'utf8',
+  });
+  assert.match(message, /^- PLEXUS\.md: alerts_email$/m);
+});
+
 /** A declaration of environments as a person writes it into a marker: a comment, a block, a value nested two deep. */
 const DECLARATION = `# What deploys, and from where.
 environments:

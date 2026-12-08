@@ -1,17 +1,11 @@
 #!/bin/sh
 # Hourly housekeeping of a CI runner host. Managed by Ansible
-# (actions_runners); IMAGE, PULL (false for an image built on the host),
-# REGISTRY (true | false) and REGISTRY_IMAGE come from the unit's
-# environment. How full the disk is, ci-runner-disk says, a unit of its own.
-# Hand-runnable as root:
-#   IMAGE=ghcr.io/plexus-ms/ci-runner:<version> PULL=true REGISTRY=true \
-#   REGISTRY_IMAGE=registry:2 ci-runner-housekeeping
+# (actions_runners); IMAGE and PULL (false for an image built on the host)
+# come from the unit's environment. How full the disk is, ci-runner-disk says,
+# a unit of its own. Hand-runnable as root:
+#   IMAGE=ghcr.io/plexus-ms/ci-runner:<version> PULL=true ci-runner-housekeeping
 set -eu
-: "${IMAGE:?}" "${PULL:?}" "${REGISTRY:?}" "${REGISTRY_IMAGE:?}"
-
-# The registry pair onto this week's buckets, first: a failure here is the
-# one that costs every run of the week a cold cache.
-[ "$REGISTRY" != true ] || /usr/local/sbin/ci-registry-refresh
+: "${IMAGE:?}" "${PULL:?}"
 
 # The pinned image, present before the next slot container needs it.
 [ "$PULL" != true ] || docker pull --quiet "$IMAGE" >/dev/null
@@ -19,14 +13,14 @@ set -eu
 # The slots run with --rm and start no containers on this daemon (no slot
 # has a socket), so a stopped container is one a crash left, and a volume
 # nothing uses is no slot's: a slot's container mounts directories of the
-# host and no volume. Every image
-# but the pinned runner image and the registry's is a previous pin's; the
-# pinned one is kept although a slot between two containers leaves it unused
-# for a moment, and an image a container still uses refuses removal.
+# host and no volume. Every image but the pinned runner image is removed, a
+# previous pin's among them; the pinned one is kept although a slot between
+# two containers leaves it unused for a moment, and an image a container still
+# uses (the Connect server's) refuses removal.
 docker container prune --force
 docker volume prune --force
 docker image ls --format '{{.Repository}}:{{.Tag}} {{.ID}}' | while read -r ref id; do
-  case "$ref" in "$IMAGE" | "$REGISTRY_IMAGE") continue ;; esac
+  [ "$ref" != "$IMAGE" ] || continue
   docker image rm "$id" >/dev/null 2>&1 && echo "removed the image $ref" || true
 done
 # The BuildKit service (ci-buildkit) keeps its cache in /var/lib/buildkit,

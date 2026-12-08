@@ -384,8 +384,8 @@ const SLOT_LIFETIME = 30 * 60;
  * sudoers line out of the instruction that creates them, the download of mise at its pin into /usr/local/bin, the copy
  * of mise.toml as the system config, the line that installs and shims the system tools as root, USER and WORKDIR. The
  * system config is the image's own [settings] block and its plx-ci line. Left out on purpose: the Actions runner,
- * docker's client, the browsers' libraries, corepack and ci-mise-install, none of which the step runs (`LEFT_OUT`), and
- * the system config's other tools (the vault's CLI, gh, exo), which the step does not name: plx-ci alone is enough for
+ * docker's client, the browsers' libraries, and corepack, none of which the step runs (`LEFT_OUT`), and
+ * the system config's other tools (the vault's CLI, gh), which the step does not name: plx-ci alone is enough for
  * mise to rebuild the system shims. A line the test takes that the Dockerfile no longer has fails the test, and so
  * does a RUN, COPY or ADD of the Dockerfile that it neither takes nor leaves out by name.
  */
@@ -393,7 +393,6 @@ const LEFT_OUT: Record<string, RegExp> = {
   "docker's client": /^RUN curl [^\n]*docker\.tgz/,
   "the browsers' libraries": /playwright@[^\n]* install-deps/,
   corepack: /^RUN corepack enable$/,
-  'ci-mise-install': /^COPY [^\n]*ci-mise-install /,
 };
 
 function slotImage(): { dockerfile: string; config: string } {

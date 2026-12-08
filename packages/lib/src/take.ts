@@ -1,10 +1,9 @@
 // take: one repo takes a version (§ 3 PLX-Updates), in a scratch checkout of the
 // branch the version lands on (consumers.ts): its sites brought to the
-// version by the caller's step, the lockfile refreshed where manifests moved,
-// the sweep's workflow ref moved to the version; then one commit, pushed as
-// `plexus/<version>`, whose message names each site's conflicted paths, the
-// edited files the version drops and the answers the step removed from the
-// markers, and a pull request against the branch. A conflict is
+// version by the caller's step and the lockfile refreshed where manifests moved;
+// then one commit, pushed as `plexus/<version>`, whose message names each
+// site's conflicted paths, the edited files the version drops and the answers
+// the step removed from the markers, and a pull request against the branch. A conflict is
 // committed with its markers and reported, and the pull request is opened all
 // the same, as a draft where the forge offers one, whose body opens with what
 // needs a hand (pull.ts): that is where it gets resolved. Nothing here aborts
@@ -21,7 +20,6 @@
 // uses the same steps with a step of its own, the engine's with the templates
 // of the checkout being cut as the new side, under a dry run, and opens nothing.
 import { join } from 'node:path';
-import { bumpHousekeepingRef, HOUSEKEEPING_REF } from './bookkeeping.ts';
 import { filesWithConflictMarkers } from './conflicts.ts';
 import type { Consumer } from './consumers.ts';
 import type { Context } from './context.ts';
@@ -125,14 +123,13 @@ export interface Take {
 
 /**
  * One consumer takes the version in `dir`, a scratch checkout of its branch:
- * every site updated, the lockfile refreshed, the housekeeping's workflow ref bumped, then
+ * every site updated, the lockfile refreshed, then
  * the commit, the branch and the pull request.
  */
 export async function takeVersion(ctx: Context, consumer: Consumer, dir: string, take: Take): Promise<Taken> {
   const base = (await ctx.read('git', ['rev-parse', 'HEAD'], { cwd: dir })).trim();
   const { sites, removed, set } = await take.sites(ctx, consumer, dir);
   const lockfile = await refreshLockfile(ctx, consumer, dir, base);
-  await bumpHousekeepingRefs(ctx, consumer, dir, take.version);
   const taken: Taken = {
     rel: consumer.rel,
     sites,
@@ -171,28 +168,6 @@ async function refreshLockfile(
     const why = detailOf(error);
     ctx.say(`  ✗ pnpm install failed${why ? `: ${why}` : ''}`);
     return 'failed';
-  }
-}
-
-/**
- * The sweep's workflow ref moved to the version in a workflow the repo wrote by hand (`.yml` or `.yaml`). A
- * rendered mount's ref moves with the template merge; a hand-written call of any other workflow of the upstream
- * is left where it is, at the tag that still holds the file.
- */
-async function bumpHousekeepingRefs(ctx: Context, consumer: Consumer, dir: string, version: string): Promise<void> {
-  const workflows = join(dir, '.github', 'workflows');
-  const entries = await ctx.readDir(workflows).catch(() => []);
-  const files = entries
-    .filter((e) => !e.directory && /\.ya?ml$/.test(e.name))
-    .map((e) => e.name)
-    .sort();
-  for (const f of files) {
-    const text = await ctx.readFile(join(workflows, f));
-    if (!text.includes(HOUSEKEEPING_REF)) continue;
-    const bumped = bumpHousekeepingRef(text, version);
-    if (bumped === text) continue;
-    ctx.say(`→ ${consumer.rel}: ${f} workflow refs → @${version}`);
-    await ctx.stage(write(join(workflows, f), bumped));
   }
 }
 
