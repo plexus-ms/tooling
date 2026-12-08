@@ -723,12 +723,26 @@ test('the test of this repo is one job in full: checkout, mise, test, and on a p
   for (const step of steps) assert.doesNotMatch(step.run ?? '', /\$\{\{|&&|\|\||;|\bfor\b|\bif\b/, what(step));
 });
 
+/** Whether a text of YAML has a step or job whose `uses` names a workflow or action of plexus-ms/tooling. */
+const callsTooling = (text: string): boolean => /uses: plexus-ms\/tooling/.test(text);
+
+test('a uses of plexus-ms/tooling is seen unquoted, in double quotes and in single quotes, and no other', () => {
+  for (const uses of [
+    'plexus-ms/tooling/.github/workflows/_x.yml@1.0.0',
+    '"plexus-ms/tooling/.github/workflows/_x.yml@1.0.0"',
+    "'plexus-ms/tooling/.github/workflows/_x.yml@1.0.0'",
+  ])
+    for (const line of [`    uses: ${uses}`, `      - uses: ${uses}`])
+      assert.ok(callsTooling(`jobs:\n  a:\n${line}\n`), line);
+  assert.ok(!callsTooling('jobs:\n  a:\n    uses: actions/checkout@v4\n'));
+  assert.ok(!callsTooling('run: ansible-galaxy collection install git+https://github.com/plexus-ms/tooling.git\n'));
+});
+
 test('no file under templates renders a uses of plexus-ms/tooling', async () => {
-  for (const { path, text } of renderedWorkflows()) assert.doesNotMatch(text, /uses: plexus-ms\/tooling/, path);
+  for (const { path, text } of renderedWorkflows()) assert.ok(!callsTooling(text), path);
   const wanted = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
       e.isDirectory() ? wanted(join(dir, e.name)) : [join(dir, e.name)],
     );
-  for (const file of wanted(templatesRoot()))
-    assert.doesNotMatch(readFileSync(file, 'utf8'), /uses: plexus-ms\/tooling/, file);
+  for (const file of wanted(templatesRoot())) assert.ok(!callsTooling(readFileSync(file, 'utf8')), file);
 });
