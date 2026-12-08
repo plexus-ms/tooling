@@ -1,0 +1,18 @@
+#!/bin/sh
+# Fails when the root file system is fuller than DISK_ALERT_PERCENT, from the
+# unit's environment (ci-runner-disk.service, hourly), so that the host's mail
+# on a failed unit (plexus.host.mail) says how full. A unit apart from the
+# housekeeping, since that mail goes at most once a day per unit: a pull that
+# failed earlier the same day takes nothing from it, and a pull that fails
+# because the disk is full does not keep it from running. Managed by Ansible
+# (actions_runners). Hand-runnable as root:
+#   DISK_ALERT_PERCENT=85 ci-runner-disk
+set -eu
+: "${DISK_ALERT_PERCENT:?}"
+
+used=$(df --output=pcent / | tail -1 | tr -dc '0-9')
+echo "root file system ${used}% used"
+if [ "$used" -gt "$DISK_ALERT_PERCENT" ]; then
+  echo "above ${DISK_ALERT_PERCENT}%: look at /var/cache/ci-runner (the repo slots' caches: the pnpm store, mise, corepack, Playwright), docker system df, and du -sh /var/lib/buildkit against maxUsedSpace in /etc/buildkit/buildkitd.toml" >&2
+  exit 1
+fi

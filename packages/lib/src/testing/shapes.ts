@@ -8,11 +8,21 @@ import type { Answers, RenderResult } from '@plexus-ms/cli-template';
 
 type Choices = Readonly<Record<string, readonly unknown[]>>;
 
+/** No environment, and two that promote themselves, the second from the first. */
+const ENVIRONMENTS = [
+  {},
+  {
+    staging: { promotes_from: 'main', auto_promote: true },
+    production: { promotes_from: 'staging', auto_promote: true },
+  },
+];
+
 /** The answers each repo template, and `updates` beside it, is rendered with. */
 export const CHOICES: Readonly<Record<'repo-turbo' | 'repo-operations', Choices>> = {
   'repo-turbo': {
     tenant: ['acme'],
     publishes_packages: [false, true],
+    environments: ENVIRONMENTS,
     package_registry: ['npm', 'github'],
     private_packages_scope: ['', '@acme'],
     ci_strategy: ['github', 'byom'],
@@ -26,6 +36,7 @@ export const CHOICES: Readonly<Record<'repo-turbo' | 'repo-operations', Choices>
   'repo-operations': {
     tenant: ['acme'],
     github_org: ['acme', 'acme-gh'],
+    environments: ENVIRONMENTS,
     infrastructure: [false, true],
     ci_strategy: ['github', 'byom'],
     ci_overlay: ['none', 'netbird'],

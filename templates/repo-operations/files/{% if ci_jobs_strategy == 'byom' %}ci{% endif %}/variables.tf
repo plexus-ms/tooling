@@ -8,11 +8,14 @@ variable "op_service_account_token" {
 
 locals {
   # The attributes of a host, each the module's input of the same name; the module checks their types.
-  attributes = ["slots", "server_type", "location", "ssh_source_ips", "turbo_cache_overlay", "overlay_management_url", "iam_admins", "ssh_keys"]
+  attributes = ["slots", "server_type", "location", "ssh_source_ips", "turbo_cache_overlay", "connect_server", "overlay_management_url", "iam_admins", "ssh_keys"]
+
+  # What a hosts file that lacks an attribute means by it: an attribute may get a fallback only where its fallback leaves the user-data of the hosts that exist byte for byte as it was, so that taking a version replaces none of them. A file born before the attribute existed then plans as it is; every other attribute must be in defaults.
+  fallbacks = { connect_server = false }
 }
 
 variable "defaults" {
-  description = "The tenant's usual values, taken by a host that names none of its own: every attribute, and no other key, and none null."
+  description = "The tenant's usual values, taken by a host that names none of its own: every attribute but those with a fallback, and no other key, and none null. connect_server turns on a 1Password Connect server of the host's own: every slot of the host, repo and delivery, then reads the whole CI vault through it, the deploy key included, and whether one set of Connect credentials serves several hosts at once is untried."
   type        = any
 
   validation {
@@ -21,8 +24,8 @@ variable "defaults" {
   }
 
   validation {
-    condition     = can(keys(var.defaults)) ? length(setsubtract(keys(var.defaults), local.attributes)) == 0 && length(setsubtract(local.attributes, keys(var.defaults))) == 0 : true
-    error_message = "defaults holds exactly the attributes ${join(", ", local.attributes)}; unknown: [${join(", ", try(setsubtract(keys(var.defaults), local.attributes), []))}], missing: [${join(", ", try(setsubtract(local.attributes, keys(var.defaults)), []))}]."
+    condition     = can(keys(var.defaults)) ? length(setsubtract(keys(var.defaults), local.attributes)) == 0 && length(setsubtract(setsubtract(local.attributes, keys(local.fallbacks)), keys(var.defaults))) == 0 : true
+    error_message = "defaults holds exactly the attributes ${join(", ", local.attributes)}; unknown: [${join(", ", try(setsubtract(keys(var.defaults), local.attributes), []))}], missing: [${join(", ", try(setsubtract(setsubtract(local.attributes, keys(local.fallbacks)), keys(var.defaults)), []))}]."
   }
 
   validation {

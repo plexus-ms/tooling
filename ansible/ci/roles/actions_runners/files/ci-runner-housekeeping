@@ -1,11 +1,11 @@
 #!/bin/sh
 # Hourly housekeeping of a CI runner host. Managed by Ansible
-# (actions_runners); IMAGE, PULL (false for an image built on the host) and
-# DISK_ALERT_PERCENT come from the unit's environment. Hand-runnable as root:
-#   IMAGE=ghcr.io/plexus-ms/ci-runner:<version> PULL=true \
-#   DISK_ALERT_PERCENT=85 ci-runner-housekeeping
+# (actions_runners); IMAGE and PULL (false for an image built on the host)
+# come from the unit's environment. How full the disk is, ci-runner-disk says,
+# a unit of its own. Hand-runnable as root:
+#   IMAGE=ghcr.io/plexus-ms/ci-runner:<version> PULL=true ci-runner-housekeeping
 set -eu
-: "${IMAGE:?}" "${PULL:?}" "${DISK_ALERT_PERCENT:?}"
+: "${IMAGE:?}" "${PULL:?}"
 
 # The pinned image, present before the next slot container needs it.
 [ "$PULL" != true ] || docker pull --quiet "$IMAGE" >/dev/null
@@ -26,10 +26,3 @@ done
 # The BuildKit service (ci-buildkit) keeps its cache in /var/lib/buildkit,
 # outside this daemon, and bounds it by its own garbage collection; nothing
 # here touches it, since a build may be using it.
-
-used=$(df --output=pcent / | tail -1 | tr -dc '0-9')
-echo "root file system ${used}% used"
-if [ "$used" -gt "$DISK_ALERT_PERCENT" ]; then
-  echo "above ${DISK_ALERT_PERCENT}%: look at /var/cache/ci-runner (the repo slots' caches: the pnpm store, mise, corepack, Playwright), docker system df, and du -sh /var/lib/buildkit against maxUsedSpace in /etc/buildkit/buildkitd.toml" >&2
-  exit 1
-fi

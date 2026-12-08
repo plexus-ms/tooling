@@ -17,9 +17,9 @@
 // (`gh api repos/plexus-ms/compendium/releases`): their numbers are the steps,
 // and their dates are what the interval is measured against.
 //
-// The repo is judged by what origin has on the branch the version lands on
-// (consumers.ts), never by the checkout, which may be behind it or on a branch
-// of its own. Its markers there are its configuration (sites.ts): the root
+// The repo is judged by what origin has on the branch the version lands on, its
+// default branch (consumers.ts), never by the checkout, which may be behind it
+// or on a branch of its own. Its markers there are its configuration (sites.ts): the root
 // marker's `version` is the version the repo is on, and refusing a downgrade,
 // the interval and readiness all read it. A repo that still tracks a copier
 // answers file there has not crossed over to the markers, and is refused with
@@ -45,10 +45,13 @@
 //      fails the run, which pushes nothing.
 //   2. The two renders are merged into each site by the engine's rules
 //      (sync.ts): a local edit merges, a conflict stays in the file between
-//      `<<<<<<< current` and `>>>>>>> new render`, a file the version drops and
-//      the user edited is kept without markers, named by the commit and the
-//      pull request since nothing in the file shows it, and a born-once file
-//      the old render holds stays as the user left it. The defaults of
+//      `<<<<<<< current` and `>>>>>>> new render`, a merge that leaves a
+//      TOML file unreadable (a key the template starts to render that the repo
+//      has already, mergeCheck.ts) is such a conflict at the template's line,
+//      a file the version drops and the user edited is kept without markers,
+//      named by the commit and the pull request since nothing in the file
+//      shows it, and a born-once file the old render holds stays as the user
+//      left it. The defaults of
 //      questions that became applicable and the new `version` are spliced
 //      into the markers, and the answers no template asks any more taken out
 //      of them, in one write each; the commit names each default it set, a
@@ -78,7 +81,9 @@
 // where it cannot read one, no answer is removed from any marker, the run says
 // why, and the doctor reports the keys as it would have. `plx apply` removes
 // nothing.
-//   3. The lockfile where a manifest moved, the workflow refs, one commit on
+//   3. The lockfile where a manifest moved, the sweep's workflow ref where a
+//      workflow the repo wrote by hand calls it (take.ts; a rendered mount's
+//      moves with step 2, any other hand-written call is left), one commit on
 //      `plexus/<version>`, and one pull request (take.ts). The `plx` pin is a
 //      line of a template's mise.toml, and nothing writes it apart: where the
 //      line merges, it moves in the same commit as the version; where it does

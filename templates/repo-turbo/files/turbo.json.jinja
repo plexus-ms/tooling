@@ -7,7 +7,6 @@
         "$TURBO_DEFAULT$",
         "!**/{README,AGENTS,PLEXUS}.md",
         "!docs/**",
-        "!docker/compose*.yaml",
         "!**/*.{test,spec}.*",
         "!**/{__tests__,__snapshots__}/**",
         "!tests/**",
@@ -15,17 +14,32 @@
       ],
       "outputs": [{% if not publishes_packages %}".next/**", "!.next/cache/**", {% endif %}"dist/**"]
     },
-    // Only a package repo builds its packages, and so only there a check or a test waits for a build. An app repo's
-    // packages export their source, so these two read no build and the shared cache holds no build output.
+    {%- if not publishes_packages %}
+    // Runs nothing, as no project has a script of that name. A task's hash takes in the hashes of the tasks it depends
+    // on, so a project's transit moves with the source of every workspace package it imports, directly or through
+    // another, and not with a README or a doc.
+    "transit": {
+      "dependsOn": ["^transit"],
+      "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!docs/**"]
+    },
+    {%- endif %}
+    // A package repo builds its packages, so there a check or a test waits for the builds it reads. An app repo's
+    // packages export their source, so these two read no build, wait for none, and the shared cache holds no build
+    // output; each depends on its project's transit instead, which carries the hashes of what the project imports, so
+    // that a change to a package runs them again in every project that imports it, and no check waits for another.
     "check": {
       {%- if publishes_packages %}
       "dependsOn": ["^build"],
+      {%- else %}
+      "dependsOn": ["transit"],
       {%- endif %}
-      "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!docs/**", "!docker/compose*.yaml"]
+      "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!docs/**"]
     },
     "test": {
       {%- if publishes_packages %}
       "dependsOn": ["^build"],
+      {%- else %}
+      "dependsOn": ["transit"],
       {%- endif %}
       "inputs": ["$TURBO_DEFAULT$", "!**/{README,AGENTS,PLEXUS}.md", "!docs/**"],
       {%- if postgres %}
@@ -43,14 +57,11 @@
       "passThroughEnv": ["CI", "PLAYWRIGHT_BROWSERS_PATH"]
     },
     {%- if not publishes_packages %}
-    // Puts the artifact of an app into a registry: after the build of the same project, and never replayed.
+    // A project's own publish script, where it has one: after the build of the same project, and never replayed. The
+    // apps' images are made after it, outside Turbo (the repo's publish task).
     "publish": {
       "dependsOn": ["build"],
-      "cache": false,
-      // Where the images go, the registry's login, and for an image built from a pruned context the npmrc of private
-      // packages and the server-actions key. Turbo's own list passes the forge's, Docker's, BuildKit's and Next's
-      // variables too, but its documentation does not name it, so what publish needs is named here.
-      "passThroughEnv": ["IMAGE_PREFIX", "DOCKER_CONFIG", "NPM_CONFIG_USERCONFIG", "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY"]
+      "cache": false
     },
     {%- endif %}
     "dev": {

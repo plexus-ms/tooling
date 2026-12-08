@@ -107,7 +107,15 @@
     owner: root
     group: root
     mode: "0755"
-  loop: [ci-runner-jit, ci-runner-unregister, ci-runner-slot, ci-connect-refresh, ci-runner-housekeeping]
+  loop:
+    - ci-runner-jit
+    - ci-runner-unregister
+    - ci-runner-slot
+    - ci-connect-refresh
+    - ci-runner-housekeeping
+    - ci-runner-disk
+    - ci-runner-cannot-register
+    - ci-runner-mail-hold
 
 - name: Create the shared caches
   ansible.builtin.file:
@@ -237,6 +245,11 @@
       ExecStart=/usr/local/sbin/ci-runner-slot %i
       ExecStopPost=-/usr/bin/docker rm --force --volumes ci-runner-%i
       ExecStopPost=-/usr/bin/rm -f /run/ci-runner/%i.env
+      # A slot stopped while it mints ends the row of failed mintings
+      # (ci-runner-jit); an attempt that failed keeps it, and asks whether the
+      # row is old enough to mail about (ci-runner-cannot-register).
+      ExecStopPost=-/bin/sh -c 'if [ "$$SERVICE_RESULT" = success ]; then rm -f /run/ci-runner/%i.failing; \
+        else systemctl start --no-block ci-runner-cannot-register@%i.service; fi'
       TimeoutStartSec=5min
       TimeoutStopSec=1min
       SuccessExitStatus=143
@@ -249,6 +262,48 @@
       [Install]
       WantedBy=multi-user.target
   notify: [Reload systemd, Restart the slots]
+
+# A slot that cannot register is a unit that fails, once its minting has
+# failed for actions_runners_slot_alert_after, so that the host's mail on a
+# failed unit (plexus.host.mail, where the playbook sets it up) mails it with
+# a budget of its own (files/ci-runner-cannot-register). The slot's own mail
+# is held back for a failed minting and goes for a failed container
+# (files/ci-runner-mail-hold), by a drop-in of the unit that sends it,
+# harmless on a host without it.
+- name: Install the unit that says a slot cannot register
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/ci-runner-cannot-register@.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Say whether the CI runner slot %i has failed to register for long
+
+      [Service]
+      Type=oneshot
+      Environment=ALERT_AFTER={{ actions_runners_slot_alert_after }}
+      ExecStart=/usr/local/sbin/ci-runner-cannot-register %i
+  notify: Reload systemd
+
+- name: Create the drop-in directory of the failure mail
+  ansible.builtin.file:
+    path: /etc/systemd/system/failure-mail@.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Hold back the slot's own mail on a failed minting
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/failure-mail@.service.d/20-ci-runner.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Service]
+      ExecCondition=/usr/local/sbin/ci-runner-mail-hold %i
+  notify: Reload systemd
 
 - name: Install the housekeeping service
   ansible.builtin.copy:
@@ -266,19 +321,37 @@
       Type=oneshot
       Environment=IMAGE={{ actions_runners_image }}
       Environment=PULL={{ (not actions_runners_image_build | bool) | lower }}
-      Environment=DISK_ALERT_PERCENT={{ actions_runners_disk_alert_percent }}
       ExecStart=/usr/local/sbin/ci-runner-housekeeping
   notify: Reload systemd
 
-- name: Install the housekeeping timer
+# How full the disk is, a unit apart from the housekeeping: the host's mail
+# goes at most once a day per unit, and a pull that failed that day, or
+# fails for a full disk, is to take neither the check nor its mail with it.
+- name: Install the disk check
   ansible.builtin.copy:
-    dest: /etc/systemd/system/ci-runner-housekeeping.timer
+    dest: /etc/systemd/system/ci-runner-disk.service
     owner: root
     group: root
     mode: "0644"
     content: |
       [Unit]
-      Description=CI runner host housekeeping
+      Description=CI runner host disk check
+
+      [Service]
+      Type=oneshot
+      Environment=DISK_ALERT_PERCENT={{ actions_runners_disk_alert_percent }}
+      ExecStart=/usr/local/sbin/ci-runner-disk
+  notify: Reload systemd
+
+- name: Install the timers of the housekeeping and the disk check
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/ci-runner-{{ item }}.timer
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Hourly ci-runner-{{ item }}
 
       [Timer]
       OnCalendar=hourly
@@ -287,16 +360,18 @@
 
       [Install]
       WantedBy=timers.target
+  loop: [housekeeping, disk]
   notify: Reload systemd
 
 - name: Flush handlers
   ansible.builtin.meta: flush_handlers
 
-- name: Enable the housekeeping timer
+- name: Enable the timers of the housekeeping and the disk check
   ansible.builtin.systemd_service:
-    name: ci-runner-housekeeping.timer
+    name: ci-runner-{{ item }}.timer
     enabled: true
     state: started
+  loop: [housekeeping, disk]
 
 - name: Enable and start the slots
   ansible.builtin.systemd_service:

@@ -13,13 +13,14 @@
 
 export { type Applied, type ApplyOptions, apply, CROSSOVER_RUNBOOK } from './apply.ts';
 export { BASELINE_FILE, type Compared, compareBaseline, parseBaseline, renderBaseline } from './baseline.ts';
-export { bumpWorkflowRefs, WORKFLOW_REF } from './bookkeeping.ts';
+export { bumpHousekeepingRef, HOUSEKEEPING_REF } from './bookkeeping.ts';
 export { loadTemplate, templateDirectory } from './bundled.ts';
 export {
   CHANGESET_DIR,
   type Changeset,
   type ChangesetInput,
   changesetPath,
+  commitChangeset,
   type DependencyChange,
   type Manifest,
   parseCatalogs,
@@ -27,53 +28,36 @@ export {
   readChangeset,
   workspaceGlobs,
 } from './changeset.ts';
-export {
-  APP_SERVICE,
-  type Compose,
-  declaresHealthcheck,
-  healthcheckOf,
-  type Mapping,
-  parseCompose,
-} from './compose.ts';
+export { codeSpan } from './codeSpan.ts';
+export { commitVersion } from './commitVersion.ts';
+export { type Compose, declaresHealthcheck, type Mapping, parseCompose } from './compose.ts';
 export { filesWithConflictMarkers, hasConflictMarkers, hasUnmergedEntries } from './conflicts.ts';
-export { type Consumer, expectedBranch, findRepos } from './consumers.ts';
+export { type Consumer, findRepos } from './consumers.ts';
 export { Context, type Options } from './context.ts';
 export {
-  type AppOutcome,
-  type Deploy,
+  DEFAULT_BRANCH,
+  type DeclaredEnvironment,
+  type DeclaredEnvironments,
+  declarationRefusal,
+  declareEnvironments,
+  describeBranches,
+  ENVIRONMENTS_KEY,
+  environmentBranch,
+  environmentOfBranch,
+  environmentRefusal,
+  readDeclaredEnvironments,
+  templateAnswers,
+} from './declaredEnvironments.ts';
+export {
   type DeployOptions,
-  defaultAppDir,
+  type DeployOutcome,
+  type DeployRun,
   deploy,
-  deployEnvironment,
-  describeDeploy,
-  type EnvironmentDeploy,
-  type EnvironmentOptions,
   imagePrefix,
   imageRef,
-  q as shellQuote,
-  renderCommitSha,
-  renderCompose,
-  type Shown,
+  type StackOutcome,
 } from './deploy.ts';
-export {
-  DEFAULT_ENVIRONMENT,
-  type DeployLeg,
-  type Deployment,
-  type DeployTargets,
-  deployLegs,
-  deploymentSlug,
-  type EnvironmentTargets,
-  environmentOf,
-  type InventoryFile,
-  parseInventoryFile,
-  readDeployTargets,
-  readInventory,
-  recordsWithoutTarget,
-  selectDeployTargets,
-  targetsIn,
-  type Untargeted,
-  untargetedError,
-} from './deployTargets.ts';
+export { environmentOf } from './deployTargets.ts';
 export {
   type AppFacts,
   CHECKS,
@@ -87,9 +71,19 @@ export {
   type Profile,
   type RepoFacts,
   type Report,
+  type StackFacts,
   type UnitReport,
 } from './doctor.ts';
 export { body, describe, type Plan, run, type Step, write } from './effects.ts';
+export { DRY_RUN_VARIABLE, envFlag } from './envFlag.ts';
+export {
+  type Environment,
+  PLATFORM_VARIABLES,
+  parseHost,
+  readEnvironments,
+  requiredVariables,
+  type SshTarget,
+} from './environments.ts';
 export { frontmatterField, setFrontmatterField } from './frontmatter.ts';
 export {
   type DirEntry,
@@ -152,6 +146,7 @@ export {
 } from './need.ts';
 export { type Created, type NewOptions, newSite } from './newSite.ts';
 export { overview, PRUNED, type ScanOptions } from './overview.ts';
+export { type Promoted, promote, renderPromoted } from './promote.ts';
 export {
   askForReviews,
   needsAHand,
@@ -175,6 +170,14 @@ export {
 } from './pull.ts';
 export { type RecursiveOptions, updateRecursive } from './recursive.ts';
 export {
+  RELEASE_STEPS,
+  type Released,
+  type ReleaseStep,
+  release,
+  renderReleased,
+} from './release.ts';
+export { remoteRefs } from './remote.ts';
+export {
   type CompendiumCheck,
   checkCommitMessage,
   checkCompendium,
@@ -196,6 +199,18 @@ export {
   scanPage,
 } from './requirements.ts';
 export { findSites, type MarkerSite, siteAnswers } from './sites.ts';
+export {
+  loadStacks,
+  parseImage,
+  REPO_KEY,
+  type RepoStacks,
+  type Stack,
+  type StackApp,
+  type StackPin,
+  type StackProblem,
+  type StackProblemCode,
+  TAG_VARIABLE,
+} from './stacks.ts';
 export {
   bundledIndex,
   parseStandardIndex,
@@ -235,6 +250,7 @@ export {
   type UmbrellaRepo,
 } from './umbrella.ts';
 export { type Known, type Outcome, renderSites, type UpdateOptions, update, versionOn } from './update.ts';
+export { CONNECT_VARIABLES, type VaultAccess, vaultAccess, withOneCredential } from './vaultCredential.ts';
 export {
   COMPENDIUM,
   compareVersions,

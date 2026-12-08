@@ -1,3 +1,7 @@
-- The operations repo of `{{ tenant }}`: the playbooks that mount the `plexus.*` collections, one per layer, the inventory they run on, and the third-party apps under `apps/`, each with a marker of its own.
+- The operations repo of `{{ tenant }}`: the playbooks that mount the `plexus.*` collections, one per layer, the inventory of the hosts they run on, and the third-party software it operates, as stacks of no app: each at `stacks/<name>/`, one or several, created by `plx new` from the template `stack`, with a marker of its own.
+- `plx new stacks/<name> stack` gives a stack of third-party software a compose file of `services: {}`.
+  For `plx doctor` to pass, add its services, each with its image pinned and the label `plexus.tenant: {{ tenant }}`.
+  The service that serves it publishes `127.0.0.1:${PLEXUS_LOOPBACK_PORT:?set by the platform playbook}:<its port>`, as the one port of the stack, declares a healthcheck, and loads under `env_file` both `.env` and `.env.secret`, the latter with `required: false`.
+- `plx deploy --environment <name>` deploys every stack that has a file for that environment, to the host the file names; the workflow `deploy` deploys each environment on a push to its branch.
 - `mise :platform` applies the platform layer{% if infrastructure %}, `mise :infrastructure` the infrastructure layer{% endif %}; `mise :check` checks the repo and `mise :test` runs check first.
 - The Plexus version the repo is on is the `version` of this marker, and its `plx` pin in `mise.toml` follows it, the collections in `requirements.yml` pinned to the same.

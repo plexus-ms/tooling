@@ -1,16 +1,20 @@
 # The tools the environment image carries (Dockerfile beside this file), as
 # mise's system config, /etc/mise/config.toml: the lowest of mise's configs, so
 # that a repo's own pin of any of them wins. Installed at build time into mise's
-# system directory, which mise searches after its data directory and never
-# writes; a version a repo pins and the image lacks installs into the data
-# directory, which a runner host shares between its repo slots; in
-# a delivery slot it stays in the job's container.
+# system directory, which mise searches after its data directory and which only
+# root can write; a version a repo pins and the image lacks installs into the
+# data directory, which a runner host shares between its repo slots; in
+# a delivery slot it stays in the job's container. A job's `mise use` that names
+# a version installed here makes mise rebuild the shims here, through sudo,
+# which fails in a slot: the job deploy has it write them elsewhere.
 [tools]
 # plx-ci at the Plexus version: the pin is written with each version, never by
 # the update bot (§ 1 PLX-Updates); allow_low_downloads only waives npm's
 # young-package heuristics. It runs on the base image's node.
-"npm:@plexus-ms/cli-ci" = { version = "0.135.0", allow_low_downloads = true }
-# The vault's CLI, which load-secrets-action uses where it finds one.
+"npm:@plexus-ms/cli-ci" = { version = "0.140.1", allow_low_downloads = true }
+# The vault's CLI, which plx-ci setup reads the vault with. A runner without it, the forge's own, gets the same
+# version installed by plx-ci setup (packages/cli-ci/src/core/op.ts holds it in code). The update bot cannot look
+# this package up, so a person moves the two together, and a test of cli-ci holds them equal.
 "aqua:1password/cli" = "2.42.0"
 # What jobs installed for themselves: gh for plx-update. exo stays for the
 # transition, for the sweep of the instances an earlier version launched; the

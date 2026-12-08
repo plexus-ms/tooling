@@ -60,12 +60,15 @@ export class ExecError extends Error {
   readonly command: string;
   readonly code: number | null;
   readonly stderr: string;
+  /** What it wrote to stdout before it ended. */
+  readonly stdout: string;
 
-  constructor(command: string, code: number | null, stderr: string) {
+  constructor(command: string, code: number | null, stderr: string, stdout = '') {
     super(`${command} exited with ${code ?? 'signal'}${stderr ? `\n${stderr.trimEnd()}` : ''}`);
     this.command = command;
     this.code = code;
     this.stderr = stderr;
+    this.stdout = stdout;
   }
 }
 
@@ -213,9 +216,16 @@ export function realIo(prompt?: Io['prompt']): Io {
           settle();
           if (timedOut && limit !== undefined) reject(new TimeoutError(render(command, args), limit, stderr));
           else if (code === 0) resolve(stdout);
-          else reject(new ExecError(render(command, args), code, stderr));
+          else reject(new ExecError(render(command, args), code, stderr, stdout));
         });
-        if (options.input !== undefined) child.stdin?.end(options.input);
+        if (options.input !== undefined) {
+          // A process that exits without reading its input fails by its exit code; its broken pipe is no error of ours,
+          // and any other failure to write fails the call.
+          child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
+            if (error.code !== 'EPIPE') reject(error);
+          });
+          child.stdin?.end(options.input);
+        }
       }),
     readFile: (path) => readFile(path, 'utf8'),
     writeFile: (path, content) => writeFile(path, content),

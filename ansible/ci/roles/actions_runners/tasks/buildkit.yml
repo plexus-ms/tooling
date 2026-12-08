@@ -122,6 +122,24 @@
         enabled = false
   register: actions_runners_buildkit_config
 
+# A build step resolves names with the host's nameservers, as BuildKit copies
+# them from /etc/resolv.conf, leaving out those on loopback. Where the host
+# has joined the overlay the first is the overlay's resolver, on the host's own
+# overlay address (plexus.host.netbird ranks it first where Debian's
+# resolvconf writes /etc/resolv.conf), and a build step asks it through the
+# host's input chain, from the bridge; the provider's that follow it can be
+# IPv6 alone, which a build step has none of. So the host admits DNS from the
+# bridge, on whatever address of the host it listens; by the bridge's name,
+# so that a changed subnet keeps it.
+- name: Admit the build steps' DNS queries to the host's resolvers
+  ansible.builtin.include_role:
+    name: plexus.host.firewall
+    tasks_from: fragment
+  vars:
+    firewall_fragment_name: ci-buildkit
+    firewall_fragment_rules: |
+      add rule inet firewall input iifname "buildkit0" meta l4proto { tcp, udp } th dport 53 accept
+
 # Type=notify: buildkitd reports ready once it listens. The daemon runs in
 # the subgroup `daemon` of the unit's cgroup and the build steps beside it,
 # since a cgroup that holds a process cannot hand controllers to children.

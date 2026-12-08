@@ -51,7 +51,9 @@
 // Each rendered path has an owner, the template that wrote it, and a policy:
 // `merge` (the default) or `born-once`, written only at birth, where neither
 // the old render nor the current directory holds the path, and never touched
-// or deleted after. `merge` takes the policies of both renders, the old one's
+// or deleted after; or `birth-only`, a born-once path that is written at a
+// birth alone, where the old render holds nothing, so that an update never adds
+// it to a directory that was born before the template had it. `merge` takes the policies of both renders, the old one's
 // for the paths only it has.
 //
 // `merge` takes three trees, the old render, the new render and the current
@@ -97,7 +99,7 @@ export type Tree = ReadonlyMap<string, Entry>;
 export type Answers = Readonly<Record<string, unknown>>;
 
 /** How `merge` treats a path. */
-export type Policy = 'merge' | 'born-once';
+export type Policy = 'merge' | 'born-once' | 'birth-only';
 
 /** The six types an answer is cast to. */
 export type QuestionType = 'str' | 'int' | 'float' | 'bool' | 'yaml' | 'json';
@@ -130,6 +132,11 @@ export interface Manifest {
   readonly reads: readonly Read[];
   /** By source path below `files/`, as it is written there; a path not listed is `merge`. */
   readonly policies: ReadonlyMap<string, Policy>;
+  /**
+   * By source path below `files/`, as it is written there: the variable whose list the file is rendered once per item
+   * of, with `_item` bound to the item; a path not listed is rendered once.
+   */
+  readonly each: ReadonlyMap<string, string>;
   /** Each an argument vector, its first element the program. */
   readonly birth: readonly (readonly string[])[];
 }

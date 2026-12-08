@@ -1,0 +1,31 @@
+#!/bin/sh
+# Holds back the host's mail on a slot that failed in its minting
+# (ExecCondition of failure-mail@.service, plexus.host.mail, by a drop-in of
+# this role): ci-runner-cannot-register@<slot> mails that, once the minting
+# has failed for a few minutes, with a daily budget of its own. Managed by
+# Ansible (actions_runners).
+#
+# A slot fails as a unit at every attempt that fails, and is started again.
+# The slot's row of failed mintings, /run/ci-runner/<slot>.failing, which
+# ci-runner-jit writes as an attempt starts and removes once it has minted,
+# tells a minting that failed from a container that failed after it: the
+# second is mailed at once, as every other unit is. It fails towards mailing:
+# a row that is missing or holds no number lets the slot's mail go. A failed
+# minting it holds back is mailed only if the slot's ExecStopPost can start
+# ci-runner-cannot-register@<slot>. Exits 0 to mail, 1 to hold back, which
+# systemd counts as no failure of failure-mail@.
+#
+#   ci-runner-mail-hold ci-runner@repo-1.service; echo $?
+unit=${1:?the unit that failed, e.g. ci-runner@repo-1.service}
+case $unit in
+  ci-runner@*.service) ;;
+  *) exit 0 ;;
+esac
+slot=${unit#ci-runner@}
+slot=${slot%.service}
+since=$(cat "/run/ci-runner/$slot.failing" 2>/dev/null) || exit 0
+case $since in
+  '' | *[!0-9]*) exit 0 ;;
+esac
+echo "ci-runner-mail-hold: $slot failed in its minting; ci-runner-cannot-register@$slot.service mails that"
+exit 1

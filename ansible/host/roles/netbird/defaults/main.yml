@@ -19,5 +19,12 @@ netbird_management_url: ""
 # the peer re-ups from its stored config, no setup key involved.
 netbird_unattended_upgrades: true
 
+# NetBird's interface, whose name its daemon registers the overlay's resolver
+# under with resolvconf, and which the role ranks first where resolvconf
+# writes /etc/resolv.conf (tasks/resolvconf.yml). NetBird's own default; the
+# role does not change it, and a host on which `netbird up --interface-name`
+# did sets the same name here.
+netbird_interface: wt0
+
 # Opt-in: the shipped playbooks run this role only where it is true.
 netbird_enabled: false

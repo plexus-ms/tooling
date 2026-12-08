@@ -1,31 +1,49 @@
 // A newborn app of the Next.js template passes its repo's own `test`: the
-// repo is a newborn of the Turborepo template with updates beside it, an app
-// of each profile is created inside it by `plx new`, taking the tenant from
-// the repo's marker.
-// An app created where no repo's marker gives a tenant is refused. Each app's
-// compose file refuses an unset loopback port and publishes a set one
-// (PLX-App/LoopbackPort), which needs docker compose.
+// repo is a newborn of the Turborepo template with updates beside it, two apps
+// are created inside it by `plx new`, one of which carries its stack's
+// migration, and a stack of each profile runs one of them, at stacks/<app>/,
+// taking the tenant from the repo's marker.
+// A stack created where no repo's marker gives a tenant is refused. Each
+// stack's compose file, in a directory as the host lays it out, refuses an
+// unset loopback port and publishes a set one (PLX-Stack/LoopbackPort), which
+// needs docker compose.
 // An app's `build`, run by the repo's verb, leaves one directory that serves
 // the whole app wherever it lies, started as the standalone server, and is
 // what the build task's cache holds; the server-actions key a job sets reaches
-// the build through Turbo and lies in that directory. The image built from that
-// directory alone holds it and nothing else, and becomes healthy under the app's
-// compose file, a stateful app migrated first from what the directory holds;
-// that needs docker.
-// The repo's `publish` pushes that image to a registry on loopback under
-// build-<hash> and the commit, and after a commit that changes no input of the
-// build only adds the new commit's tag to it; that needs docker too.
+// the build through Turbo and lies in that directory. The image built with the
+// app's Dockerfile from the app's directory holds that directory and nothing
+// else, and becomes healthy under its stack's compose file, a stateful stack
+// migrated first from what the directory holds; that needs docker.
+// The repo's `publish` pushes every app's image to a registry on loopback under
+// build-<hash>, build-<hash>-<version> and the commit, and after a commit that
+// changes no input of the builds only adds the new commit's tag to each; that
+// needs docker too.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { born, close, freePort, git, open, pass, plxNew, put, relock, sh, start, tryRun } from './helpers.ts';
+import {
+  born,
+  bornStacks,
+  close,
+  ENVIRONMENTS,
+  freePort,
+  git,
+  open,
+  pass,
+  plxNew,
+  put,
+  relock,
+  sh,
+  start,
+  tryRun,
+} from './helpers.ts';
 
 let here = '';
 let repo = '';
-const PROFILES = ['stateless', 'stateful'];
+const PROFILES = ['stateless', 'stateful'] as const;
 
 /** A one-pixel PNG, for the app's public/ and its image optimiser. */
 const PIXEL = Buffer.from(
@@ -38,9 +56,16 @@ const output = (app: string) => join(repo, 'apps', app, '.next', 'standalone');
 
 before(async () => {
   here = await open('app-nextjs');
-  repo = await born(join(here, 'acme'), ['repo-turbo', 'updates'], { tenant: 'acme' });
+  repo = await born(join(here, 'acme'), ['repo-turbo', 'updates'], {
+    tenant: 'acme',
+    environments: ENVIRONMENTS,
+  });
   for (const profile of PROFILES)
-    await born(join(repo, 'apps', profile), ['app-nextjs'], { name: `@acme/${profile}`, profile });
+    await born(join(repo, 'apps', profile), ['app-nextjs'], {
+      name: `@acme/${profile}`,
+      migrates: String(profile === 'stateful'),
+    });
+  await bornStacks(repo, Object.fromEntries(PROFILES.map((profile) => [profile, { profile, apps: [profile] }])));
   // The stateful app has no public/ until its image test, so that a build without one is shown too.
   put(join(repo, 'apps', 'stateless'), { 'public/pixel.png': PIXEL });
   await relock(repo);
@@ -50,20 +75,27 @@ before(async () => {
 });
 after(close);
 
-test('an app rendered where no repo gives a tenant is refused, naming it', async () => {
-  const ran = await plxNew(join(here, 'orphan', 'apps', 'orphan'), ['app-nextjs'], { name: '@acme/orphan' });
+test('a stack rendered where no repo gives a tenant is refused, naming it', async () => {
+  const ran = await plxNew(join(here, 'orphan', 'stack'), ['stack'], { apps: 'orphan' });
   assert.equal(ran.ok, false);
   assert.match(ran.output, /tenant/);
 });
 
 const docker = (await tryRun('docker', ['compose', 'version'], tmpdir())).ok;
 
+/** A directory as the host lays out an environment of the stack `name`: its compose file, and the `.env` the platform writes, empty. */
+function environmentOf(name: string, id: string): string {
+  const dir = join(here, `environment-${name}-${id}`);
+  put(dir, { 'compose.yaml': readFileSync(join(repo, 'stacks', name, 'compose.yaml'), 'utf8'), '.env': '' });
+  return dir;
+}
+
 for (const profile of PROFILES) {
-  test(`the compose file of a ${profile} app refuses an unset loopback port and publishes a set one`, {
+  test(`the compose file of a ${profile} stack refuses an unset loopback port and publishes a set one`, {
     skip: !docker && 'docker compose is not available',
   }, async () => {
-    const dir = join(repo, 'apps', profile, 'docker');
-    const env = { PLEXUS_DEPLOYMENT_IMAGE: 'newborn' };
+    const dir = environmentOf(profile, 'config');
+    const env = { PLEXUS_TAG: 'newborn' };
     const unset = await tryRun('env', ['-u', 'PLEXUS_LOOPBACK_PORT', 'docker', 'compose', 'config'], dir, env);
     assert.equal(unset.ok, false);
     assert.match(unset.output, /required variable PLEXUS_LOOPBACK_PORT/);
@@ -202,7 +234,7 @@ test("an app's tests run by the repo's verb, and pass while it has none", async 
 const LIST = "console.log(JSON.stringify(require('fs').readdirSync(process.argv[1], { recursive: true }).sort()))";
 
 for (const profile of PROFILES) {
-  test(`the image of a ${profile} app holds the directory and nothing else, and becomes healthy under its compose file`, async () => {
+  test(`the image of a ${profile} app holds the directory and nothing else, and becomes healthy under its stack's compose file`, async () => {
     const app = join(repo, 'apps', profile);
     if (profile === 'stateful') {
       // What the migrate service runs is put into the directory by the build, here a file Next traces in.
@@ -225,9 +257,9 @@ for (const profile of PROFILES) {
     const tag = `plx-newborn-${profile}:${id}`;
     // Limits for every container, on a machine others share; the build runs nothing and needs none.
     const limits = { cpus: 4, mem_limit: '6g', pids_limit: 1000 };
-    // As the Dockerfile's header says: the directory is the context.
-    const dockerfile = join(app, 'docker', 'Dockerfile');
-    await sh('docker', ['build', '--build-arg', `APP=${profile}`, '-f', dockerfile, '-t', tag, output(profile)], repo);
+    // As the Dockerfile's header says: the app's directory is the context, of which .dockerignore lets in the output.
+    const dockerfile = join(app, 'Dockerfile');
+    await sh('docker', ['build', '--build-arg', `APP=${profile}`, '-f', dockerfile, '-t', tag, app], repo);
     try {
       const config = JSON.parse(await sh('docker', ['image', 'inspect', '--format', '{{json .Config}}', tag], here));
       assert.equal(config.User, 'node');
@@ -245,12 +277,15 @@ for (const profile of PROFILES) {
       );
       assert.ok(!held.includes(`apps/${profile}/src`));
       put(here, {
-        [`limits-${id}.yaml`]: { services: { web: limits, ...(profile === 'stateful' && { migrate: limits }) } },
+        [`limits-${id}.yaml`]: { services: { [profile]: limits, ...(profile === 'stateful' && { migrate: limits }) } },
       });
-      const compose = ['compose', '-p', `plx-newborn-${id}`, '-f', join(app, 'docker', 'compose.yaml')];
+      // The stack names the app's image in the registry, under the tag the deploy sets.
+      const named = `ghcr.io/acme/${profile}:plx-newborn-${id}`;
+      await sh('docker', ['tag', tag, named], here);
+      const compose = ['compose', '-p', `plx-newborn-${id}`, '-f', join(environmentOf(profile, id), 'compose.yaml')];
       compose.push('-f', join(here, `limits-${id}.yaml`));
       const port = await freePort();
-      const env = { PLEXUS_DEPLOYMENT_IMAGE: tag, PLEXUS_LOOPBACK_PORT: String(port) };
+      const env = { PLEXUS_TAG: `plx-newborn-${id}`, PLEXUS_LOOPBACK_PORT: String(port) };
       try {
         if (profile === 'stateful')
           assert.match(
@@ -265,9 +300,13 @@ for (const profile of PROFILES) {
         });
         assert.equal(image.headers.get('content-type'), 'image/webp');
         const cached = "console.log(require('fs').readdirSync('.next/cache/images').length)";
-        assert.match(await sh('docker', [...compose, 'exec', '-T', 'web', 'node', '-e', cached], here, env), /^[1-9]/m);
+        assert.match(
+          await sh('docker', [...compose, 'exec', '-T', profile, 'node', '-e', cached], here, env),
+          /^[1-9]/m,
+        );
       } finally {
         await tryRun('docker', [...compose, 'down', '--volumes'], here, env);
+        await tryRun('docker', ['image', 'rm', named], here);
       }
     } finally {
       await tryRun('docker', ['image', 'rm', tag], here);
@@ -275,7 +314,7 @@ for (const profile of PROFILES) {
   });
 }
 
-test("publish pushes the image of the app's output under build-<hash> and the commit, and a commit that changes no input of the build only tags it", async () => {
+test("publish pushes every app's image under build-<hash>, build-<hash>-<version> and the commit, and a commit that changes no input of the builds only tags them", async () => {
   // The forge's registry: one on loopback, and a Docker config of the test's own, which holds no login.
   const limits = ['--cpus', '4', '--memory', '6g', '--pids-limit', '1000'];
   const started = await sh('docker', ['run', '-d', '--rm', ...limits, '-p', '127.0.0.1::5000', 'registry:2'], here);
@@ -295,23 +334,37 @@ test("publish pushes the image of the app's output under build-<hash> and the co
   };
   try {
     const first = await commit('-m', 'the app');
-    const pushed = await tryRun('mise', ['run', 'publish', 'stateless'], repo, env);
+    const pushed = await tryRun('mise', ['run', 'publish'], repo, env);
     assert.ok(pushed.ok, pushed.output);
-    const { build } = await hashes('stateless');
-    const image = `${registry}/acme/stateless`;
-    assert.match(pushed.output, new RegExp(`${image}:build-${build} is missing, building it from the build output`));
-    const built = await digest(`${image}:build-${build}`);
-    assert.equal(await digest(`${image}:${first}`), built);
+    const built: Record<string, string> = {};
+    const builds: Record<string, string> = {};
+    for (const app of PROFILES) {
+      // The key is the hash Turbo gives the app's build in mise's environment, the one the build ran with.
+      const { build } = await hashes(app);
+      builds[app] = build ?? '';
+      const image = `${registry}/acme/${app}`;
+      assert.match(pushed.output, new RegExp(`${image}:build-${build} is missing, building it from apps/${app}`));
+      built[app] = await digest(`${image}:build-${build}`);
+      assert.equal(await digest(`${image}:${first}`), built[app]);
+    }
 
     const second = await commit('--allow-empty', '-m', 'nothing the build reads');
-    const tagged = await tryRun('mise', ['run', 'publish', 'stateless'], repo, env);
+    const tagged = await tryRun('mise', ['run', 'publish'], repo, env);
     assert.ok(tagged.ok, tagged.output);
-    assert.match(tagged.output, new RegExp(`${image}:build-${build} is there already, tagging it ${second}`));
     assert.doesNotMatch(tagged.output, /buildx build|building it/);
-    assert.equal(await digest(`${image}:${second}`), built);
+    for (const app of PROFILES) {
+      const image = `${registry}/acme/${app}`;
+      // The commit has no tag, so its version is 0.0.0.
+      assert.match(
+        tagged.output,
+        new RegExp(`${image}:build-${builds[app]}-0\\.0\\.0 is there already, tagging it ${second}`),
+      );
+      assert.equal(await digest(`${image}:${second}`), built[app]);
+    }
   } finally {
     await tryRun('docker', ['rm', '-f', container], here);
-    await tryRun('sh', ['-c', `docker image ls -q '${registry}/acme/stateless' | xargs -r docker image rm -f`], here);
+    for (const app of PROFILES)
+      await tryRun('sh', ['-c', `docker image ls -q '${registry}/acme/${app}' | xargs -r docker image rm -f`], here);
   }
 });
 

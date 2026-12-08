@@ -1,21 +1,30 @@
 ---
 # The platform layer on a tenant's app hosts (PLX-Platform): the host
-# baseline, then what makes the host run the tenant's apps, then the lock-down
-# roles that have to come last. Mounted on the inventory group `platform`.
+# baseline, then what prepares the host for stacks, then the lock-down roles
+# that have to come last. Mounted on the inventory group `platform`.
 #
 #   ansible-playbook plexus.platform.playbook                       # everything
-#   ansible-playbook plexus.platform.playbook --tags apps,secrets   # the everyday pass
+#   ansible-playbook plexus.platform.playbook --tags platform       # the layer without the baseline
 #   ansible-playbook plexus.platform.playbook --limit host-a --tags ingress
 #
 # Tags: every play carries its layer (`host`, `platform`) and every role its
-# own name, so `--tags platform` is the whole layer and `--tags apps` one role.
-# Not a deploy: deploying is the verb's act (§ 6 PLX-Delivery); this playbook
-# binds apps to the host and hands them their environment.
+# own name, so `--tags platform` is the whole layer and `--tags ingress` one role.
+# It knows no stack: it prepares what every stack's environment needs on the
+# host (the deploy user, the deploy root, the proxy with its directory of route
+# fragments, the one rule by which the deploy user reloads the proxy, and the
+# backup of every data service that carries a `plexus.backup` label), and
+# the stack playbook (plexus.platform.stack) does everything one environment
+# needs. It starts, re-creates and removes no container, changes nothing below
+# the deploy root, and writes no route. `plexus_apps`, the records of earlier
+# versions, is not read, nor is plexus_deploy_root; a host that still sets
+# records in the one or another path than /opt/stacks in the other is told so,
+# and the run goes on. A proxy configuration Caddy refuses fails the host in the
+# last play, after the lock-down roles have run.
 #
 # A fresh host is reached as root once (`-u root`), which creates the admins;
 # every later run connects as an admin, and the first of those closes root
 # logins. The opt-in roles run where their `<role>_enabled` is true; mail
-# runs where `mail_smtp` is set.
+# runs where `mail_smtp` is set, backup where `backup_repository` is.
 - name: Host baseline of the platform hosts
   hosts: platform
   become: true
@@ -46,12 +55,30 @@
     - name: Gather facts
       ansible.builtin.setup:
       tags: [always]
+    - name: Say that plexus_apps is no longer read
+      when: plexus_apps | default([]) | length > 0
+      ansible.builtin.debug:
+        msg: >-
+          plexus_apps is no longer read, and the platform playbook writes nothing from it: a change to a record's
+          values, secrets, port or route reaches no host any more, a rotated secret re-creates no container, and a
+          new record gets no directory, so it cannot be deployed. Each deployment on this host keeps running, and
+          keeps deploying, with the .env, .env.secret and route it has, until its repo holds its environment file
+          and the stack playbook writes them from there. The routes earlier versions wrote stay in
+          /etc/caddy/apps.caddy until removed by hand; remove the records once no deployment needs them.
+      tags: [always]
+    - name: Say that plexus_deploy_root is no longer read
+      when: plexus_deploy_root | default('/opt/stacks') != '/opt/stacks'
+      ansible.builtin.debug:
+        msg: >-
+          plexus_deploy_root is no longer read: the deploy root is /opt/stacks on every host, which the platform
+          playbook gives the deploy user, and the stack playbook works there alone. A deployment under
+          {{ plexus_deploy_root }} is not seen by the stack playbook and stays as it is; remove the variable.
+      tags: [always]
   roles:
     - { role: plexus.platform.deploy_user, tags: [deploy_user] }
     - { role: plexus.platform.caddy, tags: [caddy] }
     - { role: plexus.platform.ingress, tags: [ingress] }
-    - { role: plexus.platform.secrets, tags: [secrets] } # before apps, so the first up sees the secrets
-    - { role: plexus.platform.apps, tags: [apps] }
+    - { role: plexus.platform.backup, tags: [backup] } # finds what to back up by its label, so it knows no stack either
 
 - name: Lock down the platform hosts
   hosts: platform
@@ -66,21 +93,16 @@
     - { role: plexus.host.firewall, tags: [firewall] } # after the roles that open ports in it
     - { role: plexus.host.sshd, tags: [sshd] }         # last: closes root logins once an admin has logged in
 
-# The apps role records an app whose start failed and carries on with the
-# others; the failure is raised here, once per host and after the lock-down
-# roles, so that a failed start never leaves a host without its firewall and
-# sshd settings. Any other failure (a rotation handler, the registry login,
-# writing .env, resolving the secrets) still fails the host before them. Tagged `platform` and `apps`, so `--tags apps` reports it too.
-- name: Report the apps that failed to start
+# The proxy's configuration Caddy refused, which the ingress role records: the
+# host fails here, after the lock-down roles, so that a route someone broke
+# never keeps a host from its firewall and sshd settings. Tagged `platform`
+# and `ingress`, so that `--tags ingress` reports it too.
+- name: Report a proxy configuration Caddy refuses
   hosts: platform
   gather_facts: false
-  tags: [platform, apps]
+  tags: [platform, ingress]
   tasks:
-    - name: Fail the host for the apps that did not start
-      when: apps_failures | default([]) | length > 0
+    - name: Fail the host whose proxy configuration Caddy refuses
+      when: ingress_invalid is defined
       ansible.builtin.fail:
-        msg: |-
-          {{ apps_failures | length }} app(s) did not start:
-          {% for f in apps_failures %}
-          - {{ f.app }}: '{{ f.task }}' failed (rc {{ f.rc }}): {{ f.output }}
-          {% endfor %}
+        msg: "the proxy's configuration is invalid, and every reload fails until it is mended: {{ ingress_invalid }}"

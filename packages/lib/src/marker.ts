@@ -9,9 +9,11 @@
 // that a verb can say they can go.
 //
 // The configuration (`parseMarkerConfig`) is the frontmatter as the
-// templates' answers: the frontmatter
-// is flat, `version`, `templates` and `deviations` are reserved, and every
-// other key is an answer, `profile` among them. `version` is the
+// templates' answers: `version`, `templates` and `deviations` are reserved, and
+// every other key is an answer, `profile` among them. An answer may be
+// structured: `environments`, the repo's declaration (declaredEnvironments.ts,
+// which reads and validates it), is a map of maps, and the writers below keep
+// a value they do not set as it was. `version` is the
 // Plexus version the repo's sites were last rendered at and belongs in the
 // repo's root marker only, which a reader of one marker cannot tell; that is
 // sites.ts's to enforce. A marker without `templates` is valid and renders
@@ -40,7 +42,7 @@ import { isPlexusVersion } from './version.ts';
 export interface Declaration {
   /** An app's profile as the marker states it (`stateless` or `stateful` when valid); absent when unset. */
   profile?: string;
-  /** The names of the requirements the unit does not meet, e.g. `PLX-App/Stateful/MigrateService`. */
+  /** The names of the requirements the unit does not meet, e.g. `PLX-Stack/Stateful/MigrateService`. */
   deviations: string[];
   /** The prose after the frontmatter: what the unit is, and a reason for each deviation. */
   body: string;
@@ -412,7 +414,7 @@ const lineStart = (text: string, at: number): number => text.lastIndexOf('\n', a
  * that opens with the requirement's name, in backticks or bare, optionally
  * followed by a colon, and says something besides, on its first line or the
  * lines that continue it, as in
- * `` - `PLX-App/Stateful/MigrateService`: the image migrates on startup. ``
+ * `` - `PLX-Stack/Stateful/MigrateService`: the image migrates on startup. ``
  * A longer name (`<name>-x`, `<name>/Sub`) is not the name; a name mentioned
  * further into an item, or inside fenced code, gives no reason for it.
  */

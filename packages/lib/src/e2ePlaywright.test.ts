@@ -19,7 +19,6 @@ test('a suite is rendered as a package of its own: its Playwright configuration,
     'setup.ts',
     'specs/home.spec.ts',
     'tsconfig.json',
-    'turbo.json',
   ]);
 });
 
@@ -46,7 +45,7 @@ test('e2e installs Chromium before it runs the tests, and downloads nothing wher
   assert.equal(scripts.e2e, 'playwright install chromium && playwright test');
 });
 
-/** A JSON file of a template that may hold whole-line comments, as tsconfig.json and turbo.json do. */
+/** A JSON file of a template that may hold whole-line comments, as tsconfig.json does. */
 const jsonc = (text: string) => JSON.parse(text.replace(/^\s*\/\/.*$/gm, ''));
 
 /** The app as app-nextjs renders it. */
@@ -104,13 +103,10 @@ test("the incremental check's record is ignored, so that it is no input of a tas
   assert.match(textOf(await render(), '.gitignore'), /^\*\.tsbuildinfo$/m);
 });
 
-test("the suite's check depends on the checks of its dependencies, the app's among them; its e2e keeps the root's, its test has none", async () => {
-  const config = jsonc(textOf(await render(), 'turbo.json'));
-  assert.deepEqual(config.extends, ['//']);
-  // What the suite's check reads of the app is the app's source, which only the hash of the app's check carries.
-  assert.deepEqual(config.tasks.check, { dependsOn: ['^check'] });
-  assert.deepEqual(config.tasks.test, { dependsOn: [] });
-  assert.equal(config.tasks.e2e, undefined);
+test("the suite has no turbo.json of its own: its check, test and e2e are the root's", async () => {
+  // The root's check and test carry the hashes of what a project imports, the app's source here, and its e2e depends
+  // on the app's build.
+  assert.ok(!(await render()).files.has('turbo.json'));
 });
 
 test("the spec looks for the app's name, which its page shows", async () => {
@@ -298,7 +294,7 @@ async function typed(edit: (tree: Tree) => void = () => {}) {
 test('a suite born before the type check gets tsconfig.json and the check script from its next update, as this version renders them', async () => {
   const { merged, next, text, outcome } = await typed();
   assert.equal(outcome('tsconfig.json'), 'added');
-  for (const path of ['tsconfig.json', 'package.json', '.gitignore', 'turbo.json'])
+  for (const path of ['tsconfig.json', 'package.json', '.gitignore'])
     assert.deepEqual(merged.tree.get(path)?.bytes, next.tree.get(path)?.bytes, path);
   assert.equal(JSON.parse(text('package.json')).scripts.check, 'tsc --noEmit');
 });

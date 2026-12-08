@@ -107,7 +107,7 @@ test('planMerge rejects a target that is not a directory', async () => {
 });
 
 /** A side from literal files, every one under one policy. */
-function literal(files: Record<string, string>, policy: 'merge' | 'born-once' = 'merge') {
+function literal(files: Record<string, string>, policy: 'merge' | 'born-once' | 'birth-only' = 'merge') {
   return {
     tree: new Map(Object.entries(files).map(([path, text]) => [path, { bytes: Buffer.from(text), mode: 0o100644 }])),
     policies: new Map(Object.keys(files).map((path) => [path, { policy }])),
@@ -164,6 +164,34 @@ test('readTemplateDirectory returns the manifest and the tree of a template dire
     assert.deepEqual([...tree.keys()].sort(), ['files/list.txt', 'template.yml']);
     put(s.path('bad'), { 'template.yml': 'name: Basket\n' });
     await assert.rejects(readTemplateDirectory(s.path('bad')), /is no template/);
+  } finally {
+    s.remove();
+  }
+});
+
+test('planMerge holds each merged file to the check it is given: a merge the check refuses is a conflict', async () => {
+  const s = scratch();
+  try {
+    put(s.dir, { 'a.txt': 'x\none\ny\n', 'b.txt': 'x\none\ny\n' });
+    const old = literal({ 'a.txt': 'x\ny\n', 'b.txt': 'x\ny\n' });
+    const next = literal({ 'a.txt': 'x\ny\none\n', 'b.txt': 'x\ny\none\n' });
+    // The one line `one` stands once in a.txt; b.txt is free.
+    const once = (path: string, bytes: Uint8Array) =>
+      path !== 'a.txt' ||
+      Buffer.from(bytes)
+        .toString()
+        .split('\n')
+        .filter((l) => l === 'one').length <= 1;
+    const plan = await planMerge(s.dir, old, next, once);
+    assert.deepEqual(plan.report, [
+      { path: 'a.txt', outcome: 'conflicted' },
+      { path: 'b.txt', outcome: 'clean' },
+    ]);
+    await plan.apply();
+    assert.deepEqual(read(s.dir), {
+      'a.txt': 'x\none\ny\n<<<<<<< current\n=======\none\n>>>>>>> new render\n',
+      'b.txt': 'x\none\ny\none\n',
+    });
   } finally {
     s.remove();
   }
