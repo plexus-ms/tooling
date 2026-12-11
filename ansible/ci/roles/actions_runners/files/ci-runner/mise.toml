@@ -17,7 +17,7 @@
 # this package up, so a person moves the two together, and a test of cli-ci holds them equal.
 "aqua:1password/cli" = "2.42.0"
 # What jobs installed for themselves: gh for plx-update.
-gh = "2.106.0"
+gh = "2.106.1"
 
 [settings]
 # Trust for a project's config is the content's, never automatic, never by CI

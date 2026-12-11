@@ -29,13 +29,13 @@
     "prepack": "pnpm build"
   },
   "dependencies": {
-    "@inquirer/prompts": "^8.8.0",
+    "@inquirer/prompts": "^8.8.2",
     "@plexus-ms/cli-template": "workspace:*",
     "@plexus-ms/lib": "workspace:*",
     "commander": "^15.1.0"
   },
   "devDependencies": {
-    "@types/node": "^24.19.2",
+    "@types/node": "^24.19.4",
     "esbuild": "^0.28.2",
     "typescript": "catalog:"
   }
