@@ -66,7 +66,7 @@
 #   libvips     sharp brings its own; a system libvips at or above the
 #               minimum of a repo's sharp makes sharp compile itself, and the
 #               install fails
-FROM node:24-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 
 ENV DEBIAN_FRONTEND=noninteractive
 # The runner's own, as in the official runner image: it handles SIGTERM

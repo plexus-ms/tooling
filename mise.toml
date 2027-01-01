@@ -13,7 +13,7 @@ monorepo_root = true
 config_roots = ["packages/*"]
 
 [tools]
-terraform = "1.17.2" # the Terraform modules: format check, validation, tests
+terraform = "1.17.3" # the Terraform modules: format check, validation, tests
 node = "24" # the runtime; actions/setup-node reads it from here too
 hk = "latest" # Git hooks
 # mise's Python keeps the uv tools' environments inside the cached data directory; it must satisfy
